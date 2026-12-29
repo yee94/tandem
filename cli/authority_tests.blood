@@ -32,6 +32,11 @@ test "account derived from signed device identity gates every peer operation" {
             assert decide(["alpha $a"], pin, request, now).is_none()
         }
         assert decide(users, pin, "bad", now).is_none()
+        let leave = "TQ1|$pin|$a|leave:alpha|-|$pin|$now"
+        assert decide(users, pin, signed(key, leave)?, now) == .Some("alpha")
+        assert decide(users, pin, signed(other, leave)?, now).is_none()
+        assert decide(users, pin, signed(key, leave.replace("alpha", "beta"))?, now).is_none()
+        assert decide(users, pin, signed(key, leave.replace("|-|", "|$b|"))?, now).is_none()
         assert decide(users, pin, signed(key, "TQ1|$pin|$a|login|-|$pin|$now")?, now) == .Some("alpha")
     }
 }

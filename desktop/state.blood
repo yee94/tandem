@@ -33,7 +33,6 @@ pub enum ActiveModal {
     DomainDrawer
     RemoveDomain
     JoinHelp
-    ChangeServer
     ClearTraffic
     IdentityDetail
     ConfirmRevoke { pub card: PairCard }
@@ -46,13 +45,13 @@ pub enum PendingAction {
     CopyAgent
     Revoke { pub card: str }
     CheckUpdate
+    RequestPermission(u32)
     None
     RefreshAll
     Domains { pub args: Vec<str> }
     LoadSettings
     OpenDeployment
     OpenTrial
-    ApplyServer { pub url: str, pub pin: str }
     CopyServer
     Traffic { pub clear: bool }
     CopyDomain { pub name: str }
@@ -75,6 +74,7 @@ pub enum Msg {
     ConfirmRevokeSubmit
     CopyAgent
     CheckUpdate
+    RequestPermission(u32)
     Noop
     ToggleAgent
     ToggleMenu
@@ -84,8 +84,6 @@ pub enum Msg {
     SelfHost
     Trial
     CopyServer
-    ApplyServer
-    ConfirmServer
     FilterTraffic(str)
     TrafficPage(u64)
     LoadTraffic
@@ -121,6 +119,7 @@ pub struct AppState {
     pub scanning: bool = false
     pub agent_enabled: bool = false
     pub menu_enabled: bool = true
+    pub desktop_permissions: i32 = 0
     pub udp_enabled: bool = true
     pub agent_copied: bool = false
     pub light_art: Artwork = Artwork {}
@@ -226,16 +225,12 @@ pub fn reduce(mut s: AppState, move msg: Msg, mut _cmds: ui.Cmds<Msg>) {
             }
         }
         .CheckUpdate => { s.pending = .CheckUpdate }
-        .CopyServer => { if !s.server.saved.is_empty() { s.pending = .CopyServer } }
-        .ApplyServer => {
-            if s.nav is .Settings && parse_login_input(s.login_input.value) is .Ok(_) { s.modal = .ChangeServer }
-        }
-        .ConfirmServer => {
-            if s.modal is .ChangeServer && parse_login_input(s.login_input.value) is .Ok(args) {
-                s.modal = .None
-                s.pending = .ApplyServer { url: args.url, pin: args.pin }
+        .RequestPermission(kind) => {
+            if std.os.macos() && s.nav is .Settings && s.account.is_some() && kind < 2 {
+                s.pending = .RequestPermission(kind)
             }
         }
+        .CopyServer => { if !s.server.saved.is_empty() { s.pending = .CopyServer } }
         .FilterTraffic(route) => { s.traffic.filter = move route; s.traffic.page = 0 }
         .TrafficPage(n) => { if n < traffic_pages(s.traffic) { s.traffic.page = n } }
         .LoadTraffic => { s.pending = .Traffic { clear: false } }
@@ -313,7 +308,7 @@ pub fn reduce(mut s: AppState, move msg: Msg, mut _cmds: ui.Cmds<Msg>) {
         .ConfirmLogoutSubmit => {
             if s.modal is .ConfirmLogout {
                 s.modal = .None
-                s.busy_label = "正在退出登录并清理本地数据…"
+                s.busy_label = "正在从账号移除这台设备…"
                 s.pending = .Logout
             }
         }
@@ -377,12 +372,6 @@ pub fn apply_copy_result(mut s: AppState, ok: bool) {
 
 /// 将剪贴板读取结果回写到登录参数输入框。
 pub fn apply_paste_login_result(mut s: AppState, content: Option<str>) {
-    if s.nav is .Settings {
-        s.login_input.set((content ?? "").trim())
-        s.notice = .None
-        capture_login(mut s)
-        return
-    }
     match content {
         .Some(raw) => {
             let trimmed = raw.trim()
@@ -526,9 +515,8 @@ pub fn execute_cli_action(mut s: AppState, move action: PendingAction) needs { s
         }
         .Domains { args } => execute_domain(mut s, move args)
         .LoadSettings => load_settings(mut s)
-        .ApplyServer { url, pin } => apply_server(mut s, url, pin)
         .Traffic { clear } => load_traffic(mut s, clear)
-        .OpenWeb { .. } | .Revoke { .. } | .CopyAgent | .OpenDeployment | .OpenTrial | .CheckUpdate | .CopyServer | .CopyDomain { .. } | .CopyIdentity { .. } | .PasteIntoLoginField => {
+        .OpenWeb { .. } | .Revoke { .. } | .CopyAgent | .OpenDeployment | .OpenTrial | .CheckUpdate | .RequestPermission(_) | .CopyServer | .CopyDomain { .. } | .CopyIdentity { .. } | .PasteIntoLoginField => {
             s.busy_label = ""
         }
         .Login { url, pin } => {
@@ -635,16 +623,12 @@ pub fn execute_cli_action(mut s: AppState, move action: PendingAction) needs { s
             s.cli_error = .None
             match cli_logout(cli_path) {
                 .Ok(_) => {
-                    s.account = .None
-                    s.account_error = .None
-                    s.last_check_card = .None
-                    s.last_check_code = .None
-                    s.nav = .Devices
+                    s = AppState { theme: s.theme, menu_enabled: s.menu_enabled, udp_enabled: s.udp_enabled, light_art: s.light_art, dark_art: s.dark_art, pending: .None }
                     execute_refresh(mut s)
                     s.notice = .Some(Notice {
                         tone: .Ok
                         title: "已退出登录"
-                        detail: "已清空本机域名配置与流量日志。"
+                        detail: "这台设备已从账号移除。"
                     })
                 }
                 .Err(err) => {

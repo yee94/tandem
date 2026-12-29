@@ -91,7 +91,7 @@ priv fn authorize(root: str, mine: str, sk: [u8], op: str, peer: str) -> str nee
 }
 
 priv fn logout(root: str) needs { std.sys.Fs } fails { std.sys.IoError } {
-    for name in ["login", "peers", "domains", "traffic"] {
+    for name in ["peers", "domains", "traffic", "login"] {
         let path = "$root/$name"
         if std.sys.Fs.exists(path)? { std.sys.Fs.remove(path)? }
     }

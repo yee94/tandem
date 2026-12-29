@@ -97,7 +97,6 @@ priv fn run(args: Vec<str>, lab: bool) -> u8 needs { Windows, std.sys.Fs, std.sy
     let root = client_root()?
     let lock = lock_store(root)?
     defer { std.sys.Fs.close(move lock) ?? () }
-    if op == "logout" { logout(root)?; return print_line("已退出并清空本机域名与流量记录。")? }
     if op == "settings" {
         if !std.sys.Fs.exists("$root/login")? { return 0 }
         let config = login_config(root)?
@@ -120,6 +119,14 @@ priv fn run(args: Vec<str>, lab: bool) -> u8 needs { Windows, std.sys.Fs, std.sy
     if Sodium.derive(mut pk, mut sk, seed) != 0 { return error("设备身份生成失败。") }
     let mine = local_card(pk) catch { std.sys.IoError { .. } => return error("无法读取有效的本机局域网名称。") }
     if op == "identity" { return print_line(mine)? }
+    if op == "logout" {
+        if std.sys.Fs.exists("$root/login")? {
+            let result = authorize(root, mine, sk, "leave", "-") ?? ""
+            if result != "left" { return error("未能确认本机已从账号移除。请检查网络和账号服务器版本后重试。") }
+        }
+        logout(root)?
+        return print_line("已退出并清空本机域名与流量记录。")?
+    }
     if op == "revoke" {
         let config = login_config(root)?
         if config.url != line[0] || config.pin != line[1] || config.expected != line[2] { return error("请使用当前账号的登录信息。") }

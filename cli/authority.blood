@@ -85,6 +85,14 @@ priv fn decide(rows: Vec<str>, pin: str, request: str, now: i64) -> Option<str> 
     let body = std.text.join([f[0].clone(), f[1].clone(), f[2].clone(), f[3].clone(), f[4].clone(), f[5].clone(), f[6].clone()], "|")
     if !authentic(f[2][4..68], body, f[7]) { return .None }
     let scope = f[3].split(":")
+    if scope.len() == 2 && scope[0] == "leave" && valid_account(scope[1]) && f[4] == "-" {
+        // A retry after a lost reply may find the device already absent.
+        for row in rows {
+            let fields = row.split(" ")
+            if fields[1][4..68] == f[2][4..68] && fields[0] != scope[1] { return .None }
+        }
+        return .Some(scope[1].clone())
+    }
     if scope.len() == 2 && (scope[0] == "join" || scope[0] == "revoke") && valid_account(scope[1]) {
         // Account proof is mandatory in account_change before any mutation or reply.
         return .Some(scope[1].clone())
@@ -120,6 +128,13 @@ priv fn answer(root: str, ciphertext: [u8]) -> str needs { Windows, std.sys.Fs, 
     let state = if intent.op == "join" || intent.op == "revoke" {
         account_change(root, rows, f, intent)?
         "ok"
+    } else if intent.op == "leave" {
+        let kept = rows.filter { row => row.split(" ")[1][4..68] != intent.mine[4..68] }
+        if kept.len() != rows.len() {
+            accept_once(root, intent)?
+            std.sys.write_text("$root/accounts", std.text.join(kept, "\n"))?
+        }
+        "left"
     } else if intent.op == "discover" { directory(rows, intent) }
     else if intent.op == "login" || intent.op == "check" { "ok" } else { "ready" }
     let response = signed(sk, "TA1|$account|$state|$request")?

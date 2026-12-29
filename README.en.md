@@ -132,7 +132,7 @@ Control-plane request cap: **768 B** (observed 372–458 B up / 138–141 B down
 
 ### 1. Sign In or Self-Host
 
-- **Public trial**: Choose **试用节点** on the login or settings screen, or [create an account](https://tandem.useyuri.top/) (the browser generates the key and submits only the public key and signature). The trial supports registration and discovery only. For device access, use an account on a self-hosted node with TDP2 enabled.
+- **Public trial**: Choose **试用节点** on the login screen, or [create an account](https://tandem.useyuri.top/) (the browser generates the key and submits only the public key and signature). The trial supports registration and discovery only. For device access, use an account on a self-hosted node with TDP2 enabled.
 - **Existing server**: Your admin creates the account once and delivers the full login line over an encrypted channel. Devices auto-discover peers under the same account.
 - **Self-host**: Deploy `ghcr.io/yee94/tandem-relay:latest` (`amd64` / `arm64`) with [Docker Compose](SELF_HOSTING.md#docker-compose-部署). Add `--profile transport up -d relay link` to enable device transport (exposes `8082/TCP` and `8082/UDP`; overlay `compose.tcp.yaml` for TCP-only), or copy the [For AI prompt](SELF_HOSTING.md#for-ai--复制给你的-ai-助手).
 - **Web admin**: [Launch `tandem-web` on demand](SELF_HOSTING.md#临时开启-web-管理后台) to create accounts, rotate keys, or revoke devices.
