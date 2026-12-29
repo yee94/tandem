@@ -13,6 +13,20 @@ services:
     cap_drop: [ALL]
     security_opt:
       - no-new-privileges:true
+  tandem-web:
+    profiles: [admin]
+    image: ghcr.io/yee94/tandem-web:${TANDEM_TAG:-latest}
+    restart: "no"
+    ports:
+      - "127.0.0.1:8081:8080"
+    volumes:
+      - data:/data
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m,mode=1777
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
 volumes:
   data:
     name: tandem-relay-data

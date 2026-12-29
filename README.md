@@ -4,7 +4,7 @@ Tandem 让同一台账号服务器上的同一账号设备互相发出配对邀�
 
 <img src="assets/svg/pair.svg" width="440" alt="两台设备配对">
 
-**第一次使用**　已有服务器时，点登录框下的「如何获取登录信息」，把本机配对卡发给管理员。收到一行登录信息后粘贴并核对。自建账号和配对中转服务可用 [Docker Compose 部署 Tandem Relay](SELF_HOSTING.md#docker-compose-部署)，也可把[部署指令](SELF_HOSTING.md#for-ai--复制给你的-ai-助手)交给 AI 助手。
+**第一次使用**　已有服务器时，点登录框下的「如何获取登录信息」，把本机配对卡发给管理员。收到一行登录信息后粘贴并核对。自建账号和配对中转服务可用 [Docker Compose 部署 Tandem Relay](SELF_HOSTING.md#docker-compose-部署)，也可把[部署指令](SELF_HOSTING.md#for-ai--复制给你的-ai-助手)交给 AI 助手。管理员可以[临时开启 Web 后台](SELF_HOSTING.md#临时开启-web-管理后台)登记或撤销设备。
 
 桌面端使用 [bloodcn](https://github.com/dazacode/bloodcn) 的原生 shadcn 组件。窄化后的组件源码与许可在 `desktop/shadcn/`。应用标识与设备插画源文件为 `assets/app-icon.svg` 和 `assets/svg/pair.svg`，其余小图标来自 [Lucide](https://github.com/lucide-icons/lucide/tree/89204a69c8cfa63369fdf300cd89540144ec69be/icons)，许可见 `assets/svg/LICENSE`。窗口按主题加载随包 SVG，不依赖在线图片服务。
 

@@ -62,7 +62,32 @@ curl -sS -o /dev/null -w '%{http_code}\n' -d probe "$URL"
 
 无效请求应返回 `403`。这项检查只能验证拒绝行为，还需要执行下面的真实登录测试。
 
-### 登记设备并生成登录信息
+### 临时开启 Web 管理后台
+
+`tandem-web` 是可选的独立容器，与 Relay 共用 `tandem-relay-data` 数据卷。普通 `docker compose up -d` 只启动 Relay。管理后台仅监听宿主机的 `127.0.0.1:8081`，每次启动生成新的临时管理码，30 分钟后自动停止。
+
+在 Relay 所在的 Compose 目录执行以下命令。早期部署若提示 `no such service: tandem-web`，请从[最新 Compose 文件](relay/compose.yaml)合入 `tandem-web` 服务，保留原数据卷名和端口。如果固定了 `TANDEM_TAG`，请选用同时发布了两个镜像的版本。
+
+```sh
+docker compose up -d --wait tandem-web
+docker compose exec -T tandem-web cat /tmp/tandem-key
+```
+
+在服务器本机打开 [http://127.0.0.1:8081](http://127.0.0.1:8081)。远程管理时，在自己的电脑上建立 SSH 隧道，保持终端打开，再访问同一地址。
+
+```sh
+ssh -N -L 127.0.0.1:8081:127.0.0.1:8081 user@relay.example.com
+```
+
+输入上面输出的 32 位管理码。在「设备登记」核对配对卡、填写账号名并登记。可按账号筛选、搜索设备或撤销登记。撤销会同时解除相关配对。在「登录信息」填入已配置好的 HTTPS 地址，生成并复制给设备用户。此处只生成登录信息，不会修改反向代理。
+
+**管理码只供管理员使用，不要发给设备用户，也不要将管理端口接到公网。** 刷新或锁定页面会清除浏览器中的管理码。要立即使该码失效，请关闭管理容器。Relay 会继续运行。
+
+```sh
+docker compose stop tandem-web
+```
+
+### 用命令行登记设备并生成登录信息
 
 在桌面客户端复制配对卡，或在设备上运行 `tandem identity`。核对设备名和公钥后，在服务器的 Compose 目录执行以下命令。账号名可用小写字母、数字和连字符，最多 32 个字符。
 
@@ -83,7 +108,7 @@ docker compose exec -T relay tandem server init "$URL"
 
 ```sh
 umask 077
-docker compose stop relay
+docker compose stop tandem-web relay
 docker compose run --rm --no-deps -T relay tar -C /data -czf - . > "tandem-$(date +%Y%m%d-%H%M%S).tar.gz"
 docker compose pull relay
 docker compose up -d

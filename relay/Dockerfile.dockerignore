@@ -6,4 +6,10 @@
 !routes/
 !routes/*.blood
 !relay/httpd.conf
+!web/*.blood
+!web/httpd.conf
+!web/start.sh
+!web/public/**
+!assets/svg/*.svg
+!assets/svg/LICENSE
 !THIRD_PARTY_NOTICES.txt

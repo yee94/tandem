@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Tandem · Relay 管理</title>
+  <link rel="icon" href="/tandem.svg">
+  <link rel="stylesheet" href="/app.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <main id="gate">
+    <form id="unlock" class="panel">
+      <div class="brand"><img src="/tandem.svg" alt="">Tandem</div>
+      <img class="art" src="/pair.svg" alt="">
+      <h1>管理 Relay</h1>
+      <p>输入本次启动的管理码。后台会在启动 30 分钟后自动关闭。</p>
+      <label>临时管理码<input id="key" type="password" autocomplete="off" required maxlength="32" placeholder="粘贴 32 位管理码"></label>
+      <button class="primary">进入管理后台</button>
+      <details><summary>如何获取管理码？</summary><p>在服务器的 Compose 目录执行</p><code>docker compose exec tandem-web cat /tmp/tandem-key</code></details>
+    </form>
+  </main>
+  <div id="workspace" hidden>
+    <aside>
+      <div class="brand"><img src="/tandem.svg" alt="">Tandem<button id="theme" aria-label="切换主题" title="切换主题">◐</button></div>
+      <nav><button id="devicesTab" aria-pressed="true">设备登记</button><button id="serverTab" aria-pressed="false">登录信息</button></nav>
+      <button id="lock">锁定后台</button>
+    </aside>
+    <main>
+      <section id="devices">
+        <header><h1>设备登记</h1><button id="refresh">刷新</button><button class="primary" id="newDevice">＋ 登记设备</button></header>
+        <div class="tools"><input id="search" type="search" aria-label="搜索设备" placeholder="搜索设备、账号或公钥"><select id="accounts" aria-label="筛选账号"></select></div>
+        <p id="count"></p>
+        <div id="rows" class="panel"></div>
+        <div id="empty" hidden><img src="/pair.svg" alt=""><h2>尚未登记设备</h2><p>让用户在 Tandem 复制本机配对卡，核对后将设备登记到账号。</p></div>
+      </section>
+      <section id="server" hidden>
+        <header><h1>登录信息</h1></header>
+        <form id="connection" class="panel">
+          <h2>账号认证与邀请中转</h2>
+          <label>服务器公钥<code id="pin"></code></label>
+          <label>客户端使用的 HTTPS 地址<input id="url" type="url" required maxlength="256" placeholder="https://auth.example.com/account"></label>
+          <p>这个地址用于生成登录信息。请确认反向代理已经配置好。</p>
+          <button class="primary">生成登录信息</button>
+          <div id="share" hidden><code id="line"></code><button type="button" id="copyLine">复制登录信息</button></div>
+        </form>
+      </section>
+    </main>
+  </div>
+  <dialog id="editor"><form id="change">
+    <h2 id="title"></h2>
+    <label>账号名<input id="account" required maxlength="32" pattern="[a-z0-9]+(-+[a-z0-9]+)*" placeholder="例如 studio" list="known"></label><datalist id="known"></datalist>
+    <label>设备配对卡<textarea id="card" required rows="3" maxlength="160" placeholder="td1.公钥.设备名"></textarea></label>
+    <p id="hint"></p>
+    <footer><button id="cancel" type="button">取消</button><button id="confirm" class="primary"></button></footer>
+  </form></dialog>
+  <div id="notice" role="status" hidden></div>
+</body></html>

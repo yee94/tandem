@@ -1,0 +1,111 @@
+:root {
+  color-scheme: light;
+  --bg:#f4f9fd; --panel:#fff; --side:#e8f3fc; --text:#102d49; --muted:#536a80;
+  --line:#dbe6ef; --active:#c8e4ff; --field:#f0f5f9; --blue:#0065c9; --ink:white; --red:#b72b38;
+  font:15px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
+}
+@media (prefers-color-scheme:dark) { :root:not([data-theme]) { color-scheme:dark } }
+:root[data-theme=dark] { color-scheme:dark }
+@supports (color:light-dark(black,white)) {
+  :root {
+    --bg:light-dark(#f4f9fd,#080b0f); --panel:light-dark(white,#16181c);
+    --side:light-dark(#e8f3fc,#121418); --text:light-dark(#102d49,#eff2f6);
+    --muted:light-dark(#536a80,#a2acb9); --line:light-dark(#dbe6ef,#292d34);
+    --active:light-dark(#c8e4ff,#203753); --field:light-dark(#f0f5f9,#20242a);
+    --blue:light-dark(#0065c9,#49a7ff); --ink:light-dark(white,#021c35); --red:light-dark(#b72b38,#ff929b);
+  }
+}
+* { box-sizing:border-box }
+[hidden] { display:none!important }
+body,h1,h2,p { margin:0 }
+body { background:var(--bg); color:var(--text) }
+h1 { font-size:26px; letter-spacing:-.5px }
+h2 { font-size:18px; overflow-wrap:anywhere }
+p,summary,.labels { font-size:14px; color:var(--muted) }
+button,input,textarea,select { color:inherit; font:inherit; border:0; padding:9px 14px; border-radius:12px }
+button,summary,select { cursor:pointer }
+button { background:transparent; font-weight:500; border-radius:24px; white-space:nowrap }
+button:hover { background:var(--field) }
+button.primary { color:var(--ink); background:var(--blue); padding-inline:19px }
+button.primary:hover { filter:brightness(1.09) }
+button.danger { background:var(--red) }
+button.remove { color:var(--red) }
+button:disabled { opacity:.6; cursor:wait }
+:focus-visible { outline:2px solid var(--blue); outline-offset:2px }
+label { display:grid; gap:7px; font-weight:550; font-size:14px }
+input,textarea,select,code { background:var(--field); font-weight:400; min-width:0 }
+input,textarea { width:100%; font-size:16px }
+textarea { resize:vertical }
+code { display:block; font:13px/1.6 ui-monospace,monospace; padding:12px; border-radius:10px; overflow-wrap:anywhere }
+.panel,dialog { background:var(--panel); color:inherit; border:1px solid var(--line); border-radius:22px }
+#gate { min-height:100dvh; display:grid; place-items:center; padding:24px 16px }
+#unlock,dialog { width:min(100%,440px); box-shadow:0 16px 70px #0c427012 }
+form { display:grid; gap:18px; padding:30px; min-width:0 }
+#unlock h1 { margin-bottom:-12px; font-size:24px }
+.brand { display:flex; gap:10px; align-items:center; font-weight:650; font-size:20px; letter-spacing:-.5px }
+.brand img { width:30px; height:30px }
+.art { width:90%; max-width:310px; justify-self:center }
+details p { margin:12px 0 6px }
+summary:hover { color:var(--blue) }
+#workspace { display:grid; grid-template-columns:212px minmax(0,1fr); min-height:100dvh }
+aside { position:sticky; top:0; height:100dvh; background:var(--side); border-right:1px solid var(--line); display:flex; flex-direction:column; padding:26px 12px 18px }
+aside .brand { padding-left:10px }
+#theme { margin-left:auto; font-size:20px; padding:2px 10px }
+nav { display:grid; gap:5px; margin-top:30px }
+nav button,#lock { text-align:left; display:flex; align-items:center; gap:12px }
+nav button:before,#lock:before { content:''; width:18px; height:18px; background:currentColor; mask:url(/key-round.svg) center/contain no-repeat }
+#devicesTab:before { mask-image:url(/user-round-check.svg) }
+nav [aria-pressed=true] { color:var(--blue); background:var(--active) }
+#lock { margin-top:auto; color:var(--muted) }
+#workspace main { width:min(100%,1150px); margin:0 auto; padding:35px clamp(20px,4vw,56px); min-width:0 }
+header,.tools,footer { display:flex; gap:10px; align-items:center }
+header { margin-bottom:28px }
+header h1 { margin-right:auto }
+.tools>* { background:var(--panel); border:1px solid var(--line) }
+select { max-width:38%; flex-shrink:0 }
+#count { margin:20px 2px 10px }
+#rows { padding:0 20px }
+#rows:empty { display:none }
+#rows p { padding:26px 0 }
+.row { display:grid; grid-template-columns:1.15fr 1fr 1.4fr auto; gap:16px; align-items:center; padding:12px 0; overflow-wrap:anywhere }
+.row+.row { border-top:1px solid var(--line) }
+.row code { color:var(--muted); background:none; padding:0 }
+.row>:last-child { width:145px; text-align:right; font-size:14px }
+.row button { padding:6px 9px }
+.labels>:last-child { padding-right:10px }
+#empty { text-align:center; margin:10vh auto; max-width:390px }
+#empty img { width:85% }
+#empty p { margin-top:8px }
+#connection { max-width:700px }
+#connection button { justify-self:start }
+#share button { color:var(--blue); margin-top:6px }
+dialog { padding:0; max-width:calc(100vw - 24px) }
+dialog::backdrop { background:#07152670; backdrop-filter:blur(5px) }
+footer { justify-content:flex-end }
+#notice { position:fixed; z-index:5; bottom:24px; left:50%; transform:translateX(-50%); width:max-content; max-width:92vw; background:var(--text); color:var(--panel); padding:12px 18px; border-radius:14px; font-size:14px }
+@media(max-width:920px) {
+  .row { grid-template-columns:1fr 1fr auto; gap:4px 12px }
+  .row code { grid-column:1/3 }
+  .row div { grid-column:3; grid-row:1/3 }
+  .labels { display:none }
+  .labels+.row { border:0 }
+}
+@media(max-width:720px) {
+  #workspace { display:block }
+  aside { position:static; height:auto; border:0; padding:10px 12px; display:grid; grid-template-columns:1fr auto }
+  aside .brand { padding-left:4px }
+  nav { grid-row:2; grid-column:1/-1; display:flex; margin-top:10px }
+  nav button { flex:1; justify-content:center }
+  #workspace main { padding:22px 14px }
+  header { gap:4px; margin-bottom:18px }
+  h1 { font-size:21px }
+  button,button.primary { font-size:14px; padding:9px 12px }
+  form { padding:22px }
+  #rows { padding:0 14px }
+  .row { grid-template-columns:minmax(0,1fr) auto; gap:7px 3px }
+  .row span { text-align:right; max-width:120px }
+  .row code { grid-column:1; font-size:11px }
+  .row div { grid-column:2; grid-row:2 }
+  .row>:last-child { width:auto }
+  .row button { padding:5px }
+}

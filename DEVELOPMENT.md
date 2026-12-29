@@ -14,6 +14,17 @@
 
 ## 构建与发布
 
+`web/` 是根 workspace 下的 `tandem_web` 包。管理页面使用浏览器原生表单和桌面端的 SVG，Blood CGI 只接受 `list`、`init`、`add`、`remove`，通过参数数组调用同一版本的 `tandem server`。CLI 负责登记校验、数据锁和撤销配对。管理 CGI 只打进 Web 镜像，Relay 不提供管理路由。
+
+在 Linux 上从仓库根目录构建并验证两个容器。部署步骤见[自部署指南](SELF_HOSTING.md#临时开启-web-管理后台)。
+
+```sh
+docker build -f relay/Dockerfile --target relay -t relay:test .
+docker build -f relay/Dockerfile --target web -t web:test .
+sh relay/test.sh relay:test
+sh web/test.sh relay:test web:test
+```
+
 推送到 `main`、发起 PR 或手动运行 CI 时，GitHub Actions 使用 Blood 官方 `setup-blood` 读取 `workspace.blood` 的工具链版本，在 macOS 和 Linux 上执行 `sh scripts/test.sh`。CI 保存的 macOS ZIP 只有临时签名。
 
 Windows CI 使用固定版本的官方 PowerShell 安装脚本，按 workspace 版本安装 Blood。`cli/windows.c` 创建仅当前用户可访问的身份目录，并校验文件句柄的 ACL。`tandem-ui.exe --check-package` 在无窗口模式下调用同目录 CLI 并加载 SVG。打包脚本在临时用户目录检查身份持久化和权限异常，使用带空格和中文的解压路径。真机验收还需检查窗口、中文输入、Ctrl+V、Ctrl+R 和远程桌面登录提示。Windows ZIP 未签名，随正式版附带 SHA-256。

@@ -1,0 +1,58 @@
+namespace tandem_web
+
+// The management container accepts only the four local server operations.
+priv fn command(body: str) -> Option<Vec<str>> {
+    if body.contains("\0") || body.contains("\n") || body.contains("\r") { return .None }
+    let f = body.split("\t")
+    if body == "list" { return .Some(["server", "list"]) }
+    if body == "init" { return .Some(["server", "init"]) }
+    if f.len() == 2 && f[0] == "init" && f[1].starts_with("https://") {
+        return .Some(["server", "init", f[1].clone()])
+    }
+    if f.len() == 3 && (f[0] == "add" || f[0] == "remove") {
+        return .Some(["server", f[0].clone(), f[1].clone(), f[2].clone()])
+    }
+    .None
+}
+
+priv fn authorized() -> bool needs { std.sys.Fs, std.sys.Env } {
+    let expected = std.sys.Fs.read_text("/tmp/tandem-key") ?? ""
+    let supplied = std.sys.Env.var("HTTP_X_TANDEM_KEY") ?? ""
+    if expected.len() != 32 || supplied.len() != 32 { return false }
+    let diff: u8 = 0
+    for i in 0..32u64 { diff = diff | (expected.byte(i) ^ supplied.byte(i)) }
+    diff == 0
+}
+
+priv fn handle() -> (str, str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
+    if !authorized() { return ("401 Unauthorized", "管理码无效，请在服务器上重新查看。") }
+    let size = std.num.parse_u64(std.sys.Env.var("CONTENT_LENGTH") ?? "") ?? 0
+    if size == 0 || size > 512 { return ("400 Bad Request", "请求长度无效。") }
+    let data = std.sys.Stdio.read_all_bytes(512)?
+    let .Some(args) = command(data.to_str() ?? "") else { return ("400 Bad Request", "不支持此操作。") }
+    if !std.sys.Fs.exists("/data/identity")? || !std.sys.Fs.exists("/data/accounts")? {
+        return ("503 Service Unavailable", "未找到已初始化的 Relay 数据卷。")
+    }
+    let cmd = std.sys.command("/usr/local/bin/tandem")
+    cmd.args = move args
+    cmd.timeout_ns = 5_000_000_000u64
+    let result = std.sys.Process.run_status(cmd)?
+    if result.status == (.Code { code: 0u8 }) { return ("200 OK", result.stdout.trim()) }
+    ("400 Bad Request", result.stderr.trim())
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let (status, body) = handle() ?? ("500 Internal Server Error", "无法读取 Relay 数据，请检查服务日志。")
+        let sent = try std.sys.Stdio.write_out("Status: $status\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n$body")
+        if sent.is_ok() { 0 } else { 1 }
+    }
+}
+
+test "admin only forwards exact argument arrays" {
+    assert command("list") == .Some(["server", "list"])
+    assert command("add\tstudio\tcard") == .Some(["server", "add", "studio", "card"])
+    for bad in ["rpc", "init\thttp://localhost", "remove\ta", "add\ta\tb\tc", "list\n", "init\0"] {
+        assert command(bad).is_none()
+    }
+}

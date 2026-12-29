@@ -1,11 +1,11 @@
-name: Relay image
+name: Relay and Web images
 on:
   push:
     branches: [main]
     tags: ['v*']
-    paths: ['relay/**', 'cli/**', 'routes/**', 'workspace.blood', 'THIRD_PARTY_NOTICES.txt', '.github/workflows/relay.yml']
+    paths: ['relay/**', 'web/**', 'assets/svg/**', 'cli/**', 'routes/**', 'workspace.blood', 'THIRD_PARTY_NOTICES.txt', '.github/workflows/relay.yml']
   pull_request:
-    paths: ['relay/**', 'cli/**', 'routes/**', 'workspace.blood', 'THIRD_PARTY_NOTICES.txt', '.github/workflows/relay.yml']
+    paths: ['relay/**', 'web/**', 'assets/svg/**', 'cli/**', 'routes/**', 'workspace.blood', 'THIRD_PARTY_NOTICES.txt', '.github/workflows/relay.yml']
   workflow_dispatch:
 
 concurrency:
@@ -16,7 +16,7 @@ permissions:
   contents: read
 
 env:
-  IMAGE: ghcr.io/${{ github.repository }}-relay
+  IMAGE_PREFIX: ghcr.io/${{ github.repository }}
 
 jobs:
   build:
@@ -35,11 +35,14 @@ jobs:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - name: Build and test native image
+      - name: Build and test native images
         run: |
-          docker compose -f relay/compose.yaml config -q
-          docker build -f relay/Dockerfile --label "org.opencontainers.image.revision=$GITHUB_SHA" -t relay:test .
+          docker compose -f relay/compose.yaml --profile admin config -q
+          for target in relay web; do
+            docker build -f relay/Dockerfile --target "$target" --label "org.opencontainers.image.revision=$GITHUB_SHA" -t "$target:test" .
+          done
           sh relay/test.sh relay:test
+          sh web/test.sh relay:test web:test
       - name: Push tested architecture
         if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref_type == 'tag')
         env:
@@ -47,8 +50,10 @@ jobs:
           ARCH: ${{ matrix.arch }}
         run: |
           echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-          docker tag relay:test "$IMAGE:$GITHUB_SHA-$ARCH"
-          docker push "$IMAGE:$GITHUB_SHA-$ARCH"
+          for target in relay web; do
+            docker tag "$target:test" "$IMAGE_PREFIX-$target:$GITHUB_SHA-$ARCH"
+            docker push "$IMAGE_PREFIX-$target:$GITHUB_SHA-$ARCH"
+          done
 
   publish:
     needs: build
@@ -67,6 +72,8 @@ jobs:
             [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
             tag=$GITHUB_REF_NAME
           fi
-          docker buildx imagetools create -t "$IMAGE:$tag" -t "$IMAGE:sha-$GITHUB_SHA" \
-            "$IMAGE:$GITHUB_SHA-amd64" "$IMAGE:$GITHUB_SHA-arm64"
-          docker buildx imagetools inspect "$IMAGE:$tag"
+          for image in "$IMAGE_PREFIX-relay" "$IMAGE_PREFIX-web"; do
+            docker buildx imagetools create -t "$image:$tag" -t "$image:sha-$GITHUB_SHA" \
+              "$image:$GITHUB_SHA-amd64" "$image:$GITHUB_SHA-arm64"
+            docker buildx imagetools inspect "$image:$tag"
+          done
