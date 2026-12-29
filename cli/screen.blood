@@ -42,6 +42,34 @@ priv struct ScreenSession {
     size: u64 = 0
 }
 
+// A partial TCP video record must not block the AppKit event pump. Each path
+// owns its own prefix until authentication can run on the complete record.
+priv struct ScreenReader {
+    bytes: std.bytes.Bytes = std.bytes.Bytes.with_capacity(0)
+    deadline: u64 = 0
+}
+
+priv fn read_screen_record(mut r: ScreenReader, fd: std.os.Fd) -> bool needs { std.sys.Net } fails { std.sys.IoError } {
+    if r.bytes.len()==0 { r.deadline = std.perf.now_ns()+HELLO_LIMIT }
+    loop {
+        let size = if r.bytes.len()<record.HEADER { record.HEADER } else { frame_size(r.bytes, std.bytes.load_u64_le(r.bytes,8))? }
+        if r.bytes.len()==size { return true }
+        let n = std.sys.Net.recv_upto(fd,mut r.bytes,size-r.bytes.len()) catch {
+            std.sys.IoError { kind: .WouldBlock, .. } => { return false }
+            _ => ?
+        }
+        if n==0 { fail refused() }
+    }
+}
+
+priv fn receive_screen_record(mut r: ScreenReader, mut l: Link, fd: std.os.Fd, udp: Option<std.os.Fd>) -> bool needs { Sodium, std.sys.Net, std.sys.Stdio } fails { std.sys.IoError } {
+    if !read_screen_record(mut r,fd)? { return false }
+    ingest(mut l,udp,r.bytes,.None)?
+    r.bytes.clear()
+    r.deadline=0
+    true
+}
+
 priv fn screen_start(role: u32, host: str) -> ScreenSession needs { Screen } fails { std.sys.IoError } {
     if role == 0 { return ScreenSession {} }
     if !std.os.macos() { fail refused() }

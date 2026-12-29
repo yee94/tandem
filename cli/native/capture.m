@@ -723,6 +723,8 @@ API_AVAILABLE(macos(12.3))
 
     BOOL _awaitingAck;
     BOOL _encoding;
+    BOOL _videoPending;
+    double _rateScale;
     uint64_t _viewRevision;
 
     // Single-slot latest-frame-wins mailbox (prevents queue buildup & redundant encoding).
@@ -813,6 +815,8 @@ API_AVAILABLE(macos(12.3))
 - (void)setCursorMode:(uint8_t)cursorMode;
 - (void)setQualityPreset:(uint8_t)qualityPreset maxPixelW:(uint32_t)maxPixelW maxPixelH:(uint32_t)maxPixelH;
 - (void)forceKeyframe;
+- (void)setVideoPending:(BOOL)pending delay:(double)delay;
+- (void)requestWake;
 - (void)setZoomed:(BOOL)zoomed;
 - (void)ackWithRttMs:(double)rttMs;
 - (void)injectPointerAction:(uint32_t)action x:(double)x y:(double)y button:(uint8_t)button modifiers:(uint8_t)modifiers;
@@ -871,6 +875,7 @@ static void tandem_rd_vt_output_cb(
     _videoCb = videoCb;
     _endedCb = endedCb;
     _zoomed = zoomed;
+    _rateScale = 1;
     _virtualDisplayMode = virtualDisplayMode;
     _useVirtualDisplay = (virtualDisplayMode != TANDEM_RD_VDISP_NONE);
     _preferH264 = preferH264;
@@ -1620,7 +1625,7 @@ static CGEventRef tandem_rd_local_exit_event_tap_cb(
     if (!session) return NO;
 
     int32_t fps = tandem_rd_fps_for_quality(quality);
-    int32_t bitrate = tandem_rd_bitrate_for_quality(quality, width, height);
+    int32_t bitrate = tandem_rd_bitrate_for_quality(quality, width, height) * (quality == TANDEM_RD_QUALITY_AUTO ? _rateScale : 1);
     int32_t gop = fps;
     double gopDuration = 1.0;
     int32_t maxDelay = 1;
@@ -1807,6 +1812,16 @@ static CGEventRef tandem_rd_local_exit_event_tap_cb(
         [strongSelf maybeSendKeepalive];
     });
     dispatch_resume(_keepaliveTimer);
+}
+
+- (void)requestWake {
+    dispatch_async(_inputQueue, ^{
+        double now = NSProcessInfo.processInfo.systemUptime;
+        if (now < self->_nextWakeAttempt || !CGPreflightScreenCaptureAccess() || !AXIsProcessTrusted()) return;
+        self->_nextWakeAttempt = now + 1;
+        [self wakeDisplay];
+        [self forceKeyframe];
+    });
 }
 
 - (void)wakeDisplay {
@@ -2287,6 +2302,31 @@ static CGEventRef tandem_rd_local_exit_event_tap_cb(
     }
 }
 
+// Keep only the newest unencoded capture while the link drains a frame.
+- (void)setVideoPending:(BOOL)pending delay:(double)delay {
+    [_stateLock lock];
+    _videoPending = pending;
+    BOOL active = !_stopped && _streaming && _useH264 && !pending;
+    BOOL kick = active && !_encoding && _latestBuffer;
+    if (kick) _encoding = YES;
+    BOOL adapt = active && _qualityPreset == TANDEM_RD_QUALITY_AUTO;
+    [_stateLock unlock];
+    if (!kick && !adapt) return;
+    dispatch_async(_encodeQueue, ^{
+        if (adapt && self->_vtSession) {
+            double next = delay > 0.045 ? fmax(0.16,self->_rateScale*0.8) :
+                          delay < 0.012 ? fmin(1,self->_rateScale+0.004) : self->_rateScale;
+            if (next != self->_rateScale) {
+                self->_rateScale = next;
+                int rate = tandem_rd_bitrate_for_quality(0,self->_vtWidth,self->_vtHeight)*next;
+                VTSessionSetProperty(self->_vtSession,kVTCompressionPropertyKey_AverageBitRate,(__bridge CFTypeRef)@(rate));
+                VTSessionSetProperty(self->_vtSession,kVTCompressionPropertyKey_DataRateLimits,(__bridge CFTypeRef)@[@(rate/8),@1]);
+            }
+        }
+        if (kick) [self encodeAndEmitLatest];
+    });
+}
+
 - (void)forceKeyframe {
     dispatch_async(_encodeQueue, ^{
         self->_forceNextKeyframe = YES;
@@ -2374,12 +2414,14 @@ static CGEventRef tandem_rd_local_exit_event_tap_cb(
     return 0.44;
 }
 
-- (NSData *)encodePixelBuffer:(CVPixelBufferRef)pixelBuffer zoomed:(BOOL)zoomed rttMs:(double)rttMs hasRtt:(BOOL)hasRtt {
+- (NSData *)encodePixelBuffer:(CVPixelBufferRef)pixelBuffer zoomed:(BOOL)zoomed quality:(uint8_t)quality rttMs:(double)rttMs hasRtt:(BOOL)hasRtt {
     @autoreleasepool {
         CIImage *image = [CIImage imageWithCVPixelBuffer:pixelBuffer];
         if (!image) return nil;
 
         double baseQ = [self selectBaseJpegQualityForZoomed:zoomed rttMs:rttMs hasRtt:hasRtt];
+        if (quality == TANDEM_RD_QUALITY_SAVER) baseQ = fmin(baseQ,0.42);
+        if (quality == TANDEM_RD_QUALITY_HIGH) baseQ = fmax(baseQ,0.82);
         double ladder[5];
         size_t ladderCount = 0;
         if (zoomed) {
@@ -2443,7 +2485,7 @@ static CGEventRef tandem_rd_local_exit_event_tap_cb(
         };
     }
 
-    CMTime pts = CMTimeMake(_vtFrameIndex++, 60);
+    CMTime pts = CMTimeMake(_vtFrameIndex++, tandem_rd_fps_for_quality(quality));
     CMTime duration = CMTimeMake(1, tandem_rd_fps_for_quality(quality));
     VTEncodeInfoFlags flags = 0;
     OSStatus err = VTCompressionSessionEncodeFrame(
@@ -2468,7 +2510,7 @@ static CGEventRef tandem_rd_local_exit_event_tap_cb(
         uint64_t expectedRevision = 0;
 
         [_stateLock lock];
-        if (_stopped || !_streaming || (!_useH264 && _awaitingAck) || _latestBuffer == NULL) {
+        if (_stopped || !_streaming || (_useH264 ? _videoPending : _awaitingAck) || _latestBuffer == NULL) {
             _encoding = NO;
             [_stateLock unlock];
             return;
@@ -2491,7 +2533,7 @@ static CGEventRef tandem_rd_local_exit_event_tap_cb(
                     CVPixelBufferRelease(_lastEncodedBuffer);
                 }
                 _lastEncodedBuffer = CVPixelBufferRetain(buffer);
-                BOOL shouldLoop = (!_stopped && _streaming && _latestBuffer != NULL);
+                BOOL shouldLoop = (!_stopped && _streaming && !_videoPending && _latestBuffer != NULL);
                 if (!shouldLoop) _encoding = NO;
                 [_stateLock unlock];
                 CVPixelBufferRelease(buffer);
@@ -2509,7 +2551,7 @@ static CGEventRef tandem_rd_local_exit_event_tap_cb(
             [self invokeReady];
         }
 
-        NSData *jpeg = [self encodePixelBuffer:buffer zoomed:zoomed rttMs:rttMs hasRtt:hasRtt];
+        NSData *jpeg = [self encodePixelBuffer:buffer zoomed:zoomed quality:quality rttMs:rttMs hasRtt:hasRtt];
         CVPixelBufferRelease(buffer);
 
         BOOL shouldSend = NO;
@@ -2607,7 +2649,7 @@ didOutputSampleBuffer:(CMSampleBufferRef)sampleBuffer
         }
         _latestBuffer = CVPixelBufferRetain(imageBuffer);
         _latestBufferRevision = _viewRevision;
-        if (_streaming && (_useH264 || !_awaitingAck) && !_encoding) {
+        if (_streaming && (_useH264 ? !_videoPending : !_awaitingAck) && !_encoding) {
             _encoding = YES;
             shouldKick = YES;
         }
@@ -2631,6 +2673,10 @@ didOutputSampleBuffer:(CMSampleBufferRef)sampleBuffer
 // ---- Quartz Input Injection ----
 
 - (BOOL)canInjectInput {
+    [_stateLock lock];
+    BOOL stopped = _stopped;
+    [_stateLock unlock];
+    if (stopped) return NO;
     if (!AXIsProcessTrusted()) return NO;
     if (CGDisplayIsActive(_displayID)) return YES;
     // Never replay a click or keystroke against whatever becomes focused after wake.
@@ -2728,7 +2774,7 @@ didOutputSampleBuffer:(CMSampleBufferRef)sampleBuffer
                     moveType = kCGEventOtherMouseDragged;
                     moveBtn = kCGMouseButtonCenter;
                 }
-                [self postMouseType:moveType button:moveBtn clicks:1 modifiers:modifiers];
+                [self postMouseType:moveType button:moveBtn clicks:self->_leftHeld ? self->_clickCount : 1 modifiers:modifiers];
                 break;
             }
             case 1: { // down
@@ -2904,6 +2950,39 @@ didOutputSampleBuffer:(CMSampleBufferRef)sampleBuffer
     });
 }
 
+static BOOL screenIsLocked(void) {
+    NSDictionary *state = CFBridgingRelease(CGSessionCopyCurrentDictionary());
+    return [state[@"CGSSessionScreenIsLocked"] boolValue];
+}
+
+- (void)lockOnDisconnect {
+    if (screenIsLocked()) return;
+    static void *login;
+    static void (*lockNow)(void);
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        login = dlopen("/System/Library/PrivateFrameworks/login.framework/login", RTLD_LAZY | RTLD_LOCAL);
+        if (login) lockNow = dlsym(login,"SACLockScreenImmediate");
+    });
+    if (lockNow) lockNow();
+    else {
+        // Use the system Control-Command-Q shortcut on systems without the login symbol.
+        for (int down=1; down>=0; down--) {
+            CGEventRef key = CGEventCreateKeyboardEvent(_eventSource,12,down);
+            if (!key) continue;
+            CGEventSetFlags(key,kCGEventFlagMaskControl | kCGEventFlagMaskCommand);
+            CGEventPost(kCGHIDEventTap,key);
+            CFRelease(key);
+        }
+    }
+    // Keep the curtain up while loginwindow switches to the lock screen.
+    for (int i=0;i<30;i++) {
+        if (screenIsLocked()) return;
+        usleep(20000);
+    }
+    NSLog(@"Tandem: could not confirm screen lock after remote desktop disconnect");
+}
+
 - (void)stop {
     SCStream *stream = nil;
     dispatch_source_t timer = nil;
@@ -2913,6 +2992,7 @@ didOutputSampleBuffer:(CMSampleBufferRef)sampleBuffer
     [_stateLock lock];
     _stopped = YES;
     _endedNotified = YES;
+    BOOL lockHost = _streaming;
     _streaming = NO;
     _lastSentJpeg = nil;
     if (_latestBuffer) {
@@ -2943,8 +3023,11 @@ didOutputSampleBuffer:(CMSampleBufferRef)sampleBuffer
     _userData = NULL;
     [_callbackLock unlock];
 
-    // Stop local exit tap & dismiss local privacy curtain immediately so host user gets their screen back fast.
     [self stopLocalExitEventTap];
+    dispatch_sync(_inputQueue, ^{
+        [self releaseAllOnInputQueue];
+    });
+    if (lockHost) [self lockOnDisconnect];
     if (curtain) {
         tandem_rd_run_on_main_sync(^{
             [curtain closeCurtain];
@@ -2966,10 +3049,6 @@ didOutputSampleBuffer:(CMSampleBufferRef)sampleBuffer
     dispatch_sync(_encodeQueue, ^{
         [self teardownVtSessionOnEncodeQueue];
     });
-    dispatch_sync(_inputQueue, ^{
-        [self releaseAllOnInputQueue];
-    });
-
     // Restore physical displays (re-enable / unmirror + original dual-monitor origins) BEFORE releasing virtual display.
     [self restorePhysicalDisplays];
 

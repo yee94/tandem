@@ -59,6 +59,14 @@ pub fn unrotate(x: u32, y: u32, turns: u8) -> Option<(u32,u32)> {
 
 pub fn screen_valid(viewer: bool, b: [u8]) -> bool {
     if b.len == 0 || b.len > SCREEN_MAX { return false }
+    // Clipboard chunks carry format, paste modifiers, request id, total and offset.
+    if b[0] == 21 {
+        if b.len <= 15 || b.len > 49167 || b[1] > 1 { return false }
+        if b[2] != 0 && (viewer || (b[2] != 8 && b[2] != 9)) { return false }
+        let total = std.bytes.load_u32_le(b,7).to_u64()
+        let offset = std.bytes.load_u32_le(b,11).to_u64()
+        return total <= 8388608 && (b[1] == 1 || total <= 65536) && offset+b.len-15 <= total
+    }
     if viewer {
         if b[0] == 1 { return b.len > 4 && b.len <= 524289 && b[1] == 255 && b[2] == 216 }
         if b[0] == 2 {
@@ -77,6 +85,9 @@ pub fn screen_valid(viewer: bool, b: [u8]) -> bool {
         14 => b.len > 1 && b.len <= 4097 && (try std.text.from_utf8_slice(b[1..b.len])).is_ok()
         15 | 16 | 17 => b.len == 1
         18 => b.len == 2 && b[1] < 2
+        19 => b.len == 1
+        20 => b.len == 7 && (b[1] == 7 || b[1] == 8) && (b[2] == 8 || b[2] == 9)
+        22 => b.len == 5
         _ => false
     }
 }
