@@ -1,0 +1,53 @@
+namespace tandem
+
+test "domain names and service endpoints are unambiguous" {
+    assert canonical_domain(" Preview ") == "preview.tandem"
+    assert canonical_domain("DocS.Study.test") == "docs.study.test"
+    for name in ["", ".tandem", "-name", "name-", "web..test", "name.", "127.0.0.1", "http://example.org", "a.test:80", "a.test/path", "any@x", "a\tb"] {
+        assert canonical_domain(name).is_empty()
+    }
+    for port in ["0", "0001", "-80", "80/tcp", "65536", "99999999999999999999"] {
+        assert !valid_service("API", port)
+    }
+    assert valid_service("网页预览", "1")
+    assert valid_service("API v2", "65535")
+    assert !valid_service("a\nb", "80")
+    assert !valid_service("a\tb", "80")
+}
+
+test "domain edits preserve identity, reject duplicates and never silently move devices" {
+    provide { Sodium } {
+        assert Sodium.init() >= 0
+        let a = "td1.${std.enc.hex_str(Vec.filled<u8>(32, 1))}.dev"
+        let b = "td1.${std.enc.hex_str(Vec.filled<u8>(32, 2))}.dev"
+        let .Ok(rows) = change_domains([], ["domain", "add", "网页预览", a.clone(), "5173", "preview"]) else { assert false; return }
+        let id = rows[0].split("\t")[0].clone()
+        assert rows[0] == "$id\t网页预览\t$a\t5173\tpreview.tandem"
+        assert change_domains(rows, ["domain", "add", "其他服务", b.clone(), "8000", "Preview.Tandem"]).is_err()
+        assert change_domains(rows, ["domain", "edit", id.clone(), "同名设备", b, "80", "preview"]).is_err()
+        assert change_domains(rows, ["domain", "edit"]).is_err()
+        assert change_domains(rows, ["domain", "remove", "unknown"]).is_err()
+        let .Ok(after) = change_domains(rows, ["domain", "edit", id.clone(), "预览", a.clone(), "5174", "preview.site.test"]) else { assert false; return }
+        assert after[0] == "$id\t预览\t$a\t5174\tpreview.site.test"
+        let .Ok(empty) = change_domains(after, ["domain", "remove", id]) else { assert false; return }
+        assert empty.is_empty()
+    }
+}
+
+test "private domain records round trip, reject damaged data and clear at logout" {
+    provide { std.sys.Host, Sodium } {
+        assert Sodium.init() >= 0
+        let tmp = std.r#test.TempDir.with_prefix("tddomains")?
+        defer tmp.close_quiet()
+        let root = tmp.path()
+        let card = "td1.${std.enc.hex_str(Vec.filled<u8>(32, 3))}.dev"
+        let .Ok(rows) = change_domains([], ["domain", "add", "Portal", card, "8000", "portal"]) else { assert false; return }
+        std.sys.write_text("$root/domains", rows[0])?
+        assert secure_file(std.sys.Fs.stat("$root/domains")?)
+        assert load_domains(root)? == rows
+        std.sys.write_text("$root/domains", "${rows[0]}\n${rows[0]}")?
+        assert (try load_domains(root)).is_err()
+        logout(root)?
+        assert load_domains(root)?.is_empty()
+    }
+}

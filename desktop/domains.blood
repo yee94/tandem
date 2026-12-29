@@ -1,0 +1,212 @@
+namespace tandem_ui
+
+priv const DOMAINS_PER_PAGE: u64 = 8
+
+pub struct DomainRow {
+    pub id: str
+    pub service: str
+    pub device: PairCard
+    pub port: str
+    pub name: str
+}
+
+pub struct DomainDraft {
+    pub id: str = ""
+    pub service: ui.TextField = ui.TextField {}
+    pub port: ui.TextField = ui.TextField {}
+    pub name: ui.TextField = ui.TextField {}
+    pub device: Option<PairCard> = .None
+    pub problem: str = ""
+}
+
+pub struct DomainBoard {
+    pub rows: Vec<DomainRow> = []
+    pub search: ui.TextField = ui.TextField {}
+    pub page: u64 = 0
+    pub copied: str = ""
+    pub problem: str = ""
+    pub draft: DomainDraft = DomainDraft {}
+}
+
+pub enum DomainMsg {
+    New
+    Edit(u64)
+    Select(PairCard)
+    Service(ui.FieldChange)
+    Port(ui.FieldChange)
+    Name(ui.FieldChange)
+    Search(ui.FieldChange)
+    ClearSearch
+    Page(u64)
+    Copy(u64)
+    Save
+    AskRemove
+    CancelRemove
+    Remove
+}
+
+priv fn domain_name(input: str) -> str {
+    let name = std.text.lower(input.trim())
+    if name.is_empty() || name.contains(".") { return name }
+    "$name.tandem"
+}
+
+priv fn valid_port(port: str) -> bool {
+    let n = std.num.parse_u64(port) ?? 0
+    n > 0 && n <= 65535 && "$n" == port
+}
+
+priv fn domain_issue(board: DomainBoard) -> str {
+    let d = board.draft
+    let service = d.service.value.trim()
+    if service.len() > 96 || has_control_byte(service) { return "请使用简短的单行服务名称。" }
+    let port = d.port.value.trim()
+    if !port.is_empty() && !valid_port(port) { return "端口应为 1–65535 之间的整数。" }
+    let name = domain_name(d.name.value)
+    if name.is_empty() { return "" }
+    if !valid_domain_text(name) { return "请输入域名，不含协议、端口或路径。" }
+    for row in board.rows {
+        if row.name == name && row.id != d.id { return "这个域名已分配给「${row.service}」。" }
+    }
+    ""
+}
+
+priv fn valid_domain_text(name: str) -> bool {
+    if name.len() > 253 || !name.contains(".") || name.starts_with(".") || name.ends_with(".") || name.contains("..") { return false }
+    let labels = name.split(".")
+    for label in labels {
+        if label.is_empty() || label.len() > 63 || label.starts_with("-") || label.ends_with("-") { return false }
+        for i in 0..label.len() { if !is_host_char(label.byte(i)) { return false } }
+    }
+    for c in labels[labels.len() - 1].chars() { if c >= 97 && c <= 122 { return true } }
+    false
+}
+
+priv fn matching_domains(board: DomainBoard) -> Vec<u64> {
+    let query = std.text.lower(board.search.value.trim())
+    let indices = Vec.new<u64>()
+    for i in 0..board.rows.len() {
+        let item = board.rows[i]
+        if query.is_empty() || item.name.contains(query) || item.port.contains(query) || std.text.lower(item.device.host).contains(query) || std.text.lower(item.service).contains(query) {
+            indices.push(i)
+        }
+    }
+    move indices
+}
+
+priv fn ready_to_save(board: DomainBoard) -> bool {
+    let d = board.draft
+    d.device.is_some() && !d.name.value.trim().is_empty() && !d.service.value.trim().is_empty() && valid_port(d.port.value.trim()) && domain_issue(board).is_empty()
+}
+
+priv fn update_domain(mut s: AppState, move event: DomainMsg) {
+    if !(s.nav is .Domains) || s.account.is_none() { return }
+    s.domains.draft.problem = ""
+    s.domains.copied = ""
+    match move event {
+        .New => {
+            s.domains.draft = DomainDraft { device: s.identity.clone() }
+            s.modal = .DomainDrawer
+        }
+        .Edit(i) => {
+            if i >= s.domains.rows.len() { return }
+            let row = s.domains.rows[i]
+            let draft = DomainDraft { id: row.id.clone(), device: .Some(row.device.clone()) }
+            draft.service.set(row.service)
+            draft.port.set(row.port)
+            draft.name.set(row.name)
+            s.domains.draft = move draft
+            s.modal = .DomainDrawer
+        }
+        .Select(card) => {
+            if s.domains.draft.id.is_empty() { s.domains.draft.device = .Some(move card) }
+        }
+        .Service(c) => { let _ = s.domains.draft.service.apply_change(c) }
+        .Port(c) => { let _ = s.domains.draft.port.apply_change(c) }
+        .Name(c) => { let _ = s.domains.draft.name.apply_change(c) }
+        .Search(c) => {
+            let _ = s.domains.search.apply_change(c)
+            s.domains.page = 0
+        }
+        .ClearSearch => {
+            s.domains.search.set("")
+            s.domains.page = 0
+        }
+        .Page(n) => { if n <= s.domains.rows.len() && n * DOMAINS_PER_PAGE < matching_domains(s.domains).len() { s.domains.page = n } }
+        .Copy(i) => {
+            if i < s.domains.rows.len() { s.pending = .CopyDomain { name: s.domains.rows[i].name.clone() } }
+        }
+        .Save => {
+            if !(s.modal is .DomainDrawer) || !ready_to_save(s.domains) { return }
+            let d = s.domains.draft
+            let .Some(target) = d.device else { return }
+            let args: Vec<str> = if d.id.is_empty() { ["domain", "add"] } else { ["domain", "edit", d.id.clone()] }
+            args.push(d.service.value.trim())
+            args.push(target.raw.clone())
+            args.push(d.port.value.trim())
+            args.push(domain_name(d.name.value))
+            s.pending = .Domains { args: move args }
+        }
+        .AskRemove => { if !s.domains.draft.id.is_empty() { s.modal = .RemoveDomain } }
+        .CancelRemove => { s.modal = .DomainDrawer }
+        .Remove => {
+            if s.modal is .RemoveDomain && !s.domains.draft.id.is_empty() {
+                s.pending = .Domains { args: ["domain", "remove", s.domains.draft.id.clone()] }
+            }
+        }
+    }
+}
+
+priv fn parse_domains(text: str) -> std.Result<Vec<DomainRow>, str> {
+    let rows = Vec.new<DomainRow>()
+    let ids = Set.new<str>()
+    let names = Set.new<str>()
+    for line in text.lines() {
+        let f = line.split("\t")
+        if f.len() != 5 || rows.len() >= 256 || f[0].len() != 32 || !ids.insert(f[0].clone()) || !names.insert(f[4].clone()) || f[1].is_empty() || !valid_port(f[3]) || !valid_domain_text(f[4]) {
+            return .Err("域名记录格式有误。")
+        }
+        let .Ok(device) = parse_card(f[2]) else { return .Err("域名记录中的设备无效。") }
+        rows.push(DomainRow { id: f[0].clone(), service: f[1].clone(), device: move device, port: f[3].clone(), name: f[4].clone() })
+    }
+    .Ok(move rows)
+}
+
+priv fn execute_domain(mut s: AppState, move args: Vec<str>) needs { std.sys.Process } {
+    let .Some(path) = s.cli_path else { return }
+    let action = args[1].clone()
+    let result: std.Result<Vec<DomainRow>, str> = match run_cli_action(path, "域名分配", move args, CLI_TIMEOUT_NS) {
+        .Ok(text) => parse_domains(text)
+        .Err(.NonZero { detail, .. }) => .Err(detail.clone())
+        .Err(e) => .Err(cli_error_message(e))
+    }
+    match move result {
+        .Err(problem) => {
+            if action == "list" {
+                s.domains = DomainBoard { problem: move problem }
+            } else {
+                s.domains.draft.problem = move problem
+                s.modal = .DomainDrawer
+            }
+        }
+        .Ok(rows) => {
+            s.domains.rows = move rows
+            s.domains.problem = ""
+            s.domains.copied = ""
+            if action != "list" {
+                s.modal = .None
+                if action != "remove" {
+                    s.domains.search.set("")
+                    let saved = domain_name(s.domains.draft.name.value)
+                    for i in 0..s.domains.rows.len() {
+                        if s.domains.rows[i].name == saved { s.domains.page = i / DOMAINS_PER_PAGE }
+                    }
+                }
+                s.domains.draft = DomainDraft {}
+            }
+            let count = matching_domains(s.domains).len()
+            let last = if count > 0 { (count - 1) / DOMAINS_PER_PAGE } else { 0 }
+            s.domains.page = std.num.min<u64>(s.domains.page, last)
+        }
+    }
+}

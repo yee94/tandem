@@ -522,6 +522,10 @@ priv fn draw_workspace_sidebar(s: AppState, t: shadcn.Theme, mut v: ui.View<Msg>
                     .SelectNav { tab: .Devices },
                 )
                 shadcn.sidebar_menu_button(
+                    mut v, "nav_domains", "globe", "域名分配", "",
+                    s.nav is .Domains, true, t, .SelectNav { tab: .Domains },
+                )
+                shadcn.sidebar_menu_button(
                     mut v,
                     "nav_identity",
                     "key.horizontal",
@@ -825,6 +829,7 @@ priv fn draw_logged_in_workspace(s: AppState, t: shadcn.Theme, sc: SemanticColor
         v.col("ws_main", ui.Box.fill()) { mut v =>
             match s.nav {
                 .Devices => draw_devices_view(s, t, sc, mut v)
+                .Domains => draw_domains(s, t, sc, mut v)
                 .Identity => draw_identity_view(s, t, sc, mut v)
             }
         }
@@ -989,6 +994,7 @@ priv fn draw_pair_drawer(s: AppState, t: shadcn.Theme, sc: SemanticColors, mut v
 /// 模态弹层集合（全部基于 shadcn.dialog / shadcn.alert_dialog / shadcn.sheet，低对比无粗框）。
 priv fn draw_modals(s: AppState, t: shadcn.Theme, sc: SemanticColors, mut v: ui.View<Msg>) {
     draw_pair_drawer(s, t, sc, mut v)
+    if s.account.is_some() { draw_domain_editor(s, t, sc, mut v) }
 
     // 确认信任并配对
     let pair_open = s.modal is .ConfirmPair { .. }
@@ -1077,7 +1083,7 @@ priv fn draw_modals(s: AppState, t: shadcn.Theme, sc: SemanticColors, mut v: ui.
     // 确认退出登录
     let logout_open = s.modal is .ConfirmLogout
     shadcn.alert_dialog(mut v, "logout_confirm_dialog", logout_open, t, .CloseModal) { mut v =>
-        shadcn.dialog_header(mut v, "logout_hdr", "退出当前账号？", "将移除本地登录配置并清空本地已配对清单。", t)
+        shadcn.dialog_header(mut v, "logout_hdr", "退出当前账号？", "将清空本机登录信息、配对清单和域名配置。", t)
         shadcn.dialog_footer(mut v, "logout_actions") { mut v =>
             shadcn.button(mut v, "cancel_logout", "取消", shadcn.ButtonProps { variant: .Ghost }, t, .CloseModal)
             shadcn.button(mut v, "submit_logout", "退出登录", shadcn.ButtonProps { variant: .Destructive }, t, .ConfirmLogoutSubmit)

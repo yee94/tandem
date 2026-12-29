@@ -19,6 +19,7 @@ pub struct Notice {
 @derive(Copy, Eq, Show)
 pub enum NavTab {
     Devices
+    Domains
     Identity
 }
 
@@ -26,6 +27,8 @@ pub enum NavTab {
 pub enum ActiveModal {
     None
     PairDrawer
+    DomainDrawer
+    RemoveDomain
     IdentityDetail
     ConfirmPair { pub card: PairCard, pub verified: bool }
     ConfirmForget { pub card: PairCard }
@@ -36,6 +39,8 @@ pub enum ActiveModal {
 pub enum PendingAction {
     None
     RefreshAll
+    Domains { pub args: Vec<str> }
+    CopyDomain { pub name: str }
     CopyIdentity { pub card: str }
     PasteIntoLoginField
     PasteIntoPairField
@@ -51,6 +56,7 @@ pub enum PendingAction {
 
 pub enum Msg {
     Noop
+    Domain(DomainMsg)
     RefreshAll
     ToggleTheme
     DismissNotice
@@ -94,6 +100,7 @@ pub struct AppState {
     pub login_input: ui.TextField = ui.TextField {}
     pub peers: Vec<PairCard> = []
     pub peers_error: Option<str> = .None
+    pub domains: DomainBoard = DomainBoard {}
     pub pair_input: ui.TextField = ui.TextField {}
     pub last_check_card: Option<str> = .None
     pub last_check_code: Option<str> = .None
@@ -134,6 +141,7 @@ pub fn is_local_card(identity: Option<PairCard>, raw: str) -> bool {
 pub fn reduce(mut s: AppState, move msg: Msg, mut _cmds: ui.Cmds<Msg>) {
     match move msg {
         .Noop => ()
+        .Domain(event) => update_domain(mut s, move event)
         .ToggleTheme => {
             s.theme = match s.theme {
                 .Light => .Dark
@@ -290,6 +298,7 @@ pub fn reduce(mut s: AppState, move msg: Msg, mut _cmds: ui.Cmds<Msg>) {
             }
         }
         .CloseModal => {
+            if s.modal is .DomainDrawer | .RemoveDomain { s.domains.draft = DomainDraft {} }
             s.modal = .None
         }
         .OpenDesktop { index } => {
@@ -301,6 +310,10 @@ pub fn reduce(mut s: AppState, move msg: Msg, mut _cmds: ui.Cmds<Msg>) {
         }
         .SelectNav { tab } => {
             s.nav = tab
+            if tab is .Domains {
+                s.notice = .None
+                s.pending = .Domains { args: ["domain", "list"] }
+            }
         }
         .OpenPairDrawer => {
             s.modal = .PairDrawer
@@ -415,6 +428,7 @@ pub fn apply_paste_pair_result(mut s: AppState, content: Option<str>) {
 /// 刷新本机配对卡、已登录账号状态与本地已配对清单（真实调用同目录 CLI）。
 pub fn execute_refresh(mut s: AppState) needs { std.sys.Process, std.sys.Fs } {
     s.busy_label = ""
+    let previous = s.account.clone()
     let cli_path = match resolve_sibling_cli() {
         .Ok(p) => p
         .Err(err) => {
@@ -426,6 +440,7 @@ pub fn execute_refresh(mut s: AppState) needs { std.sys.Process, std.sys.Fs } {
             s.account = .None
             s.account_error = .Some(msg.clone())
             s.peers = []
+            s.domains = DomainBoard {}
             s.peers_error = .Some(msg.clone())
             s.notice = .Some(Notice {
                 tone: .Danger
@@ -478,6 +493,8 @@ pub fn execute_refresh(mut s: AppState) needs { std.sys.Process, std.sys.Fs } {
         }
     }
 
+    if s.account.is_none() || previous != s.account { s.domains = DomainBoard {} }
+    if s.nav is .Domains && s.account.is_some() { execute_domain(mut s, ["domain", "list"]) }
     if first_err is .Some(detail) {
         s.notice = .Some(Notice {
             tone: .Danger
@@ -496,7 +513,8 @@ pub fn execute_cli_action(mut s: AppState, move action: PendingAction) needs { s
         .RefreshAll => {
             execute_refresh(mut s)
         }
-        .CopyIdentity { .. } | .PasteIntoLoginField | .PasteIntoPairField => {
+        .Domains { args } => execute_domain(mut s, move args)
+        .CopyDomain { .. } | .CopyIdentity { .. } | .PasteIntoLoginField | .PasteIntoPairField => {
             s.busy_label = ""
         }
         .Inbox => {
@@ -531,6 +549,7 @@ pub fn execute_cli_action(mut s: AppState, move action: PendingAction) needs { s
             s.cli_error = .None
             match cli_login(cli_path, url, pin) {
                 .Ok(acct) => {
+                    s.domains = DomainBoard {}
                     s.account = .Some(acct.clone())
                     s.account_error = .None
                     s.login_input.set("")
@@ -619,6 +638,7 @@ pub fn execute_cli_action(mut s: AppState, move action: PendingAction) needs { s
                     s.account_error = .None
                     s.last_check_card = .None
                     s.last_check_code = .None
+                    s.nav = .Devices
                     execute_refresh(mut s)
                     s.notice = .Some(Notice {
                         tone: .Ok

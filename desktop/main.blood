@@ -47,6 +47,13 @@ priv fn flush_pending(
     let action = take_pending(mut s)
     match move action {
         .None => false
+        .CopyDomain { name } => {
+            let ok = false
+            let _ = r.with_window(ui.app.MAIN) { mut w => ok = w.clipboard_write(name) }
+            s.domains.copied = if ok { name.clone() } else { "" }
+            if !ok { s.notice = .Some(Notice { tone: .Warn, title: "无法复制域名", detail: "请稍后重试。" }) }
+            true
+        }
         .CopyIdentity { card } => {
             let copied = false
             let _ = r.with_window(ui.app.MAIN) { mut w =>

@@ -36,16 +36,16 @@ priv fn run(args: Vec<str>, lab: bool) -> u8 needs { std.sys.Fs, std.sys.Stdio, 
     let op = args.get_cloned(0) ?? "help"
     if op == "help" || op == "--help" {
         let extras = if lab { " | demo | bench-account CARD" } else { "" }
-        return print_line("Tandem 0.1  •  identity | login URL PIN | whoami | logout | list | inbox | check CARD | pair CARD | forget CARD | desktop CARD | status CARD$extras\n管理端  tandem server init | list | add ACCOUNT CARD | remove ACCOUNT CARD")?
+        return print_line("Tandem 0.1  •  identity | login URL PIN | whoami | logout | list | inbox | check CARD | pair CARD | forget CARD | desktop CARD | status CARD$extras\n本机域名配置  tandem domain list | add NAME CARD PORT DOMAIN | edit ID NAME CARD PORT DOMAIN | remove ID\n管理端  tandem server init | list | add ACCOUNT CARD | remove ACCOUNT CARD")?
     }
     if op == "server" { return admin(args)? }
     if lab && op == "demo" && args.len() == 1 { return run_demo()? }
     let simple = op == "identity" || op == "list" || op == "logout" || op == "whoami" || op == "inbox"
-    if !simple && op != "pair" && op != "check" && op != "forget" && op != "desktop" && op != "login" && op != "status" && !(lab && op == "bench-account") { return error("未知命令，运行 tandem help。") }
+    if !simple && op != "domain" && op != "pair" && op != "check" && op != "forget" && op != "desktop" && op != "login" && op != "status" && !(lab && op == "bench-account") { return error("未知命令，运行 tandem help。") }
     let card = args.get_cloned(1) ?? ""
     if op == "login" {
         if args.len() != 3 || !valid_url(args[1]) || !valid_key(args[2]) { return error("服务器地址或公钥无效。") }
-    } else if (simple && args.len() != 1) || (!simple && (args.len() != 2 || !valid_card(card))) { return error("参数或配对卡无效。") }
+    } else if op != "domain" && ((simple && args.len() != 1) || (!simple && (args.len() != 2 || !valid_card(card)))) { return error("参数或配对卡无效。") }
     let .Some(home) = std.sys.Env.var("HOME") else { return error("无法定位用户目录。") }
     if !home.starts_with("/") { return error("用户目录无效。") }
     let root = std.path.join(home, ".tandem")
@@ -85,6 +85,7 @@ priv fn run(args: Vec<str>, lab: bool) -> u8 needs { std.sys.Fs, std.sys.Stdio, 
         return print_line(id)?
     }
     if !std.sys.Fs.exists("$root/login")? { return error("请先登录账号。") }
+    if op == "domain" { return domain_command(args, root, mine, sk, entries)? }
     if op == "pair" && (conflicts(entries, card) || (!entries.contains(card) && entries.len() >= 256)) { return error("本地设备名称或公钥冲突，或设备列表已满。") }
     if (op == "desktop" || op == "status" || op == "bench-account") && !entries.contains(card) { return error("请先核验并配对。") }
     if op == "bench-account" {

@@ -464,3 +464,37 @@ test "workspace theme button and refresh shortcut work without interrupting a mo
     assert(s.pending is .None)
     assert(s.modal is .PairDrawer)
 }
+
+test "domain headers align with data and the search field filters and clears at both widths" {
+    let page = ui.key("root").child("ws_root").child("ws_main").child("domains")
+    let search = page.child("toolbar").child("find").child("search")
+    let table = page.child("scroll").child("body").child("table")
+    let id = "0123456789abcdef0123456789abcdef"
+    let .Ok(peer) = parse_card(SAMPLE_PEER_CARD) else { assert false; return }
+    for (width, theme) in [(740.0f32, ui.tokens.Theme.Light), (980.0f32, ui.tokens.Theme.Dark)] {
+        let s = AppState { account: .Some("studio"), pending: .None, nav: .Domains, theme }
+        s.domains.rows.push(DomainRow { id: id.clone(), service: "网页预览", name: "preview.tandem", port: "51735", device: peer.clone() })
+        let scene = ui.Scene.open<Msg>(1280u64, width, 580.0)
+        let sh = ui.FakeShell {}
+        let text = ui.OutlineText {}
+        let _ = scene.step_outline_with(s, mut sh, text, draw_app)
+        for column in ["service", "domain", "device", "port"] {
+            let .Some(header) = scene.rect_of(table.child("headers").child(column)) else { assert false; return }
+            let .Some(cell) = scene.rect_of(table.child(id).child(if column == "domain" { "name" } else { column })) else { assert false; return }
+            assert(header.x == cell.x && header.w == cell.w)
+        }
+        scene.input_with(mut s, .Focus { id: search.child("query") }, draw_app, workspace_input)
+        scene.input_with(mut s, .Commit { text: "no-match" }, draw_app, workspace_input)
+        let _ = scene.step_outline_with(s, mut sh, text, draw_app)
+        assert(scene.rect_of(table.child("no_match")).is_some())
+        scene.input_with(mut s, .Activate { id: search.child("clear") }, draw_app, workspace_input)
+        let _ = scene.step_outline_with(s, mut sh, text, draw_app)
+        assert(s.domains.search.value.is_empty())
+        assert(scene.rect_of(table.child(id)).is_some())
+        scene.input_with(mut s, .Activate { id: table.child(id).child("edit") }, draw_app, workspace_input)
+        let _ = scene.step_outline_with(s, mut sh, text, draw_app)
+        scene.input_with(mut s, .Key { key: .Char { ch: 'r' }, mods: ui.Mods { cmd: true } }, draw_app, workspace_input)
+        assert(s.modal is .DomainDrawer && s.pending is .None)
+        assert(s.domains.draft.name.value == s.domains.rows[0].name)
+    }
+}

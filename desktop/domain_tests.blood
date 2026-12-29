@@ -1,0 +1,57 @@
+namespace tandem_ui
+
+test "domain board searches individual fields and saves a canonical alias for the selected device" {
+    let .Ok(peer) = parse_card(SAMPLE_PEER_CARD) else { assert false; return }
+    let s = AppState { account: .Some("studio"), pending: .None, peers: [peer.clone()] }
+    let cmds = ui.Cmds.new<Msg>()
+    reduce(mut s, .SelectNav { tab: .Domains }, mut cmds)
+    assert s.pending == .Domains { args: ["domain", "list"] }
+    s.pending = .None
+    let id = "0123456789abcdef0123456789abcdef"
+    let .Ok(rows) = parse_domains("$id\t网页预览\t$SAMPLE_PEER_CARD\t5173\tpreview.tandem\n") else { assert false; return }
+    s.domains.rows = move rows
+    for query in ["预览", "View.TANDEM", "Studio", "5173"] {
+        s.domains.search.set(query)
+        assert matching_domains(s.domains).len() == 1
+    }
+    reduce(mut s, .Domain(.New), mut cmds)
+    reduce(mut s, .Domain(.Select(peer)), mut cmds)
+    s.domains.draft.service.set("文档")
+    s.domains.draft.port.set("65536")
+    s.domains.draft.name.set("docs")
+    assert !ready_to_save(s.domains)
+    s.domains.draft.port.set("3000")
+    s.domains.draft.name.set("Preview")
+    assert !ready_to_save(s.domains)
+    reduce(mut s, .Domain(.Save), mut cmds)
+    assert s.pending is .None
+    s.domains.draft.name.set("Docs")
+    reduce(mut s, .Domain(.Save), mut cmds)
+    assert s.pending == .Domains { args: ["domain", "add", "文档", SAMPLE_PEER_CARD, "3000", "docs.tandem"] }
+}
+
+test "domain editor requires removal confirmation and keeps the saved device on edits" {
+    let s = AppState { nav: .Domains, account: .Some("studio"), pending: .None }
+    let id = "0123456789abcdef0123456789abcdef"
+    let .Ok(rows) = parse_domains("$id\t网页预览\t$SAMPLE_PEER_CARD\t5173\tpreview.tandem") else { assert false; return }
+    s.domains.rows = move rows
+    let cmds = ui.Cmds.new<Msg>()
+    reduce(mut s, .Domain(.Edit(0)), mut cmds)
+    assert s.modal is .DomainDrawer
+    assert ready_to_save(s.domains)
+    s.domains.draft.port.set("5174")
+    reduce(mut s, .Domain(.Save), mut cmds)
+    assert s.pending == .Domains { args: ["domain", "edit", id.clone(), "网页预览", SAMPLE_PEER_CARD, "5174", "preview.tandem"] }
+    s.pending = .None
+    reduce(mut s, .Domain(.Remove), mut cmds)
+    assert s.pending is .None
+    reduce(mut s, .Domain(.AskRemove), mut cmds)
+    reduce(mut s, .Domain(.CancelRemove), mut cmds)
+    assert s.modal is .DomainDrawer
+    reduce(mut s, .Domain(.AskRemove), mut cmds)
+    reduce(mut s, .Domain(.Remove), mut cmds)
+    assert s.pending == .Domains { args: ["domain", "remove", id] }
+    assert parse_domains("broken").is_err()
+    let .Ok(empty) = parse_domains("") else { assert false; return }
+    assert empty.is_empty()
+}
