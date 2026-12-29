@@ -192,7 +192,10 @@ priv fn run_desktop() -> u8 needs { ui.WindowHost, std.sys.Process, std.sys.Fs, 
     declare_window(state, mut r.sh)
     r.reconcile_windows()
     if !r.is_open(ui.app.MAIN) { return 2u8 }
-    if std.os.macos() && menu_visible { MenuBar.set_visible(1); sample_menu(mut meter) }
+    if std.os.macos() {
+        MenuBar.set_visible(if menu_visible { 1 } else { 0 })
+        if menu_visible { sample_menu(mut meter) }
+    }
     apply_glass(mut r, state.theme)
     let glass_dark = state.theme is .Dark
     state.light_art = attach_art(mut r, false)

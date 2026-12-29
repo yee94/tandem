@@ -3,6 +3,70 @@
 static NSStatusItem *item;
 static BOOL clicked;
 
+@interface TandemQuitHint : NSVisualEffectView
+@end
+
+@implementation TandemQuitHint
+- (NSView *)hitTest:(NSPoint)point { return nil; }
+@end
+
+static TandemQuitHint *quitHint;
+static NSTimeInterval quitDeadline;
+
+static void cancelQuit(void) {
+    [quitHint removeFromSuperview];
+    quitDeadline = 0;
+}
+
+static void showQuitHint(NSWindow *window) {
+    if (!quitHint) {
+        NSTextField *label = [NSTextField labelWithString:@"再按一次 ⌘Q 退出 Tandem"];
+        label.font = [NSFont systemFontOfSize:16 weight:NSFontWeightSemibold];
+        [label sizeToFit];
+        label.frameOrigin = NSMakePoint(22, 15);
+        quitHint = [[TandemQuitHint alloc] initWithFrame:NSMakeRect(0, 0, NSWidth(label.frame)+44, NSHeight(label.frame)+30)];
+        quitHint.material = NSVisualEffectMaterialHUDWindow;
+        quitHint.state = NSVisualEffectStateActive;
+        quitHint.wantsLayer = YES;
+        quitHint.layer.cornerRadius = 14;
+        quitHint.layer.masksToBounds = YES;
+        quitHint.autoresizingMask = NSViewMinXMargin | NSViewMaxXMargin | NSViewMinYMargin | NSViewMaxYMargin;
+        [quitHint addSubview:label];
+    }
+    NSRect bounds = window.contentView.bounds;
+    [quitHint setFrameOrigin:NSMakePoint(NSMidX(bounds)-NSWidth(quitHint.frame)/2, NSMidY(bounds)-NSHeight(quitHint.frame)/2)];
+    [window.contentView addSubview:quitHint];
+    NSTimeInterval deadline = NSProcessInfo.processInfo.systemUptime + 2;
+    quitDeadline = deadline;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+        if (quitDeadline == deadline) cancelQuit();
+    });
+}
+
+static void installQuitShortcut(void) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        [NSNotificationCenter.defaultCenter addObserverForName:NSWindowDidResignKeyNotification object:nil queue:nil usingBlock:^(NSNotification *note) {
+            if (note.object == quitHint.window) cancelQuit();
+        }];
+        [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskKeyDown handler:^NSEvent *(NSEvent *event) {
+            NSEventModifierFlags mask = NSEventModifierFlagCommand | NSEventModifierFlagShift | NSEventModifierFlagControl | NSEventModifierFlagOption | NSEventModifierFlagFunction;
+            if ((event.modifierFlags & mask) != NSEventModifierFlagCommand ||
+                (event.keyCode != 12 && ![event.charactersIgnoringModifiers.lowercaseString isEqualToString:@"q"])) {
+                cancelQuit();
+                return event;
+            }
+            if (event.isARepeat) return nil;
+            NSWindow *owner = NSApp.keyWindow ?: NSApp.mainWindow;
+            BOOL confirmed = owner == quitHint.window && NSProcessInfo.processInfo.systemUptime < quitDeadline;
+            cancelQuit();
+            if (confirmed || !owner.visible) [NSApp terminate:nil];
+            else showQuitHint(owner);
+            return nil;
+        }];
+    });
+}
+
 @interface TandemMenu : NSObject
 @end
 
@@ -87,6 +151,7 @@ int32_t tandem_menu_clicked(void) {
 }
 
 void tandem_menu_set(int32_t enabled) {
+    installQuitShortcut();
     if (enabled != tandem_menu_enabled()) [NSUserDefaults.standardUserDefaults setBool:!enabled forKey:@"HideTandemMenu"];
     clicked = NO;
     if (enabled && !item) {
