@@ -1,5 +1,20 @@
 namespace tandem_ui
 
+test "settings stays at the bottom of the sidebar and opens at both window sizes" {
+    let nav = ui.key("root").child("ws_root").child("ws_sidebar_wrap").child("ws_sidebar").child("sb_nav")
+    let button = nav.child("nav_settings")
+    for (width, height) in [(740.0f32, 580.0f32), (980.0f32, 720.0f32)] {
+        let s = AppState { account: .Some("studio"), pending: .None }
+        let scene = ui.Scene.open<Msg>(1280u64, width, height)
+        let sh = ui.FakeShell {}
+        let _ = scene.step_outline_with(s, mut sh, ui.OutlineText {}, draw_app)
+        let .Some(rect) = scene.rect_of(button) else { assert false; return }
+        assert rect.y + rect.h == height - 10.0
+        scene.input_with(mut s, .Activate { id: button }, draw_app, workspace_input)
+        assert s.nav is .Settings && s.pending is .LoadSettings
+    }
+}
+
 test "join guide actions return to one login input and self hosting opens the project guide" {
     let s = AppState { pending: .None }
     let cmds = ui.Cmds.new<Msg>()

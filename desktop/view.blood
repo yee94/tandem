@@ -541,6 +541,8 @@ priv fn draw_workspace_sidebar(s: AppState, t: shadcn.Theme, mut v: ui.View<Msg>
                     t,
                     .SelectNav { tab: .Identity },
                 )
+                v.rect("settings_spacer", ui.Box { w: .Fill, h: .Fill })
+                v.decorative()
                 shadcn.sidebar_menu_button(mut v, "nav_settings", "gearshape", "设置", "", s.nav is .Settings, true, t, .SelectNav { tab: .Settings })
             }
         }
