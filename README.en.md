@@ -69,6 +69,7 @@ Existing network
 
 Tandem
   Login / Pair    --->  HTTPS /account      --->  Relay server
+  CLI transfer    --->  Direct TCP first    --->  Encrypted bridge on dial failure
   Remote desktop  --->  Screen Sharing / RDP
   AI control      --->  ~/.tandem/agent.sock
   *.tandem        --->  Local HTTP gateway  --->  Peer device (planned)
@@ -145,11 +146,12 @@ Not yet measured: live cross-network TCP/UDP/TLS throughput, GUI idle CPU/memory
 | `.tandem` domain board, prefix rewrite & preview | Live (DNS & forwarding planned) |
 | macOS Screen Sharing handoff | Live |
 | Windows Remote Desktop handoff (`mstsc.exe`) | Experimental |
-| Traffic log (last 128 account calls, no payloads) | Live |
+| Traffic log (last 128 account calls and successful transfers, no payloads) | Live |
 | AI Control RPC (macOS / Linux) | Live (Windows planned) |
 | macOS auto-updater (system `curl`, no `gh`) | Live |
 | Docker `tandem-relay` & on-demand `tandem-web` | Live |
-| Data relay / Split DNS / HTTP forwarding | Planned |
+| [CLI encrypted streams and single-connection TCP forwarding](SELF_HOSTING.md#设备间传输) | Experimental, explicit addresses with optional relay fallback |
+| Split DNS / domain-based HTTP forwarding | Planned |
 
 ---
 

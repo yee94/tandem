@@ -13,8 +13,14 @@ pub fn header(sequence: u64, size: u64) -> std.bytes.Bytes {
 }
 
 pub fn body_size(bytes: [u8], expected: u64) -> Option<u64> {
+    if expected >= MAX_COUNT { return .None }
+    stream_size(bytes, expected)
+}
+
+// The lab's run-count limit does not constrain a long-lived network stream.
+pub fn stream_size(bytes: [u8], expected: u64) -> Option<u64> {
     if bytes.len() < HEADER || !std.bytes.eq(bytes[0..4], "TDL1") { return .None }
-    if expected >= MAX_COUNT || std.bytes.load_u64_le(bytes, 8) != expected { return .None }
+    if std.bytes.load_u64_le(bytes, 8) != expected { return .None }
     let n = std.bytes.load_u32_le(bytes, 4).to_u64()
     if n < 40 || n > MAX_BODY { return .None }
     .Some(n)

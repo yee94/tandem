@@ -1,5 +1,6 @@
 **
 !workspace.blood
+!lab/record/*.blood
 !cli/
 !cli/*.blood
 !cli/windows.c

@@ -1,0 +1,97 @@
+namespace tandem
+
+@derive(Copy)
+priv enum Transform { Seal, Open, Forward }
+
+// One bounded queue in each direction. A blocked writer stops reads only on
+// its own half of the stream. The opposite direction can still drain.
+priv struct Half {
+    input: std.bytes.Bytes
+    output: Vec<u8>
+    offset: u64 = 0
+    end: u64 = 0
+    sequence: u64 = 0
+    bytes: u64 = 0
+    fin: bool = false
+    done: bool = false
+}
+
+priv fn half() -> Half {
+    Half { input: std.bytes.Bytes.with_capacity(WIRE), output: Vec.filled<u8>(WIRE, 0) }
+}
+
+priv fn advance(mut h: Half, src: std.os.Fd, dst: std.os.Fd, mode: Transform, key: [u8]) -> bool needs { Sodium, std.sys.Net } fails { std.sys.IoError } {
+    if h.done { return false }
+    if h.offset < h.end {
+        let bytes = if mode is .Forward { h.input.view_of() } else { h.output[0..h.end] }
+        let n = std.sys.Net.send_vectored2(dst, bytes[h.offset..h.end], "") catch {
+            std.sys.IoError { kind: .WouldBlock, .. } => return false
+            _ => ?
+        }
+        if n == 0 { fail refused() }
+        h.offset += n
+        if h.offset == h.end { h.input.clear() }
+        if h.offset == h.end && h.fin { h.done = true }
+        return true
+    }
+    let want = if mode is .Seal { PAYLOAD } else if h.input.len() < record.HEADER { record.HEADER } else { frame_size(h.input, h.sequence)? }
+    let remaining = want - h.input.len()
+    let n = std.sys.Net.recv_upto(src, mut h.input, remaining) catch {
+        std.sys.IoError { kind: .WouldBlock, .. } => return false
+        _ => ?
+    }
+    h.offset = 0
+    h.end = 0
+    if mode is .Seal {
+        encrypt_frame(mut h.output, key, h.sequence, h.input)?
+        h.end = n + 56
+        h.fin = n == 0
+        h.bytes += n
+    } else {
+        if n == 0 { fail refused() }
+        if h.input.len() < record.HEADER || h.input.len() < frame_size(h.input, h.sequence)? { return true }
+        h.fin = h.input.len() == 56
+        if mode is .Open {
+            h.end = decrypt_frame(mut h.output[0..PAYLOAD], key, h.sequence, h.input)?
+            h.bytes += h.end
+            if h.fin { std.sys.Net.shutdown_write(dst)?; h.done = true }
+        } else {
+            h.end = h.input.len()
+        }
+    }
+    if !(mode is .Forward) { h.input.clear() }
+    h.sequence += 1
+    true
+}
+
+priv fn watch_half(mut poll: std.sys.Poller, fd: std.os.Fd, token: u64, incoming: Half, outgoing: Half) needs { std.sys.Poll } fails { std.sys.IoError } {
+    let interest = std.sys.Interest.empty()
+    if !incoming.done && incoming.offset == incoming.end { interest = interest.with(.Readable) }
+    if outgoing.offset < outgoing.end { interest = interest.with(.Writable) }
+    if interest != std.sys.Interest.empty() { std.sys.Poll.register_fd(mut poll, fd.borrow(), std.sys.Token { raw: token }, interest)? }
+}
+
+priv fn pump(a: std.os.Fd, b: std.os.Fd, tx: [u8], rx: [u8]) -> Transfer needs { Sodium, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    let up = half()
+    let down = half()
+    defer Sodium.clear(mut down.output)
+    let forward: Transform = if tx.is_empty() { .Forward } else { .Seal }
+    let reverse: Transform = if rx.is_empty() { .Forward } else { .Open }
+    while !up.done || !down.done {
+        let sent = advance(mut up, a, b, forward, tx)?
+        let received = advance(mut down, b, a, reverse, rx)?
+        if sent || received { continue }
+        let poll = std.sys.Poll.open()?
+        defer { std.sys.Poll.close(mut poll) ?? () }
+        watch_half(mut poll, a, 1, up, down)?
+        watch_half(mut poll, b, 2, down, up)?
+        rpc_wait(mut poll, std.perf.now_ns() + 300000000000)?
+    }
+    Transfer { up: up.bytes, down: down.bytes }
+}
+
+priv fn local_port(text: str) -> std.sys.SocketAddr fails { std.sys.IoError } {
+    let addr = endpoint("127.0.0.1:$text")?
+    if "${addr.port()}" != text { fail refused() }
+    addr
+}

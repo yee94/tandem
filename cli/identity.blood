@@ -14,6 +14,11 @@ pub extern service Sodium {
     fn box_sk(@ptr mut out: [u8], @ptr sk: [u8]) -> i32 = "crypto_sign_ed25519_sk_to_curve25519"
     fn seal(@ptr mut out: [u8], message: [u8], @ptr pk: [u8]) -> i32 = "crypto_box_seal"
     fn unseal(@ptr mut out: [u8], ciphertext: [u8], @ptr pk: [u8], @ptr sk: [u8]) -> i32 = "crypto_box_seal_open"
+    fn ephemeral(@ptr mut pk: [u8], @ptr mut sk: [u8]) -> i32 = "crypto_kx_keypair"
+    fn client_keys(@ptr mut rx: [u8], @ptr mut tx: [u8], @ptr pk: [u8], @ptr sk: [u8], @ptr peer: [u8]) -> i32 = "crypto_kx_client_session_keys"
+    fn server_keys(@ptr mut rx: [u8], @ptr mut tx: [u8], @ptr pk: [u8], @ptr sk: [u8], @ptr peer: [u8]) -> i32 = "crypto_kx_server_session_keys"
+    fn encrypt(@ptr mut out: [u8], mut length: u64, input: [u8], aad: [u8], @ptr unused: Option<[u8]>, @ptr nonce: [u8], @ptr key: [u8]) -> i32 = "crypto_aead_xchacha20poly1305_ietf_encrypt"
+    fn decrypt(@ptr mut out: [u8], mut length: u64, @ptr unused: Option<[u8]>, input: [u8], aad: [u8], @ptr nonce: [u8], @ptr key: [u8]) -> i32 = "crypto_aead_xchacha20poly1305_ietf_decrypt"
 }
 
 // libsodium sealed boxes have 48 bytes of overhead. The enclosed signatures

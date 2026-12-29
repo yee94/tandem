@@ -3,9 +3,9 @@ on:
   push:
     branches: [main]
     tags: ['v*']
-    paths: ['relay/**', 'web/**', 'assets/svg/**', 'cli/**', 'routes/**', 'workspace.blood', 'THIRD_PARTY_NOTICES.txt', '.github/workflows/relay.yml']
+    paths: ['relay/**', 'web/**', 'assets/svg/**', 'cli/**', 'routes/**', 'lab/record/**', 'workspace.blood', 'THIRD_PARTY_NOTICES.txt', '.github/workflows/relay.yml']
   pull_request:
-    paths: ['relay/**', 'web/**', 'assets/svg/**', 'cli/**', 'routes/**', 'workspace.blood', 'THIRD_PARTY_NOTICES.txt', '.github/workflows/relay.yml']
+    paths: ['relay/**', 'web/**', 'assets/svg/**', 'cli/**', 'routes/**', 'lab/record/**', 'workspace.blood', 'THIRD_PARTY_NOTICES.txt', '.github/workflows/relay.yml']
   workflow_dispatch:
 
 concurrency:

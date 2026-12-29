@@ -69,6 +69,7 @@ Existing network
 
 Tandem
   Login / Pair    --->  HTTPS /account      --->  Relay server
+  CLI transfer    --->  Direct TCP first    --->  Encrypted bridge on dial failure
   Remote desktop  --->  Screen Sharing / RDP
   AI control      --->  ~/.tandem/agent.sock
   *.tandem        --->  Local HTTP gateway  --->  Peer device (planned)
@@ -145,11 +146,12 @@ Tandem
 | `.tandem` 域名看板、前缀重写与预览 | 已上线（DNS 与转发未接入） |
 | macOS 屏幕共享交接 | 已上线 |
 | Windows 远程桌面交接（`mstsc.exe`） | 实验性 |
-| 流量日志（最近 128 次账号请求，无正文） | 已上线 |
+| 流量日志（最近 128 条账号请求和成功传输，无正文） | 已上线 |
 | AI 操作 RPC（macOS / Linux） | 已上线（Windows 未开放） |
 | macOS 自动更新（系统 `curl`，无需 `gh`） | 已上线 |
 | Docker `tandem-relay` & 临时 `tandem-web` | 已上线 |
-| 跨机数据中继 / Split DNS / HTTP 转发 | 未实现 |
+| [CLI 加密文件流与单连接 TCP 转发](SELF_HOSTING.md#设备间传输) | 实验性，手动指定地址，直连失败可走中继 |
+| Split DNS / 按域名转发 HTTP | 未实现 |
 
 ---
 

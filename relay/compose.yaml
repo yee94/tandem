@@ -13,6 +13,20 @@ services:
     cap_drop: [ALL]
     security_opt:
       - no-new-privileges:true
+  bridge:
+    profiles: [transport]
+    image: ghcr.io/yee94/tandem-relay:${TANDEM_TAG:-latest}
+    command: ["tandem", "server", "bridge", "0.0.0.0:8082"]
+    healthcheck:
+      disable: true
+    ports:
+      - "127.0.0.1:8082:8082"
+    volumes:
+      - data:/data
+    read_only: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
   tandem-web:
     profiles: [admin]
     image: ghcr.io/yee94/tandem-web:${TANDEM_TAG:-latest}

@@ -58,10 +58,19 @@ priv fn local_card(pk: [u8]) -> str needs { std.sys.Process, std.sys.Env } fails
     "td1.${std.enc.hex_str(pk)}.$host"
 }
 
+priv fn client_root() -> str needs { std.sys.Env } fails { std.sys.IoError } {
+    let .Some(home) = std.sys.Env.var(if std.os.windows() { "LOCALAPPDATA" } else { "HOME" }) else { fail refused() }
+    let flavor = std.path.host_flavor()
+    if !std.path.is_abs_in(flavor, home) || (std.os.windows() && !std.path.is_fully_qualified_win(home)) { fail refused() }
+    std.path.join_in(flavor, home, ".tandem")
+}
+
 priv fn run(args: Vec<str>, lab: bool) -> u8 needs { Windows, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Env, std.sys.Clock, Sodium } fails { std.sys.IoError } {
     let op = args.get_cloned(0) ?? "help"
     if op == "help" || op == "--help" {
         let extras = if lab { " | demo | bench-account CARD" } else { "" }
+        let _ = print_line("加密传输  send CARD IP:PORT[,IP:PORT] [RELAY] | receive CARD IP:PORT [RELAY] | server bridge IP:PORT")?
+        let _ = print_line("单连接端口转发  connect CARD IP:PORT[,IP:PORT] [LOCAL:]SERVICE [RELAY] | share CARD IP:PORT SERVICE [RELAY]")?
         return print_line("Tandem  •  identity | login [URL PIN] | settings | traffic [clear] | whoami | logout | discover | list | inbox | check CARD | pair CARD | forget CARD | revoke CARD | desktop CARD | status CARD$extras\nlogin 和 revoke 从标准输入读取完整账号登录信息。\n${domain_help()}\nAI 操作  tandem rpc serve | rpc call METHOD [JSON]\n管理端  tandem server init [HTTPS_URL] | create ACCOUNT URL | rotate ACCOUNT URL | list | add ACCOUNT CARD | remove ACCOUNT CARD")?
     }
     if op == "server" { return admin(args)? }
@@ -77,10 +86,7 @@ priv fn run(args: Vec<str>, lab: bool) -> u8 needs { Windows, std.sys.Fs, std.sy
     let account = (op == "login" && args.len() == 1) || op == "revoke"
     let line = if account { (std.sys.Stdio.read_all_bytes(512)?.to_str() ?? "").trim().split(" ") } else { Vec.new<str>() }
     if account && (line.len() != 4 || !valid_url(line[0]) || !valid_key(line[1]) || !valid_account(line[2]) || line[3].len() != 64) { return error("请通过标准输入提供完整账号登录信息。") }
-    let .Some(home) = std.sys.Env.var(if std.os.windows() { "LOCALAPPDATA" } else { "HOME" }) else { return error("无法定位用户目录。") }
-    let flavor = std.path.host_flavor()
-    if !std.path.is_abs_in(flavor, home) || (std.os.windows() && !std.path.is_fully_qualified_win(home)) { return error("用户目录无效。") }
-    let root = std.path.join_in(flavor, home, ".tandem")
+    let root = client_root()?
     let lock = lock_store(root)?
     defer { std.sys.Fs.close(move lock) ?? () }
     if op == "logout" { logout(root)?; return print_line("已退出并清空本机配对、域名与流量记录。")? }
@@ -167,6 +173,9 @@ priv fn run(args: Vec<str>, lab: bool) -> u8 needs { Windows, std.sys.Fs, std.sy
 
 pub fn client(args: Vec<str>, lab: bool) -> u8 needs { Windows, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Unix, std.sys.Net, std.sys.Poll, Sodium } {
     if Sodium.init() < 0 { return error("无法初始化系统密码库。") }
+    if !args.is_empty() && (args[0] == "send" || args[0] == "receive" || args[0] == "share" || args[0] == "connect" || (args[0] == "server" && args.get_cloned(1) == .Some("bridge"))) {
+        return transfer(args) catch { std.sys.IoError { .. } => error("传输失败，请检查配对、地址、连接与身份验证。不要使用未完成的数据。") }
+    }
     if args.get_cloned(0) == .Some("rpc") {
         return rpc_command(args)
     }
