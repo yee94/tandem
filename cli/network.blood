@@ -16,7 +16,7 @@ priv fn publish_windows(mut helper: Vec<std.os.Fd>, mut listeners: Vec<std.os.Fd
 }
 
 // The helper transfers accepted sockets to the user session. It has no account keys.
-priv fn publish_names(mut helper: Vec<std.os.Fd>, names: str) -> u8 needs { Interfaces, std.sys.Net, std.sys.Poll, std.sys.Unix } fails { std.sys.IoError } {
+priv fn publish_names(mut helper: Vec<std.os.Fd>, names: str, mut confirm: bool) -> u8 needs { Interfaces, std.sys.Net, std.sys.Poll, std.sys.Unix } fails { std.sys.IoError } {
     if std.os.windows() || names.is_empty() || names.len()>NETWORK_LIMIT { return 0 }
     let until = std.perf.now_ns()+3000000000
     if helper.len_linear()==0 {
@@ -28,12 +28,14 @@ priv fn publish_names(mut helper: Vec<std.os.Fd>, names: str) -> u8 needs { Inte
         let marker=Vec.filled<u8>(1,0)
         let raw=Interfaces.take_fd(control.borrow().raw_fd(),mut marker)
         if raw<0 { fail refused() }
+        confirm=marker[0]==65
         helper.push_linear(move control)
         helper.push_linear(std.os.from_raw(raw))
     }
     let control=helper.view_linear()[0]
     let request=std.bytes.Bytes.with_capacity(names.len()+4)
-    request.push_u32_le(names.len().to_u32())
+    // Only advertise acknowledgements to helpers that sent 'A' instead of legacy 'F'.
+    request.push_u32_le(names.len().to_u32() | (if confirm { 0x80000000u32 } else { 0u32 }))
     request.push_str(names)
     write_all(control,request,until)?
     let reply=std.bytes.Bytes.with_capacity(1)
@@ -41,11 +43,13 @@ priv fn publish_names(mut helper: Vec<std.os.Fd>, names: str) -> u8 needs { Inte
     reply.byte(0)
 }
 
-priv fn read_bindings(control: std.os.Fd) -> str needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+priv fn read_bindings(control: std.os.Fd, mut confirm: bool) -> str needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
     let data=std.bytes.Bytes.with_capacity(4096)
     let until=std.perf.now_ns()+2000000000
     read_exact(control,mut data,4,until)?
-    let size=std.bytes.load_u32_le(data,0).to_u64()
+    let header=std.bytes.load_u32_le(data,0)
+    confirm=header>>31==1
+    let size=(header & 0x7fffffff).to_u64()
     if size==0 || size>NETWORK_LIMIT { fail refused() }
     read_exact(control,mut data,size+4,until)?
     data.to_str_range(4,size+4) catch { _ => fail refused() }
@@ -82,12 +86,29 @@ priv fn set_target(mut target: Vec<u8>, endpoint: EndpointBinding) {
     for i in 0..endpoint.name.len() { target[3+i]=endpoint.name.byte(i) }
 }
 
-priv fn transfer_socket(listener: std.os.Fd, endpoint: EndpointBinding, channel: std.os.Fd) needs { Interfaces,std.sys.Net } fails { std.sys.IoError } {
+priv fn transfer_socket(listener: std.os.Fd, endpoint: EndpointBinding, channel: std.os.Fd, mut pending: Vec<std.os.Fd>, confirm: bool) needs { Interfaces,std.sys.Net } fails { std.sys.IoError } {
     let fd=std.sys.Net.accept_nonblocking(listener)?
-    defer std.sys.Net.close_quiet(move fd)
+    errdefer std.sys.Net.close_quiet(move fd)
     let target=Vec.filled<u8>(256,0)
     set_target(mut target,endpoint)
     if Interfaces.send_fd(channel.borrow().raw_fd(),fd.borrow().raw_fd(),target)!=1 { fail refused() }
+    // On Darwin a socket left only in the SCM_RIGHTS queue can lose its receive stream.
+    if confirm { pending.push_linear(move fd) } else { std.sys.Net.close_quiet(move fd) }
+}
+
+priv fn take_connection(channel: std.os.Fd, mut target: Vec<u8>, confirm: bool) -> i32 needs { Interfaces,std.sys.Net } {
+    let raw=Interfaces.take_fd(channel.borrow().raw_fd(),mut target)
+    if raw>=0 && confirm && (std.sys.Net.send_vectored2(channel,"K","") ?? 0)!=1 {
+        std.sys.Net.close_quiet(std.os.from_raw(raw))
+        return -1
+    }
+    raw
+}
+
+priv fn confirm_transfer(channel: std.os.Fd, mut pending: Vec<std.os.Fd>) needs { std.sys.Net } fails { std.sys.IoError } {
+    let ack=std.bytes.Bytes.with_capacity(1)
+    if std.sys.Net.recv_upto(channel,mut ack,1)?!=1 || ack.byte(0)!=75 { fail refused() }
+    close_at(mut pending,0)
 }
 
 priv fn release_addresses(owned: Vec<u32>) needs { Interfaces } {
@@ -112,7 +133,7 @@ priv fn network_session(control: std.os.Fd) needs { Interfaces,std.sys.Net,std.s
     std.sys.Net.set_nonblocking(control,true)?
     let (channel, pass)=std.sys.Unix.pair()?
     defer std.sys.Net.close_quiet(move channel)
-    let sent=Interfaces.send_fd(control.borrow().raw_fd(),pass.borrow().raw_fd(),"F")
+    let sent=Interfaces.send_fd(control.borrow().raw_fd(),pass.borrow().raw_fd(),if std.os.macos() { "A" } else { "F" })
     std.sys.Net.close_quiet(move pass)
     if sent!=1 { fail refused() }
     let dns=Vec.new_linear<std.os.Fd>()
@@ -128,6 +149,9 @@ priv fn network_session(control: std.os.Fd) needs { Interfaces,std.sys.Net,std.s
     defer Vec.drain_with<std.os.Fd>(move fds, |move f: std.os.Fd| { std.sys.Net.close_quiet(move f) })
     let active=Vec.new<EndpointBinding>()
     let records=Resolution {}
+    let confirm=false
+    let pending=Vec.new_linear<std.os.Fd>()
+    defer Vec.drain_with<std.os.Fd>(move pending, |move f: std.os.Fd| { std.sys.Net.close_quiet(move f) })
     let last=""
     let events=Vec.new<std.sys.PollEvent>()
     let read=std.sys.Interest.of(.Readable)
@@ -136,14 +160,19 @@ priv fn network_session(control: std.os.Fd) needs { Interfaces,std.sys.Net,std.s
         defer { std.sys.Poll.close(mut poll) ?? () }
         watch(mut poll,control,0,read)?
         if std.os.macos() { watch(mut poll,dns.view_linear()[0],1,read)? }
-        for i in 0..active.len() { watch(mut poll,fds.view_linear()[i],i+2,read)? }
+        if pending.len_linear()>0 { watch(mut poll,channel,2,read)? }
+        else { for i in 0..active.len() { watch(mut poll,fds.view_linear()[i],i+3,read)? } }
         events.clear()
         let _=std.sys.Poll.wait(mut poll,mut events,.Some(1000000000))?
         for event in events {
             let token=event.token.raw
             if token==1 { answer_local_dns(dns.view_linear()[0],records)?; continue }
-            if token>=2 { transfer_socket(fds.view_linear()[token-2],active[token-2],channel)?; continue }
-            let text=read_bindings(control)?
+            if token==2 { confirm_transfer(channel,mut pending)?; continue }
+            if token>=3 {
+                if pending.len_linear()==0 { transfer_socket(fds.view_linear()[token-3],active[token-3],channel,mut pending,confirm)? }
+                continue
+            }
+            let text=read_bindings(control,mut confirm)?
             let complete=true
             if text!=last {
                 let next=parse_bindings(text)?

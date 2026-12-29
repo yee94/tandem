@@ -38,15 +38,20 @@ test "native socket handoff preserves the target port, hostname and stream bytes
         let port=std.sys.Net.local_port(listener)?
         let app=dial(local_port("$port")?)?
         defer std.sys.Net.close_quiet(move app)
-        transfer_socket(listener,EndpointBinding { name:"dev.team.test",ip:0x7f000001,port },a)?
+        let pending=Vec.new_linear<std.os.Fd>()
+        defer Vec.drain_with<std.os.Fd>(move pending, |move f: std.os.Fd| { std.sys.Net.close_quiet(move f) })
+        let until=std.perf.now_ns()+HELLO_LIMIT
+        write_all(app,"ok",until)?
+        transfer_socket(listener,EndpointBinding { name:"dev.team.test",ip:0x7f000001,port },a,mut pending,true)?
+        assert pending.len_linear()==1
         let buf=Vec.filled<u8>(256,0)
-        let raw=Interfaces.take_fd(b.borrow().raw_fd(),mut buf)
+        let raw=take_connection(b,mut buf,true)
         assert raw>=0
         let received=std.os.from_raw(raw)
         defer std.sys.Net.close_quiet(move received)
         assert std.bytes.load_u16_be(buf,0)==port && std.bytes.eq(buf[3..16],"dev.team.test")
-        let until=std.perf.now_ns()+HELLO_LIMIT
-        write_all(app,"ok",until)?
+        confirm_transfer(a,mut pending)?
+        assert pending.len_linear()==0
         let response=std.bytes.Bytes.with_capacity(2)
         read_exact(received,mut response,2,until)?
         assert response.to_str()?=="ok"

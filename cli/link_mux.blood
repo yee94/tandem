@@ -99,10 +99,36 @@ priv fn count_service(mut l: Link, port: u16, up: u64, down: u64) {
     l.services.push(Transfer { port, up, down, route: l.measure.route.clone(), remote: l.measure.remote.clone() })
 }
 
-priv fn flush_link(mut l: Link, s: PeerSession, server: std.sys.SocketAddr, now: u64) needs { Windows, std.sys.Fs, std.sys.Clock } {
+priv struct LinkSample { samples: Vec<Transfer>, at: i64, micros: u64 }
+
+priv const RECHECK_NS: u64 = 15_000_000_000
+
+priv fn maintain_link(s: PeerSession, sk: [u8], queue: std.sync.Channel<LinkSample>, verified: std.sync.Atomic<u64>) needs { Windows, std.sys.Fs, std.sys.Clock, std.sys.Process, Sodium } {
+    let next = verified.load(.Acquire) + RECHECK_NS
+    loop {
+        let now = std.perf.now_ns()
+        if now >= next && !queue.is_closed() {
+            if (try validate_session(s, sk)).is_err() { verified.store(0, .Release); return }
+            let checked = std.perf.now_ns()
+            verified.store(checked, .Release)
+            next = checked + RECHECK_NS
+            continue
+        }
+        match queue.recv_timeout(if next > now { next-now } else { 1 }) {
+            .Ok(batch) => { save_stream(s, batch.samples, batch.at, batch.micros) ?? () }
+            .Err(.Closed) => return
+            .Err(.Timeout) => continue
+        }
+    }
+}
+
+priv fn flush_link(mut l: Link, queue: std.sync.Channel<LinkSample>, server: std.sys.SocketAddr, now: u64) needs { std.sys.Clock } {
     if l.measure.up != 0 || l.measure.down != 0 { l.services.push(l.measure.clone()) }
-    if !l.services.is_empty() { log_stream(s, l.services, (now-l.started)/1000) ?? () }
-    l.services.clear()
+    if !l.services.is_empty() {
+        let batch = LinkSample { samples: std.mem.replace(mut l.services, []), at: std.sys.Clock.wall().ns, micros: (now-l.started)/1000 }
+        // History is best effort. Never backpressure the tunnel on a busy store.
+        let _ = queue.try_send(move batch)
+    }
     l.started = now
     let remote = if l.lan_active { l.lan_remote.clone() } else { (l.direct ?? server).text() }
     l.measure = Transfer { route: link_route(l), remote }
@@ -119,7 +145,21 @@ priv fn path_ready(l: Link, s: PeerSession, elapsed: u64) -> bool {
     l.direct.is_some() || elapsed >= if s.udp_enabled { 700_000_000u64 } else { 350_000_000u64 }
 }
 
-priv fn multiplex(fd: std.os.Fd, server: std.sys.SocketAddr, listener: std.os.Fd, s: PeerSession, sk: [u8], mut l: Link, attached: bool) needs { Interfaces, Screen, Windows, std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Clock, std.sys.Stdio, Sodium } fails { std.sys.IoError } {
+priv fn multiplex(fd: std.os.Fd, server: std.sys.SocketAddr, listener: std.os.Fd, s: PeerSession, sk: [u8], mut l: Link, attached: bool) needs { std.tasks.Tasks, Interfaces, Screen, Windows, std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Clock, std.sys.Stdio, Sodium } fails { std.sys.IoError } {
+    let queue = std.sync.Channel.new<LinkSample>(16)
+    defer std.sync.Channel.release(move queue)
+    let verified = std.sync.Atomic.new(std.perf.now_ns())
+    defer { let _ = std.sync.Atomic.into_inner(move verified) }
+    scope {
+        let worker = fork { maintain_link(s, sk, queue, verified) }
+        let result = try pump_link(fd, server, listener, s, mut l, attached, queue, verified)
+        queue.close()
+        std.tasks.Task.join_ok(move worker)
+        result?
+    }
+}
+
+priv fn pump_link(fd: std.os.Fd, server: std.sys.SocketAddr, listener: std.os.Fd, s: PeerSession, mut l: Link, attached: bool, queue: std.sync.Channel<LinkSample>, verified: std.sync.Atomic<u64>) needs { Interfaces, Screen, Windows, std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, Sodium } fails { std.sys.IoError } {
     let udp: Option<std.os.Fd> = .None
     defer { if move udp is .Some(sock) { std.sys.Net.close_quiet(move sock) } }
     let udp_started = false
@@ -136,22 +176,23 @@ priv fn multiplex(fd: std.os.Fd, server: std.sys.SocketAddr, listener: std.os.Fd
     let rows = Vec.new<ChannelState>()
     let read = std.sys.Interest.of(.Readable)
     let next: u32 = 1
+    let next_stream = 0u64
     let buf = std.bytes.Bytes.with_capacity(WIRE)
     let events = Vec.new<std.sys.PollEvent>()
     let start = std.perf.now_ns()
-    let checked = start
     let beat = start
     let ready = false
     let screen = screen_start(s.screen, s.peer[69..s.peer.len()].clone())?
     defer screen_close(s.screen)
     l.started = start
     l.measure.remote = server.text()
-    defer flush_link(mut l, s, server, std.perf.now_ns())
+    defer flush_link(mut l, queue, server, std.perf.now_ns())
     loop {
         let now = std.perf.now_ns()
-        if now >= checked+15000000000 { validate_session(s, sk)?; checked = std.perf.now_ns() }
+        let checked = verified.load(.Acquire)
+        if checked == 0 || now >= checked + RECHECK_NS + 10_000_000_000 { fail refused() }
         if now >= beat+10000000000 { control(mut l, fd, transport.BEAT, "")?; beat = now }
-        if l.lan_active && !l.window.pending.is_empty() && now >= l.window.pending[0].sent+2000000000 { fallback(mut l,fd)?; close_at(mut lan,0); advertised = 0 }
+        if l.lan_active && l.window.tcp_stalled(now) { fallback(mut l,fd)?; close_at(mut lan,0); advertised = 0 }
         if l.direct.is_some() && (l.window.timeout(now) || now >= l.seen+2500000000) { fallback(mut l, fd)? }
         if (!l.lan_active || l.ipv6) && !s.sending && (advertised == 0 || now >= advertised+10000000000) {
             local_count = lan_offer(fd,mut l,mut listeners,mut offers)?
@@ -181,7 +222,7 @@ priv fn multiplex(fd: std.os.Fd, server: std.sys.SocketAddr, listener: std.os.Fd
             }
         }
         if !l.lan_active && udp is .Some(sock) && now >= l.tick+1000000000 { probes(mut l, sock, now)? }
-        if l.measure.route != link_route(l) || now >= l.started+1000000000 || l.services.len() >= 128 { flush_link(mut l, s, server, now) }
+        if l.measure.route != link_route(l) || now >= l.started+1000000000 || l.services.len() >= 128 { flush_link(mut l, queue, server, now) }
         if !ready && path_ready(l, s, now - start) {
             ready = true
             if !l.lan_active && l.direct.is_none() { std.sys.Stdio.write_out("relay\n")? }
@@ -207,7 +248,10 @@ priv fn multiplex(fd: std.os.Fd, server: std.sys.SocketAddr, listener: std.os.Fd
         if attached && !std.os.windows() { std.sys.Poll.register(mut poll, 0, std.sys.Token { raw: 3 }, read)? }
         if ready && l.window.pending.len() < l.window.limit {
             if s.screen == 0 && s.sending && rows.len() < transport.STREAMS { watch(mut poll, listener, 4, read)? }
-            for i in 0..rows.len() {
+            // A single ACK may open just one slot. Rotate the first stream so
+            // a bulk download cannot take every slot before later requests.
+            for offset in 0..rows.len() {
+                let i = (next_stream + offset) % rows.len()
                 if !rows[i].sent_fin && !rows[i].negotiating { watch(mut poll, apps.view_linear()[i], i+5, read)? }
             }
         }
@@ -285,6 +329,7 @@ priv fn multiplex(fd: std.os.Fd, server: std.sys.SocketAddr, listener: std.os.Fd
                 _ => { rows[i].closed = true; emit(mut l, fd, udp, lan, transport.RESET, rows[i].id, "")?; continue }
             }
             rows[i].sent_fin = n == 0
+            next_stream = i+1
             emit(mut l, fd, udp, lan, if n==0 { transport.FIN } else { transport.DATA }, rows[i].id, buf)?
             count_service(mut l, rows[i].port, n, 0)
         }

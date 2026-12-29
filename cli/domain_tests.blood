@@ -1,5 +1,14 @@
 namespace tandem
 
+test "preconnect only advertised alias ports and reuse one tunnel per peer" {
+    let config=DomainConfig { zone:"tandem", rows:["id\tweb\tpeer\thttp://127.0.0.1:3430\tweb.tandem", "id2\tapi\tpeer\thttp://127.0.0.1:3430\tapi.tandem"] }
+    let catalog=HostWorker { card:"peer",catalog:true,ports:"34301,80" }
+    assert warm_peers(config,[catalog.clone()],[]).is_empty()
+    catalog.ports="80,3430"
+    assert warm_peers(config,[catalog.clone()],[])==["peer"]
+    assert warm_peers(config,[catalog],[Outlet { card:"peer",zone:"tandem",port:"" }]).is_empty()
+}
+
 test "domain ciphertext binds the account, key and revision and detects modifications" {
     provide { Sodium } {
         assert Sodium.init() >= 0

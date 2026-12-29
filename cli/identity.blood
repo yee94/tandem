@@ -1,7 +1,7 @@
 namespace tandem
 
 // The FFI boundary only accepts fixed-size buffers allocated here.
-pub extern service Sodium {
+pub shareable extern service Sodium {
     fn init() -> i32 = "sodium_init"
     fn random(mut buf: [u8]) = "randombytes_buf"
     fn clear(mut buf: [u8]) = "sodium_memzero"

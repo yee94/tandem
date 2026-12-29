@@ -19,6 +19,7 @@ pub const PORTS: u8 = 14
 pub const HEADER: u64 = 9
 pub const UDP_BODY: u64 = 1200 - 56 - HEADER
 pub const TCP_BODY: u64 = 65536 - 56 - HEADER
+pub const TCP_STALL_NS: u64 = 2_000_000_000
 pub const WINDOW: u64 = 128
 pub const STREAMS: u64 = 64
 
@@ -62,19 +63,67 @@ pub struct Window {
     pub limit: u64 = 8
     pub growth: u64 = 0
     pub rto: u64 = 350000000
+    pub last_ack_progress: u64 = 0
+    pub tcp_min_rtt: u64 = 0
 }
 
-pub fn Window.ack(mut w: Window, cursor: u64, now: u64) {
+pub fn Window.ack(mut w: Window, cursor: u64, now: u64, tcp: bool) {
     if cursor > w.next { return }
     if w.pending.is_empty() || w.pending[0].seq >= cursor { return }
+    w.last_ack_progress = now
     for old in w.pending {
         if old.seq >= cursor { break }
         let delay = if now > old.sent { now - old.sent } else { 0 }
         w.rto = std.num.clamp<u64>((w.rto * 7 + delay * 3) / 8, 80000000, 1500000000)
+        if tcp && (w.tcp_min_rtt == 0 || delay < w.tcp_min_rtt) { w.tcp_min_rtt = delay }
         w.growth += 1
-        if w.growth >= w.limit && w.limit < WINDOW { w.limit += 1; w.growth = 0 }
+        if w.growth >= w.limit {
+            // A large TCP write queue also delays ACKs for interactive streams.
+            // Adjust once per window, allowing a small burst above the path RTT.
+            if tcp && delay > w.tcp_min_rtt + 80_000_000 {
+                w.limit = std.num.max<u64>(4, w.limit * 3 / 4)
+            } else if w.limit < WINDOW { w.limit += 1 }
+            w.growth = 0
+        }
     }
     w.pending.retain { flight => flight.seq >= cursor }
+}
+
+pub fn Window.tcp_stalled(w: Window, now: u64) -> bool {
+    // A backlogged TCP stream can keep advancing while individual records age.
+    if w.pending.is_empty() { return false }
+    let since = std.num.max<u64>(w.pending[0].sent, w.last_ack_progress)
+    now >= since + TCP_STALL_NS
+}
+
+test "queued TCP data shrinks the sending window without reducing UDP throughput" {
+    for tcp in [true, false] {
+        let w = Window { next: 8 }
+        for seq in 0u64..8u64 { w.pending.push(Flight { seq, sent: 100, wire: encode(DATA, 1, "x") }) }
+        w.ack(1, 160_000_100, tcp)
+        w.ack(8, 480_000_100, tcp)
+        assert w.limit == (if tcp { 6u64 } else { 9u64 })
+        assert w.pending.is_empty()
+    }
+}
+
+test "TCP fallback requires stalled acknowledgments even for an old backlog" {
+    let w = Window { next: 3 }
+    for seq in 0u64..3u64 {
+        w.pending.push(Flight { seq, sent: 100, wire: encode(DATA, 1, "x") })
+    }
+    assert w.tcp_stalled(2_000_000_100)
+    w.ack(1, 1_000_000_000, true)
+    w.ack(2, 2_050_000_000, true)
+    assert !w.tcp_stalled(2_051_000_000)
+    w.ack(2, 3_000_000_000, true)
+    w.ack(4, 3_500_000_000, true)
+    assert w.tcp_stalled(4_050_000_000)
+    w.ack(3, 4_100_000_000, true)
+    assert !w.tcp_stalled(7_000_000_000)
+    w.next = 4
+    w.pending.push(Flight { seq: 3, sent: 7_000_000_000, wire: encode(DATA, 1, "x") })
+    assert !w.tcp_stalled(7_000_000_001) && w.tcp_stalled(9_000_000_000)
 }
 
 pub fn Window.timeout(w: Window, now: u64) -> bool {
@@ -123,12 +172,12 @@ test "cumulative acknowledgments cannot retire unsent or missing records" {
     for seq in 8u64..12u64 {
         w.pending.push(Flight { seq, sent: 100, wire: encode(DATA, 1, "x") })
     }
-    w.ack(13, 400)
+    w.ack(13, 400, false)
     assert w.pending.len() == 4
-    w.ack(10, 400)
-    w.ack(9, 500)
+    w.ack(10, 400, false)
+    w.ack(9, 500, false)
     assert w.pending.len() == 2 && w.pending[0].seq == 10
     assert !w.timeout(100+w.rto-1) && w.timeout(100+w.rto)
-    w.ack(12, 600)
+    w.ack(12, 600, false)
     assert w.pending.is_empty() && !w.timeout(2000000000)
 }

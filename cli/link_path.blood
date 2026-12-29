@@ -72,6 +72,7 @@ priv fn fallback(mut l: Link, fd: std.os.Fd) needs { std.sys.Net, std.sys.Poll, 
     for item in l.window.pending { write_all(fd, item.wire, until)? }
     l.window.pending.clear()
     l.window.limit = 8
+    l.window.tcp_min_rtt = 0
     l.window.growth = 0
 }
 
@@ -82,7 +83,7 @@ priv fn emit(mut l: Link, fd: std.os.Fd, udp: Option<std.os.Fd>, lan: Vec<std.os
     let n = pack(mut l, kind, id, seq, data)?
     if l.lan_active || l.direct.is_some() {
         let sent = if l.lan_active {
-            (try write_all(lan.view_linear()[0],l.wire[0..n],std.perf.now_ns()+500000000)).is_ok()
+            (try write_bounded(lan.view_linear()[0], l.wire[0..n], std.perf.now_ns()+HELLO_LIMIT, transport.TCP_STALL_NS)).is_ok()
         } else if l.direct is .Some(addr) && udp is .Some(sock) {
             n <= 1200 && (std.sys.Net.send_to(sock, addr, l.wire[0..n]) ?? 0) == n
         } else { false }
@@ -146,7 +147,7 @@ priv fn ingest(mut l: Link, udp: Option<std.os.Fd>, packet: [u8], source: Option
             if l.direct.is_none() { l.direct = .Some(addr); std.sys.Stdio.write_out("udp\n")? }
             if l.direct == .Some(addr) { l.seen = now }
         }
-    } else if kind == transport.ACK { l.window.ack(seq, now) }
+    } else if kind == transport.ACK { l.window.ack(seq, now, l.lan_active) }
     else if kind <= transport.RESET {
         l.window.hold(seq, l.plain[0..n])
     }

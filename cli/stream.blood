@@ -19,15 +19,21 @@ priv fn read_exact(fd: std.os.Fd, mut data: std.bytes.Bytes, size: u64, until: u
 }
 
 priv fn write_all(fd: std.os.Fd, data: [u8], until: u64) needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    write_bounded(fd, data, until, 0)?
+}
+
+priv fn write_bounded(fd: std.os.Fd, data: [u8], until: u64, idle: u64) needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
     let offset: u64 = 0
+    let deadline = if idle == 0 { until } else { std.num.min<u64>(until, std.perf.now_ns()+idle) }
     while offset < data.len {
-        if std.perf.now_ns() >= until { fail refused() }
+        if std.perf.now_ns() >= deadline { fail refused() }
         let n = std.sys.Net.send_vectored2(fd, data[offset..data.len], "") catch {
-            std.sys.IoError { kind: .WouldBlock, .. } => { wait_socket(fd, .Writable, until)?; continue }
+            std.sys.IoError { kind: .WouldBlock, .. } => { wait_socket(fd, .Writable, deadline)?; continue }
             _ => ?
         }
         if n == 0 { fail refused() }
         offset += n
+        if idle != 0 && offset < data.len { deadline = std.num.min<u64>(until, std.perf.now_ns()+idle) }
     }
 }
 

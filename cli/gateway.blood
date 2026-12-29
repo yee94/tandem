@@ -34,14 +34,49 @@ priv fn lookup_route(config: DomainConfig, mine: str, cards: Vec<str>, domain: s
 
 priv struct Outlet { card: str, port: str, zone: str }
 
-// The port comes from the authenticated channel worker, never from a network peer.
-priv fn outlet(cli: str, card: str, zone: str, udp: bool, mut workers: Vec<std.sys.IoChild>, mut outlets: Vec<Outlet>) -> str needs { std.sys.Process } fails { std.sys.IoError } {
-    for item in outlets { if item.card == card && item.zone == zone { return item.port.clone() } }
+priv fn warm_peers(config: DomainConfig, running: Vec<HostWorker>, outlets: Vec<Outlet>) -> Vec<str> {
+    let peers=Vec.new<str>()
+    let seen=Set.new<str>()
+    for item in outlets { if item.zone==config.zone { let _=seen.insert(item.card.clone()) } }
+    for row in config.rows {
+        let fields=row.split("\t")
+        if seen.contains(fields[2]) || !fields[4].ends_with(".${config.zone}") { continue }
+        let .Some(target)=routes.read_target(fields) else { continue }
+        let .Some((_,port))=routes.alias_ports(target) else { continue }
+        for worker in running {
+            if worker.catalog && worker.card==fields[2] && worker.ports.split(",").contains("$port") {
+                let _=seen.insert(worker.card.clone())
+                peers.push(worker.card.clone())
+                break
+            }
+        }
+    }
+    move peers
+}
+
+priv fn start_outlet(cli: str, card: str, udp: bool) -> std.sys.IoChild from {} needs { std.sys.Process } fails { std.sys.IoError } {
     let cmd = std.sys.command(cli)
     cmd.args = ["link", "socks", card.clone(), "0", "--attached"]
     cmd.args.push(if udp { "--udp" } else { "--no-udp" })
     let opts = std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Null, own_group: false, reset_sigpipe: true }
-    let child = std.sys.spawn_io(cmd, opts)?
+    std.sys.spawn_io(cmd, opts)?
+}
+
+// The port comes from the authenticated channel worker, never from a network peer.
+priv fn outlet(cli: str, card: str, zone: str, udp: bool, mut workers: Vec<std.sys.IoChild>, mut outlets: Vec<Outlet>) -> str needs { std.sys.Process } fails { std.sys.IoError } {
+    let index=outlets.len()
+    for i in 0..outlets.len() {
+        if outlets[i].card!=card || outlets[i].zone!=zone { continue }
+        if !outlets[i].port.is_empty() { return outlets[i].port.clone() }
+        index=i
+        break
+    }
+    let child=if index==outlets.len() { start_outlet(cli,card,udp)? } else {
+        let _=outlets.swap_remove(index) catch { _ => fail refused() }
+        let result: std.Result<std.sys.IoChild,std.NotFound> = try workers.swap_remove(index)
+        let .Ok(warm)=move result else { fail refused() }
+        move warm
+    }
     errdefer child.abort()
     let log = std.bytes.Bytes.with_capacity(256)
     let until = std.perf.now_ns()+12000000000
@@ -62,7 +97,7 @@ priv fn outlet(cli: str, card: str, zone: str, udp: bool, mut workers: Vec<std.s
     fail refused()
 }
 
-priv fn dispatch_socks(app: std.os.Fd, target: [u8], config: DomainConfig, mine: str, cards: Vec<str>, cli: str, udp: bool, mut workers: Vec<std.sys.IoChild>, mut outlets: Vec<Outlet>) -> std.os.Fd from {} needs { std.sys.Process, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+priv fn dispatch_socks(app: std.os.Fd, target: [u8], config: DomainConfig, mine: str, cards: Vec<str>, cli: str, udp: bool, mut workers: Vec<std.sys.IoChild>, mut outlets: Vec<Outlet>, mut reply_until: u64) -> std.os.Fd from {} needs { std.sys.Process, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
     let request = std.bytes.Bytes.with_capacity(260)
     let requested = std.bytes.load_u16_be(target,0).to_u64()
     let system = requested!=0
@@ -100,11 +135,9 @@ priv fn dispatch_socks(app: std.os.Fd, target: [u8], config: DomainConfig, mine:
     read_exact(fd, mut hello, 2, until)?
     if !std.bytes.eq(hello, [5u8,0]) { fail refused() }
     write_all(fd, request, until)?
-    if system {
-        hello.clear()
-        read_exact(fd,mut hello,10,std.perf.now_ns()+HELLO_LIMIT)?
-        if hello.byte(0)!=5 || hello.byte(1)!=0 || hello.byte(3)!=1 { fail refused() }
-    }
+    // The system client speaks raw TCP. Consume the worker's CONNECT reply
+    // when readable, without holding up unrelated connections for a peer RTT.
+    if system { reply_until = std.perf.now_ns()+HELLO_LIMIT }
     move fd
 }
 

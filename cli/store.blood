@@ -6,7 +6,7 @@ priv fn secure_file(stat: std.sys.Stat) -> bool {
     stat.kind == .File && stat.nlink == 1 && (std.os.windows() || (stat.mode & 511) == 384)
 }
 
-pub extern service Windows {
+pub shareable extern service Windows {
     fn directory(@ptr path: [u16]) -> i32 = "tandem_private_dir"
     fn file(handle: u64) -> i32 = "tandem_private_file"
     fn system(@ptr mut buf: [u16], capacity: u32) -> u32 = "GetSystemDirectoryW"
