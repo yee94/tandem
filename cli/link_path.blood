@@ -9,6 +9,7 @@ priv struct Link {
     candidates: Vec<std.sys.SocketAddr> = []
     lan_candidates: Vec<std.sys.SocketAddr> = []
     lan_active: bool = false
+    ipv6: bool = false
     dual: bool = false
     challenge: Vec<u8> = Vec.filled<u8>(16, 0)
     direct: Option<std.sys.SocketAddr> = .None
@@ -109,13 +110,15 @@ priv fn ingest(mut l: Link, udp: Option<std.os.Fd>, packet: [u8], source: Option
     if !transport.valid(l.plain[0..n]) { fail refused() }
     let kind = l.plain[4]
     let now = std.perf.now_ns()
-    if kind == transport.LAN && source.is_none() && !l.lan_active {
+    if kind == transport.LAN && source.is_none() && (!l.lan_active || l.ipv6) {
         if (n-9)%transport.ADDRESS != 0 || n > 329 { fail refused() }
         l.lan_candidates.clear()
         let i: u64 = 9
         while i < n {
             if transport.candidate(l.plain[i..i+transport.ADDRESS], false) is .Some(a) && a is .V4 { ip, .. } && transport.local_ip(ip) {
                 l.lan_candidates.push(a)
+            } else if !l.lan_active && transport.candidate(l.plain[i..i+transport.ADDRESS], true) is .Some(v6) && v6 is .V6 { ip, .. } && transport.routed_v6(ip) {
+                l.lan_candidates.push(v6)
             }
             i += transport.ADDRESS
         }
@@ -135,7 +138,7 @@ priv fn ingest(mut l: Link, udp: Option<std.os.Fd>, packet: [u8], source: Option
         let _ = std.sys.Net.send_to(sock, addr, l.wire[0..size]) ?? 0
     } else if kind == transport.ECHO && source is .Some(addr) && !l.lan_active {
         if l.tick != 0 && now >= l.cooldown && l.candidates.contains(addr) && std.bytes.eq(l.challenge, l.plain[9..n]) {
-            if l.direct.is_none() { l.direct = .Some(addr); std.sys.Stdio.write_out("direct\n")? }
+            if l.direct.is_none() { l.direct = .Some(addr); std.sys.Stdio.write_out("udp\n")? }
             if l.direct == .Some(addr) { l.seen = now }
         }
     } else if kind == transport.ACK { l.window.ack(seq, now) }

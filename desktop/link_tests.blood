@@ -1,6 +1,6 @@
 namespace tandem_ui
 
-priv fn check_udp_filter(rows: Vec<TrafficItem>) {
+priv fn check_route_filters(rows: Vec<TrafficItem>) {
     let routes = ui.key("root").child("ws_root").child("ws_main").child("traffic").child("scroll").child("body").child("routes")
     assert route_title("udp") == "UDP 直连"
     for width in [740.0f32,980.0f32] {
@@ -11,9 +11,17 @@ priv fn check_udp_filter(rows: Vec<TrafficItem>) {
         let _ = scene.step_outline_with(s, mut shell, ui.OutlineText {}, draw_app)
         let .Some(last) = scene.rect_of(routes.child("failed")) else { assert false; return }
         assert last.x + last.w <= width
-        scene.input_with(mut s, .Activate { id: routes.child("udp") }, draw_app, workspace_input)
-        let filtered = traffic_matches(s.traffic)
-        assert filtered.len() == 1 && filtered[0].route == "udp" && transfer_speed(filtered[0]) == "579 B/s"
+        assert scene.rect_of(routes.child("direct")).is_none()
+        for route in ["lan", "ipv6", "udp", "relay"] {
+            scene.input_with(mut s, .Activate { id: routes.child(route) }, draw_app, workspace_input)
+            let _ = scene.step_outline_with(s, mut shell, ui.OutlineText {}, draw_app)
+            let filtered = traffic_matches(s.traffic)
+            assert filtered.len() == 1 && filtered[0].route == route
+            if route == "udp" { assert transfer_speed(filtered[0]) == "579 B/s" }
+            let job = LinkJob {}
+            link_output(mut job,"$route\n")
+            assert job.route == route_title(route)
+        }
     }
 }
 

@@ -18,7 +18,7 @@ priv fn link_dial(root: str, mut server: std.sys.SocketAddr) -> std.os.Fd from {
     fail refused()
 }
 
-priv fn link_command(raw: Vec<str>) -> u8 needs { Windows, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Dns, Sodium } fails { std.sys.IoError } {
+priv fn link_command(raw: Vec<str>) -> u8 needs { Interfaces, Windows, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Dns, Sodium } fails { std.sys.IoError } {
     let args = Vec.new<str>()
     let attached = false
     let udp_enabled = true

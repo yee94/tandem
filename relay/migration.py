@@ -16,6 +16,8 @@ assert root.is_absolute()
 assert os.readlink('/proc/self/ns/net') != os.readlink('/proc/1/ns/net')
 os.umask(0o077)
 ipv6 = os.environ.get('TDP_TEST_IPV6') == '1'
+block_v6_tcp = ipv6 and os.environ.get('TDP_BLOCK_V6_TCP') == '1'
+use_v6_tcp = ipv6 and not block_v6_tcp
 tcp_only = os.environ.get('TDP_NO_UDP', '')
 assert tcp_only in ('', 'serve', 'share', 'connect')
 endpoint = '[fd42::1]:38082' if ipv6 else '10.42.0.1:38082'
@@ -173,6 +175,8 @@ with contextlib.ExitStack() as stack:
         subprocess.run(['sysctl', '-q', '-w', 'net.ipv6.conf.all.forwarding=1'], check=True)
     setup('alice', 1)
     setup('bob', 2)
+    if block_v6_tcp:
+        subprocess.run(['ip6tables', '-A', 'FORWARD', '-p', 'tcp', '-j', 'REJECT'], check=True)
     if tcp_only:
         for node in prefix:
             for cmd in ['iptables', 'ip6tables']:
@@ -197,7 +201,9 @@ with contextlib.ExitStack() as stack:
         client = job('alice', 'connect', b, str(port), str(port+10))
         until(client, 'local')
         try:
-            until(client, 'relay' if tcp_only else 'direct')
+            expected = 'ipv6' if use_v6_tcp else 'relay' if tcp_only else 'udp'
+            until(client, expected)
+            until(share, expected)
             jobs.extend([share, client])
         except AssertionError:
             print(share[1].read_text())
@@ -217,7 +223,7 @@ with contextlib.ExitStack() as stack:
         transfer(stream, 262144)
     if tcp_only:
         check_no_udp()
-    else:
+    if not tcp_only and not use_v6_tcp:
         rule = ['FORWARD', '-p', 'udp', '-j', 'DROP']
         firewall = 'ip6tables' if ipv6 else 'iptables'
         subprocess.run([firewall, '-A', *rule], check=True)
@@ -226,7 +232,7 @@ with contextlib.ExitStack() as stack:
         until(client, 'relay')
         subprocess.run([firewall, '-D', *rule], check=True)
         time.sleep(5)
-        assert client[1].read_text().split('relay')[-1].strip().endswith('direct'), client[1].read_text()
+        assert client[1].read_text().split('relay')[-1].strip().endswith('udp'), client[1].read_text()
         for stream in streams:
             transfer(stream, 262144)
         print('Two concurrent sessions survived direct -> relay -> direct with byte-exact echo.')
@@ -235,7 +241,8 @@ with contextlib.ExitStack() as stack:
         until(proc, 'lan')
     for device in ['alice', 'bob']:
         log = cli(device, 'traffic')
-        assert (' transfer udp ' in log) == (not tcp_only), log
+        assert (' transfer udp ' in log) == (not tcp_only and not use_v6_tcp), log
+        assert (' transfer ipv6 ' in log) == use_v6_tcp, log
     for stream in streams:
         transfer(stream, 262144)
     if tcp_only:

@@ -68,10 +68,10 @@ priv fn flush_link(mut l: Link, s: PeerSession, now: u64) needs { Windows, std.s
 }
 
 priv fn link_route(l: Link) -> str {
-    if l.lan_active { "lan" } else if l.direct.is_some() { "udp" } else { "relay" }
+    if l.lan_active { if l.ipv6 { "ipv6" } else { "lan" } } else if l.direct.is_some() { "udp" } else { "relay" }
 }
 
-priv fn multiplex(fd: std.os.Fd, server: std.sys.SocketAddr, listener: std.os.Fd, s: PeerSession, sk: [u8], mut l: Link, attached: bool) needs { Windows, std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Clock, std.sys.Stdio, Sodium } fails { std.sys.IoError } {
+priv fn multiplex(fd: std.os.Fd, server: std.sys.SocketAddr, listener: std.os.Fd, s: PeerSession, sk: [u8], mut l: Link, attached: bool) needs { Interfaces, Windows, std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Clock, std.sys.Stdio, Sodium } fails { std.sys.IoError } {
     let udp: Option<std.os.Fd> = .None
     defer { if move udp is .Some(sock) { std.sys.Net.close_quiet(move sock) } }
     let udp_started = false
@@ -81,6 +81,8 @@ priv fn multiplex(fd: std.os.Fd, server: std.sys.SocketAddr, listener: std.os.Fd
     defer Vec.drain_with<std.os.Fd>(move lan, |move f: std.os.Fd| { std.sys.Net.close_quiet(move f) })
     defer Vec.drain_with<std.os.Fd>(move listeners, |move f: std.os.Fd| { std.sys.Net.close_quiet(move f) })
     let advertised: u64 = 0
+    let local_count: u64 = 0
+    let next_ipv6 = false
     defer Vec.drain_with<std.os.Fd>(move apps, |move f: std.os.Fd| { std.sys.Net.close_quiet(move f) })
     let rows = Vec.new<ChannelState>()
     let read = std.sys.Interest.of(.Readable)
@@ -99,17 +101,19 @@ priv fn multiplex(fd: std.os.Fd, server: std.sys.SocketAddr, listener: std.os.Fd
         if now >= beat+10000000000 { control(mut l, fd, transport.BEAT, "")?; beat = now }
         if l.lan_active && !l.window.pending.is_empty() && now >= l.window.pending[0].sent+2000000000 { fallback(mut l,fd)?; close_at(mut lan,0); advertised = 0 }
         if l.direct.is_some() && (l.window.timeout(now) || now >= l.seen+2500000000) { fallback(mut l, fd)? }
-        if !l.lan_active && !s.sending && (advertised == 0 || now >= advertised+10000000000) {
-            lan_offer(fd,mut l,mut listeners)?
+        if (!l.lan_active || l.ipv6) && !s.sending && (advertised == 0 || now >= advertised+10000000000) {
+            local_count = lan_offer(fd,mut l,mut listeners)?
             advertised = now
         }
-        if !l.lan_active && s.sending && !l.lan_candidates.is_empty() { lan_connect(mut l,mut lan) }
-        if !l.lan_active && lan.len_linear() > 0 {
+        if (!l.lan_active || l.ipv6) && s.sending && !l.lan_candidates.is_empty() { next_ipv6 = lan_connect(mut l,mut lan) }
+        if lan.len_linear() > (if l.lan_active { 1u64 } else { 0u64 }) {
+            if l.lan_active { close_at(mut lan,0) }
             if !l.window.pending.is_empty() { fallback(mut l,fd)? }
             l.lan_active = true
+            l.ipv6 = next_ipv6
             l.direct = .None
             while listeners.len_linear() > 0 { close_at(mut listeners,0) }
-            std.sys.Stdio.write_out("lan\n")?
+            std.sys.Stdio.write_out(if l.ipv6 { "ipv6\n" } else { "lan\n" })?
         }
         if !l.lan_active && !udp_started && s.udp_enabled && now >= start+350000000 {
             udp_started = true
@@ -155,9 +159,9 @@ priv fn multiplex(fd: std.os.Fd, server: std.sys.SocketAddr, listener: std.os.Fd
             let token = event.token.raw
             if token == 3 { return }
             if token >= 71 {
-                if lan.len_linear() == 0 {
+                if lan.len_linear() == 0 || (l.lan_active && l.ipv6 && lan.len_linear() == 1 && token-71 < local_count) {
                     let sock = std.sys.Net.accept_nonblocking(listeners.view_linear()[token-71])?
-                    if (try lan_auth(sock,mut l,false)).is_ok() { lan.push_linear(move sock) }
+                    if (try lan_auth(sock,mut l,false)).is_ok() { next_ipv6 = token-71 >= local_count; lan.push_linear(move sock) }
                     else { std.sys.Net.close_quiet(move sock) }
                 }
                 continue

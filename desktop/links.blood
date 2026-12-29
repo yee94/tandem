@@ -51,9 +51,8 @@ priv fn link_output(mut job: LinkJob, chunk: str) {
     let lines = job.tail.split("\n")
     for i in 0..(lines.len()-1) {
         let line = lines[i].trim()
-        if line == "lan" { job.route = "局域网直连" }
-        else if line == "direct" { job.route = "UDP 直连" }
-        else if line == "relay" { job.route = "中继" }
+        if line == "lan" || line == "ipv6" || line == "udp" || line == "relay" { job.route = route_title(line) }
+        else if line == "direct" { job.route = route_title("udp") }
         else if line == "waiting" { job.status = if job.args[1] == "share" { "等待对方访问 ${job.args[3]}…" } else { "等待对方共享 ${job.args[3]}…" } }
         else if line == "connected" { job.status = "已共享本机端口 ${job.args[3]}" }
         else if line == "unavailable" { job.status = "本机服务未响应，请检查端口" }

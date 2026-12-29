@@ -3,6 +3,10 @@ namespace transport
 // A fixed 20-byte entry carries two LE 64-bit words and a LE port. Encode
 // IPv4 as mapped IPv6 so a dual-stack socket can use either family.
 pub const ADDRESS: u64 = 20
+pub fn routed_v6(ip: std.sys.Ipv6Addr) -> bool {
+    let first = ip.octets()[0]
+    (first & 0xe0) == 0x20 || (first & 0xfe) == 0xfc
+}
 priv const MAPPED: u64 = 0x0000ffff00000000
 
 pub fn local_ip(ip: std.sys.Ipv4Addr) -> bool {

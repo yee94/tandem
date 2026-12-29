@@ -5,10 +5,10 @@ Package {
     version: "0.2.0"
     ffi: Ffi {
         symbols: ["sodium_init", "randombytes_buf", "sodium_memzero", "crypto_sign_seed_keypair", "crypto_sign_detached", "crypto_sign_verify_detached", "crypto_core_ed25519_is_valid_point", "crypto_generichash", "crypto_sign_ed25519_pk_to_curve25519", "crypto_sign_ed25519_sk_to_curve25519", "crypto_box_seal", "crypto_box_seal_open", "tandem_private_dir", "tandem_private_file", "GetSystemDirectoryW",
-            "crypto_kx_keypair", "crypto_kx_client_session_keys", "crypto_kx_server_session_keys",
+            "tandem_ipv6", "crypto_kx_keypair", "crypto_kx_client_session_keys", "crypto_kx_server_session_keys",
             "crypto_aead_xchacha20poly1305_ietf_encrypt", "crypto_aead_xchacha20poly1305_ietf_decrypt"]
-        windows: Link { c_sources: ["windows.c"], libs: ["libsodium", "advapi32", "bcrypt"], lib_dirs: ["native"] }
-        macos: Link { libs: ["sodium"], lib_dirs: ["native"] }
-        linux: Link { libs: ["sodium"] }
+        windows: Link { c_sources: ["windows.c", "ipv6.c"], libs: ["libsodium", "advapi32", "bcrypt", "iphlpapi"], lib_dirs: ["native"] }
+        macos: Link { c_sources: ["ipv6.c"], libs: ["sodium"], lib_dirs: ["native"] }
+        linux: Link { c_sources: ["ipv6.c"], libs: ["sodium"] }
     }
 }

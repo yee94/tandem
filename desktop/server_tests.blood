@@ -93,10 +93,11 @@ test "traffic has honest empty filters, timestamps, rates and explicit clear con
     assert s.pending == .Traffic { clear: true }
 }
 
-test "traffic panel filters UDP separately from ordinary direct and LAN records" {
+test "traffic panel separates four device paths from control traffic and legacy rows" {
     let parsed = provide { TrafficClock } {
-        parse_traffic("123 transfer direct 1 2 100 ok\n124 transfer udp 123 456 1000000 ok\n125 transfer lan 3 4 200 ok\n126 transfer relay 5 6 300 ok")
+        parse_traffic("123 transfer direct 1 2 100 ok\n124 transfer udp 123 456 1000000 ok\n125 transfer lan 3 4 200 ok\n126 transfer relay 5 6 300 ok\n127 transfer ipv6 7 8 400 ok\n128 discover lan 10 10 500 ok")
     }
     let .Some(rows) = parsed else { assert false; return }
-    check_udp_filter(rows)
+    assert rows[5].route == "control" && route_title(rows[0].route) == "—"
+    check_route_filters(rows)
 }

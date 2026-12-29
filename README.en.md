@@ -2,9 +2,9 @@
 
 [中文](README.md) | **English**
 
-Tandem is a lightweight cross-device connectivity tool built natively with **Blood 0.0.26**. Create an account once, let your devices discover each other automatically, and pair once to trust by default. Its custom **TDP2** encrypted transport prefers LAN TCP, tries optional UDP hole punching, and falls back to an encrypted TCP relay — without touching your system network.
+Tandem is a lightweight cross-device connectivity tool built natively with **Blood 0.0.26**. Create an account once, let your devices discover each other automatically, and pair once to trust by default. Its custom **TDP2** encrypted transport prefers LAN TCP, then IPv6 TCP, tries optional UDP hole punching, and falls back to an encrypted TCP relay — without touching your system network.
 
-- **Custom TDP2 protocol**: LAN TCP first, optional UDP direct, and encrypted TCP relay fallback; multiplexes 64 concurrent streams per session without dropping connections on route change.
+- **Custom TDP2 protocol**: LAN TCP first, then IPv6 TCP, optional UDP direct, and encrypted TCP relay fallback; multiplexes 64 concurrent streams per session without dropping connections on route change.
 - **Zero network takeover**: No TUN interface, system proxy edits, default route changes, global DNS hijack, or `hosts` edits — coexists cleanly with Clash / FlClash / existing VPNs.
 - **Tiny native binaries**: macOS **3.09 MiB**, Windows **2.15 MiB** — no Electron, Node.js, or Go runtime.
 - **AI-native + live rates**: One Settings toggle enables local Unix Socket RPC (built-in Skill); macOS menu bar shows live up/down throughput.
@@ -38,7 +38,7 @@ Existing network
 
 Tandem
   Login / Pair    --->  HTTPS /account (sealed box)  --->  Relay server
-  TCP / Desktop   --->  TDP2 encrypted link          --->  LAN TCP > UDP direct > TCP relay
+  TCP / Desktop   --->  TDP2 encrypted link          --->  LAN TCP > IPv6 TCP > UDP direct > TCP relay
   AI control      --->  ~/.tandem/agent.sock
   *.tandem        --->  Local HTTP gateway           --->  Peer device (planned)
 ```
@@ -48,8 +48,8 @@ Custom application-layer transport protocol **TDP2** (open source, full spec in 
 | Aspect | Design |
 | --- | --- |
 | Encryption & Binding | 16 B `TDL1` header (AAD) + `XChaCha20-Poly1305` (random 24 B nonce); handshake uses ephemeral `X25519` + mutual `Ed25519` signatures binding account, server key, port, and both ephemeral keys |
-| Path Selection | LAN TCP first (RFC 1918 + 3-step encrypted challenge) → optional UDP direct (44 B `TDO2` mapping query, IPv6 supported) → encrypted TCP relay fallback; switches back to LAN automatically when reachable |
-| Optional TCP-only | Settings toggle **Allow UDP Direct** defaults to on; passing `--no-udp` on any peer or applying [compose.tcp.yaml](relay/compose.tcp.yaml) skips UDP while keeping LAN TCP and relay |
+| Path Selection | LAN TCP first (RFC 1918 + 3-step encrypted challenge) → IPv6 TCP → optional UDP direct (44 B `TDO2` mapping query, IPv6 supported) → encrypted TCP relay fallback; switches back to LAN automatically when reachable |
+| Optional TCP-only | Settings toggle **Allow UDP Direct** defaults to on; passing `--no-udp` on any peer or applying [compose.tcp.yaml](relay/compose.tcp.yaml) skips UDP while keeping LAN TCP, IPv6 TCP and relay |
 | Multiplexing & Window | Up to **64** concurrent TCP streams per session; **128-record** receive window with cumulative ACKs; UDP datagrams ≤ 1,200 B (1,135 B payload), TCP records ≤ 64 KiB (65,471 B payload) |
 | Seamless Fallback | On timeout or drop, unacknowledged ciphertext is resent in order over TCP relay without breaking open local connections |
 | Zero Takeover & Revocation | Leaves TUN / proxy / routes / global DNS / `hosts` untouched; re-verifies pairing every 15 s and drops immediately on revocation |
@@ -62,7 +62,7 @@ Custom application-layer transport protocol **TDP2** (open source, full spec in 
 | --- | --- | --- |
 | Size & Runtime | Native Blood, **2–3 MiB** desktop | Often ship Chromium / heavy runtimes |
 | Network Coexistence | Zero system takeover; coexists with Clash / FlClash / VPNs | Often create virtual NICs or override DNS |
-| Protocol & Routing | Custom TDP2: LAN TCP → optional UDP → TCP relay auto-switch | Often tied to one fixed transport or heavy stack |
+| Protocol & Routing | Custom TDP2: LAN TCP → IPv6 TCP → optional UDP → TCP relay auto-switch | Often tied to one fixed transport or heavy stack |
 | Account & Trust | Create account once, auto-discover devices, pair once to trust | Often require complex ACLs or paid tiers |
 | Service Domains (Planned) | `.tandem` (avoids `.local`), HTTP-first, no root CA | Often use raw IP:port or custom CA |
 | Ops & AI | Lightweight Relay + on-demand Web admin; Unix Socket RPC + Skill | Persistent heavy control plane, custom wrappers |
@@ -115,9 +115,9 @@ Control-plane request cap: **768 B** (observed 372–458 B up / 138–141 B down
 | Feature | Status |
 | --- | --- |
 | Single-creation accounts, auto-discovery, mutual pairing & revocation (sealed box) | Live |
-| [Device transport (TDP2)](SELF_HOSTING.md#设备间传输): LAN TCP / optional UDP hole punching / TCP relay / 64 streams | Experimental (macOS / Linux / Windows) |
+| [Device transport (TDP2)](SELF_HOSTING.md#设备间传输): LAN TCP / IPv6 TCP / optional UDP hole punching / TCP relay / 64 streams | Experimental (macOS / Linux / Windows) |
 | Remote desktop over encrypted loopback tunnel (system Screen Sharing / RDP) | Experimental (Windows untested on real hardware) |
-| Traffic log (local timezone, LAN / UDP direct / relay / failed filters, no payloads) | Live |
+| Traffic log (local timezone, LAN / IPv6 direct / UDP direct / relay / failed filters, no payloads) | Live |
 | macOS menu bar live throughput & paired service shortcuts | Live |
 | AI Control RPC (single toggle `~/.tandem/agent.sock` + built-in Skill) | Live (macOS / Linux) |
 | macOS auto-updater (system `curl`, no `gh`) | Live |

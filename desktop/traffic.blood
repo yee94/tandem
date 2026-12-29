@@ -38,13 +38,12 @@ priv fn route_title(route: str) -> str {
     match route {
         "all" => "全部"
         "failed" => "失败"
-        "lan" => "局域网"
-        "loopback" => "本机回环"
-        "direct" => "直连"
+        "lan" => "局域网直连"
+        "ipv6" => "IPv6 直连"
+        "control" => "控制流量"
         "udp" => "UDP 直连"
-        "proxy" => "代理"
         "relay" => "中继"
-        _ => "未知"
+        _ => "—"
     }
 }
 
@@ -60,7 +59,8 @@ priv fn parse_traffic(text: str) -> Option<Vec<TrafficItem>> needs { std.sys.Clo
             if value > 99999999999 { return .None }
             numbers.push(value)
         }
-        rows.push(TrafficItem { local_time: transfer_time(numbers[0]), kind: traffic_kind(f[1]), route: f[2].clone(), up: numbers[1], down: numbers[2], micros: numbers[3], ok: f[6] == "ok" })
+        let route = if f[1] == "transfer" { f[2].clone() } else { "control" }
+        rows.push(TrafficItem { local_time: transfer_time(numbers[0]), kind: traffic_kind(f[1]), route, up: numbers[1], down: numbers[2], micros: numbers[3], ok: f[6] == "ok" })
     }
     .Some(move rows)
 }
@@ -119,7 +119,7 @@ priv fn draw_traffic(s: AppState, t: shadcn.Theme, sc: SemanticColors, mut v: ui
         v.scroll("scroll", ui.Box.fill()) { mut v =>
             v.col("body", ui.Box { h: .Hug, gap: 14.0, pad: ui.Insets.xy(0.0, 12.0) }) { mut v =>
                 v.row("routes", ui.Box { h: .Hug, gap: 4.0, align: .Center }) { mut v =>
-                    for route in ["all", "lan", "direct", "udp", "relay", "failed"] {
+                    for route in ["all", "lan", "ipv6", "udp", "relay", "failed"] {
                         shadcn.button(mut v, route, route_title(route), shadcn.ButtonProps { variant: if b.filter == route { .Default } else { .Ghost }, size: .Sm }, t, .FilterTraffic(route.clone()))
                     }
                 }
@@ -166,7 +166,7 @@ priv fn draw_transfer(item: Option<TrafficItem>, index: u64, compact: bool, t: s
     let style = v.style(ui.Style { font, color: .Some(fg) })
     let time: ui.Sizing = .Fixed { pt: if compact { 58.0 } else { 82.0 } }
     let request: ui.Sizing = .Fixed { pt: if compact { 64.0 } else { 90.0 } }
-    let route: ui.Sizing = .Fixed { pt: if compact { 66.0 } else { 86.0 } }
+    let route: ui.Sizing = .Fixed { pt: if compact { 72.0 } else { 86.0 } }
     let elapsed: ui.Sizing = .Fixed { pt: if compact { 65.0 } else { 82.0 } }
     let rate: ui.Sizing = .Fixed { pt: if compact { 78.0 } else { 96.0 } }
     let status: ui.Sizing = .Fixed { pt: 40.0 }

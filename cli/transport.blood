@@ -78,10 +78,17 @@ priv fn bridge_ready(fd: std.os.Fd, until: u64) needs { std.sys.Net, std.sys.Pol
     if signal.byte(0) != 49 { fail refused() }
 }
 
-priv fn connect_sender(s: PeerSession, sk: [u8], candidates: Vec<std.sys.SocketAddr>, fallback: Option<std.sys.SocketAddr>, mut relayed: bool) -> std.os.Fd from {} needs { Sodium, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+priv fn manual_route(addr: std.sys.SocketAddr) -> str {
+    match addr {
+        .V4 { ip, .. } => if transport.local_ip(ip) { "lan" } else { "direct" }
+        .V6 { ip, .. } => if transport.routed_v6(ip) { "ipv6" } else { "direct" }
+    }
+}
+
+priv fn connect_sender(s: PeerSession, sk: [u8], candidates: Vec<std.sys.SocketAddr>, fallback: Option<std.sys.SocketAddr>, mut selected: std.sys.SocketAddr, mut relayed: bool) -> std.os.Fd from {} needs { Sodium, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
     for addr in candidates {
         let attempt: std.Result<std.os.Fd, std.sys.IoError> = try dial(addr)
-        if move attempt is .Ok(fd) { return move fd }
+        if move attempt is .Ok(fd) { selected = addr; return move fd }
     }
     let .Some(addr) = fallback else { fail refused() }
     let fd = dial(addr)?
@@ -148,21 +155,22 @@ priv fn transfer(args: Vec<str>) -> u8 needs { Windows, std.sys.Env, std.sys.Fs,
         return start_stream(s, sk, candidates, fallback, app)?
     }
     let relayed = false
-    let fd = if sending { connect_sender(s, sk, candidates, fallback, mut relayed)? }
+    let selected = candidates[0]
+    let fd = if sending { connect_sender(s, sk, candidates, fallback, mut selected, mut relayed)? }
         else { connect_receiver(s, sk, candidates[0], fallback, mut relayed)? }
     defer std.sys.Net.close_quiet(move fd)
-    finish_stream(fd, fd, s, sk, relayed)?
+    finish_stream(fd, fd, s, sk, if relayed { "relay" } else { manual_route(selected) })?
 }
 
 priv fn start_stream(s: PeerSession, sk: [u8], candidates: Vec<std.sys.SocketAddr>, fallback: Option<std.sys.SocketAddr>, app: std.os.Fd) -> u8 needs { Windows, std.sys.Fs, std.sys.Clock, std.sys.Process, Sodium, std.sys.Net, std.sys.Poll, std.sys.Stdio } fails { std.sys.IoError } {
     let relayed = false
-    let fd = connect_sender(s, sk, candidates, fallback, mut relayed)?
+    let selected = candidates[0]
+    let fd = connect_sender(s, sk, candidates, fallback, mut selected, mut relayed)?
     defer std.sys.Net.close_quiet(move fd)
-    finish_stream(fd, app, s, sk, relayed)?
+    finish_stream(fd, app, s, sk, if relayed { "relay" } else { manual_route(selected) })?
 }
 
-priv fn finish_stream(fd: std.os.Fd, app: std.os.Fd, s: PeerSession, sk: [u8], relayed: bool) -> u8 needs { Windows, std.sys.Fs, std.sys.Clock, std.sys.Process, Sodium, std.sys.Net, std.sys.Poll, std.sys.Stdio } fails { std.sys.IoError } {
-    let route = if relayed { "relay" } else { "direct" }
+priv fn finish_stream(fd: std.os.Fd, app: std.os.Fd, s: PeerSession, sk: [u8], route: str) -> u8 needs { Windows, std.sys.Fs, std.sys.Clock, std.sys.Process, Sodium, std.sys.Net, std.sys.Poll, std.sys.Stdio } fails { std.sys.IoError } {
     let start = std.perf.now_ns()
     let sample = exchange(fd, app, s, sk)?
     sample.route = route.clone()

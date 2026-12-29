@@ -31,6 +31,12 @@ test "traffic is bounded, metadata only, and consent checks are not relay sessio
         assert traffic_rows(root)?[0] == "1800000000 transfer udp 123 456 1000000 ok"
         link.lan_active = true
         assert link_route(link) == "lan"
+        link.ipv6 = true
+        assert link_route(link) == "ipv6"
+        assert manual_route(endpoint("[fd42::1]:3000")?) == "ipv6"
+        assert manual_route(endpoint("192.168.1.2:3000")?) == "lan"
+        record_transfer(root, "transfer", 1800000000000000000, Transfer { route: link_route(link), up: 5 }, 600, true)?
+        assert traffic_rows(root)?[0] == "1800000000 transfer ipv6 5 0 600 ok"
         assert secure_file(std.sys.Fs.stat("$root/traffic")?)
         logout(root)?
         assert traffic_rows(root)?.is_empty()
