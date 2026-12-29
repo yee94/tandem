@@ -10,7 +10,7 @@ priv fn lan_offer(fd: std.os.Fd, mut l: Link, mut listeners: Vec<std.os.Fd>) -> 
     let addresses = std.bytes.Bytes.with_capacity(320)
     let candidates = Vec.new<std.sys.SocketAddr>()
     for ip in std.sys.Net.local_addrs() ?? [] {
-        if transport.local_ip(ip) && candidates.len() < 15 { candidates.push(.V4 { ip, port: 0 }) }
+        if transport.direct_ipv4(ip) && candidates.len() < 15 { candidates.push(.V4 { ip, port: 0 }) }
     }
     if !l.lan_active {
         let bytes = Vec.filled<u8>(256,0)
@@ -81,9 +81,14 @@ priv fn lan_connect(mut l: Link, mut lan: Vec<std.os.Fd>) -> bool needs { std.sy
     for ipv6 in [false,true] {
       if ipv6 && l.lan_active { break }
       let until = std.perf.now_ns()+if ipv6 { 600000000u64 } else { 300000000u64 }
-      for addr in candidates {
+      // A slow bridge or VPN interface must not exhaust every retry's TCP budget.
+      let start = if ipv6 { 0u64 } else { l.lan_start }
+      for i in 0..candidates.len() {
+        let index = (start+i)%candidates.len()
+        let addr = candidates[index]
         if (addr is .V6 { .. }) != ipv6 { continue }
         if std.perf.now_ns() >= until { break }
+        if !ipv6 { l.lan_start = index+1 }
         let attempt: std.Result<std.os.Fd,std.sys.IoError> = try std.sys.Net.connect(addr,.Some(std.os.Timespec { sec: 0, nsec: if ipv6 { 250000000 } else { 80000000 } }))
         if move attempt is .Ok(sock) {
             if (try std.sys.Net.set_nonblocking(sock,true)).is_ok() && (try lan_auth(sock,mut l,true)).is_ok() {

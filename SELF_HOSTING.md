@@ -125,9 +125,9 @@ docker compose exec -T relay tandem server init
 
 使用包含 `tandem link` 的同版客户端和镜像。管理员在 Compose 目录运行 `docker compose --profile transport up -d relay link`。这会额外发布 **8082/TCP 和 8082/UDP**。客户端默认连接账号域名的这两个端口，需允许两种协议到达服务器。传输端口直接使用 [TDP2](transport/README.md)，不要转给 HTTP 反向代理。服务端可用 `tandem link serve '[::]:8082'` 监听双栈，使用 IPv6 时还需确保容器网络与端口发布支持 IPv6。客户端可用 `TANDEM_LINK_ADDR` 指定其他 `IP:端口`。备份前停止 `link`，保留原账号卷。
 
-**局域网直连 → IPv6 直连 → UDP 直连 → 中继**。前两条路径均使用 TCP。共享端会在私有 IPv4 和可路由 IPv6 地址上监听临时端口，经过会话密钥验证后才传输业务数据。IPv6 直连需要两端 IPv6 可达且共享端防火墙允许该连接，协调服务可以只用 IPv4。局域网恢复后自动切回。所有路径都需要先通过协调服务匹配设备。
+**内网直连 → IPv6 直连 → UDP 直连 → 中继**。前两条路径均使用 TCP。共享端会在本机 IPv4 单播和可路由 IPv6 地址上监听临时端口，包括可能从公网访问的网卡，经过会话密钥验证后才传输业务数据。IPv6 直连需要两端 IPv6 可达且共享端防火墙允许该连接，协调服务可以只用 IPv4。内网恢复后自动切回。所有路径都需要先通过协调服务匹配设备。
 
-桌面端在「设置 → 允许 UDP 直连」中切换，默认开启，保存后对新连接生效。`link up`、`link access`、`link socks` 和 `link serve` 均可追加 `--no-udp`。三方任一端关闭即可跳过 UDP 映射查询和打洞，保留局域网直连、IPv6 直连和中继。关闭功能需要同版协调服务和客户端。
+桌面端在「设置 → 允许 UDP 直连」中切换，默认开启，保存后对新连接生效。`link up`、`link access`、`link socks` 和 `link serve` 均可追加 `--no-udp`。三方任一端关闭即可跳过 UDP 映射查询和打洞，保留内网直连、IPv6 直连和中继。关闭功能需要同版协调服务和客户端。
 
 ```sh
 # Linux 协调服务，仅监听 TCP

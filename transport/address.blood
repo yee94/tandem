@@ -9,9 +9,11 @@ pub fn routed_v6(ip: std.sys.Ipv6Addr) -> bool {
 }
 priv const MAPPED: u64 = 0x0000ffff00000000
 
-pub fn local_ip(ip: std.sys.Ipv4Addr) -> bool {
+// A routed intranet or VPN can assign addresses outside RFC 1918. An address
+// is only a candidate; the session challenge establishes peer reachability.
+pub fn direct_ipv4(ip: std.sys.Ipv4Addr) -> bool {
     let o = ip.octets()
-    o[0] == 10 || (o[0] == 172 && o[1] >= 16 && o[1] <= 31) || (o[0] == 192 && o[1] == 168)
+    o[0] != 0 && o[0] != 127 && o[0] < 224 && !(o[0] == 169 && o[1] == 254)
 }
 
 pub fn put_address(mut b: std.bytes.Bytes, addr: std.sys.SocketAddr) {
@@ -30,11 +32,25 @@ pub fn candidate(bytes: [u8], dual: bool) -> Option<std.sys.SocketAddr> {
     if p < 1024 || p > 65535 { return .None }
     if hi == 0 && lo >= MAPPED && lo-MAPPED <= 0xffffffff {
         let ip = std.sys.Ipv4Addr { addr: (lo-MAPPED).to_u32() }
-        let first = ip.octets()[0]
-        if first == 0 || first == 127 || first >= 224 || (first == 169 && ip.octets()[1] == 254) { return .None }
+        if !direct_ipv4(ip) { return .None }
         if !dual { return .Some(.V4 { ip, port: p.to_u16() }) }
     } else if !dual || hi == 0 || hi >= 0xfe80000000000000 { return .None }
     .Some(.V6 { ip: std.sys.Ipv6Addr { hi, lo }, port: p.to_u16() })
+}
+
+test "direct IPv4 offers and received candidates agree across routed networks" {
+    let accepted: Vec<str> = ["10.1.2.3", "172.17.0.1", "192.168.1.1", "100.64.0.1", "192.0.2.2"]
+    let cases = accepted.clone()
+    for invalid in ["0.0.0.0", "127.83.0.1", "169.254.1.1", "224.0.0.1", "255.255.255.255"] { cases.push(invalid.clone()) }
+    for text in cases {
+        let addr = std.sys.SocketAddr.parse("$text:32001")?
+        let .V4 { ip, .. } = addr else { assert false; return }
+        let allowed = accepted.contains(text)
+        assert direct_ipv4(ip) == allowed
+        let b = std.bytes.Bytes.with_capacity(ADDRESS)
+        put_address(mut b, addr)
+        assert candidate(b, false).is_some() == allowed
+    }
 }
 
 test "address negotiation accepts IPv4 and global IPv6 but excludes loopback and multicast" {

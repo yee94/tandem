@@ -39,7 +39,7 @@ priv fn route_title(route: str) -> str {
     match route {
         "all" => "全部"
         "failed" => "失败"
-        "lan" => "局域网直连"
+        "lan" => "内网直连"
         "ipv6" => "IPv6 直连"
         "control" => "控制流量"
         "udp" => "UDP 直连"

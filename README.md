@@ -6,7 +6,7 @@
 
 ![Tandem 域名分配看板](assets/screenshots/domains-light.png)
 
-- **自研 TDP2 协议**：局域网 TCP 优先、IPv6 TCP 直连、可选 UDP 直连、TCP 中继自动回退；单会话复用 64 条并发流，切路不掉线。
+- **自研 TDP2 协议**：内网 TCP 优先、IPv6 TCP 直连、可选 UDP 直连、TCP 中继自动回退；单会话复用 64 条并发流，切路不掉线。
 - **零网络侵入**：不建 TUN、不改系统代理、不接管默认路由、不劫持全局 DNS、不改 `hosts`，与 Clash / FlClash 直接共存。
 - **零运行时依赖**：Blood 0.0.26 原生编译，无 Electron、Node.js 或 Go 运行时。
 - **AI 原生 + 实时速率**：设置页单开关启用本机 Unix Socket RPC（内置 Skill）；macOS 菜单栏常驻上下行速率。
@@ -39,7 +39,7 @@ Existing network
 
 Tandem
   Login / Discover --->  HTTPS /account (sealed box)  --->  Relay server
-  TCP / Desktop   --->  TDP2 encrypted link          --->  LAN TCP > IPv6 TCP > UDP direct > TCP relay
+  TCP / Desktop   --->  TDP2 encrypted link          --->  Direct IPv4 TCP > IPv6 TCP > UDP direct > TCP relay
   AI control      --->  ~/.tandem/agent.sock
   *.tandem        --->  Local SOCKS5 gateway         --->  Peer TCP service
 ```
@@ -49,8 +49,8 @@ Tandem
 | 维度 | 设计 |
 | --- | --- |
 | 加密与绑定 | `TDL1` 记录头（16 B，作 AAD）+ `XChaCha20-Poly1305`（随机 24 B nonce）；握手用临时 `X25519` + `Ed25519` 双向签名绑定账号、服务器公钥、会话范围与双方临时密钥 |
-| 自动选路 | 优先局域网 TCP 直连（RFC 1918 + 三步加密挑战）→ IPv6 TCP 直连 → 可选 UDP 直连（`TDO2` 44 B 映射查询，支持 IPv6）→ 回退加密 TCP 中继；局域网恢复后自动切回 |
-| 可选纯 TCP | 桌面端「设置 → 允许 UDP 直连」默认开启；任一端传 `--no-udp` 或使用 [compose.tcp.yaml](relay/compose.tcp.yaml) 即可跳过 UDP，保留局域网直连、IPv6 直连与中继 |
+| 自动选路 | 内网直连（IPv4 TCP，支持企业内网和 VPN）→ IPv6 TCP 直连 → 可选 UDP 直连（`TDO2` 44 B 映射查询，支持 IPv6）→ 回退加密 TCP 中继；内网恢复后自动切回 |
+| 可选纯 TCP | 桌面端「设置 → 允许 UDP 直连」默认开启；任一端传 `--no-udp` 或使用 [compose.tcp.yaml](relay/compose.tcp.yaml) 即可跳过 UDP，保留内网直连、IPv6 直连与中继 |
 | 复用与窗口 | 单会话最多 **64 条**并发 TCP 流；**128 条**接收窗口与累计 ACK；UDP 数据报 ≤ 1,200 B（载荷 1,135 B），TCP 记录 ≤ 64 KiB（载荷 65,471 B） |
 | 切路不断连 | 确认超时或链路中断时，按原序把未确认密文重发到 TCP 中继，保留已有本机连接 |
 | 访问与撤销 | 不碰 TUN / 代理 / 路由 / 全局 DNS / `hosts`；每 15 s 复核账号归属，撤销后在复核时断开 |
@@ -63,7 +63,7 @@ Tandem
 | --- | --- | --- |
 | 体积与运行时 | Blood 原生编译，桌面包 **2–3 MiB** | 常附带 Chromium / 完整运行时 |
 | 网络共存 | 零系统接管，与 Clash / FlClash / VPN 直接共存 | 常建虚拟网卡或接管 DNS，易冲突 |
-| 协议与路径 | 自研 TDP2，LAN TCP → IPv6 TCP → 可选 UDP → TCP 中继自动切换 | 多依赖单一固定通道或重型协议栈 |
+| 协议与路径 | 自研 TDP2，Direct IPv4 TCP → IPv6 TCP → 可选 UDP → TCP 中继自动切换 | 多依赖单一固定通道或重型协议栈 |
 | 账号与信任 | 一次开户、多设备自动发现并授权 | 常需复杂 ACL 或会员体系 |
 | 设备域名 | 默认 `主机名.tandem`，按端口访问 TCP 服务 | 多依赖 IP:端口或自建 CA |
 | 运维与 AI | 轻量 Relay + 按需 Web 后台；内置 Unix Socket RPC 与 Skill | 常驻重型控制面，需额外封装 |
@@ -116,9 +116,9 @@ Tandem
 | 功能 | 状态 |
 | --- | --- |
 | 一次开户、自动发现、自动授权与撤销（sealed box 加密） | 已上线 |
-| [设备间传输（TDP2）](SELF_HOSTING.md#设备间传输)：局域网 TCP / IPv6 TCP / 可选 UDP 打洞 / TCP 中继 / 64 流复用 | 实验性（macOS / Linux / Windows） |
+| [设备间传输（TDP2）](SELF_HOSTING.md#设备间传输)：内网 TCP / IPv6 TCP / 可选 UDP 打洞 / TCP 中继 / 64 流复用 | 实验性（macOS / Linux / Windows） |
 | 远程桌面：在设备列表点「连接桌面」。Mac 之间自动启用隐私遮罩，Windows 使用系统 RDP | 实验性（Windows 未做真机验收） |
-| 流量日志（本机时区，区分局域网直连 / IPv6 直连 / UDP 直连 / 中继 / 失败，无正文） | 已上线 |
+| 流量日志（本机时区，区分内网直连 / IPv6 直连 / UDP 直连 / 中继 / 失败，无正文） | 已上线 |
 | macOS 菜单栏实时速率与同账号服务入口 | 已上线 |
 | AI 操作 RPC（单开关 `~/.tandem/agent.sock` + 内置 Skill） | 已上线（macOS / Linux） |
 | macOS 自动更新（系统 `curl`，无需 `gh`） | 已上线 |

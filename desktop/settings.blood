@@ -125,7 +125,7 @@ priv fn draw_settings(s: AppState, t: shadcn.Theme, sc: SemanticColors, mut v: u
                     shadcn.icon(mut v, "relay_icon", "arrow.left.arrow.right", 17.0, t.muted_foreground)
                     v.col("udp", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
                         shadcn.para(mut v, "name", "允许 UDP 直连", t, 14.0, ui.FACE_MEDIUM, t.foreground)
-                        shadcn.para(mut v, "state", "优先局域网直连，其次 IPv6 直连。关闭后跳过 UDP，最后使用中继。仅影响新连接。", t, 12.5, ui.FACE_REGULAR, t.muted_foreground)
+                        shadcn.para(mut v, "state", "优先内网直连，其次 IPv6 直连。关闭后跳过 UDP，最后使用中继。仅影响新连接。", t, 12.5, ui.FACE_REGULAR, t.muted_foreground)
                     }
                     settings_switch(mut v, s.udp_enabled, t, "允许 UDP 直连", .ToggleUdp)
                 }

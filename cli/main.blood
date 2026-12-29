@@ -76,7 +76,7 @@ priv fn run(args: Vec<str>, lab: bool) -> u8 needs { Windows, std.sys.Fs, std.sy
         let _ = print_line("设备访问  link up | link access HOST.tandem PORT [LOCAL] | link socks HOST.tandem LOCAL")?
         let _ = print_line("自动加密通道  link share CARD PORT | link connect CARD PORT [LOCAL] | link desktop CARD PORT | link serve IP:PORT")?
         if std.os.macos() { let _ = print_line("连接远程桌面  link desktop HOST.tandem")? }
-        let _ = print_line("link 优先级  局域网直连 > IPv6 直连 > UDP 直连 > 中继。任一端加 --no-udp 仅跳过 UDP。")?
+        let _ = print_line("link 优先级  内网直连 > IPv6 直连 > UDP 直连 > 中继。任一端加 --no-udp 仅跳过 UDP。")?
         let _ = print_line("加密传输  send CARD IP:PORT[,IP:PORT] [RELAY] | receive CARD IP:PORT [RELAY] | server bridge IP:PORT")?
         let _ = print_line("单连接端口转发  connect CARD IP:PORT[,IP:PORT] [LOCAL:]SERVICE [RELAY] | share CARD IP:PORT SERVICE [RELAY]")?
         return print_line("Tandem  •  identity | login [URL PIN] | settings | traffic [clear] | whoami | logout | discover | list | check CARD | revoke CARD | desktop CARD | status CARD$extras\nlogin 和 revoke 从标准输入读取完整账号登录信息。\n${domain_help()}\nAI 操作  tandem rpc serve | rpc call METHOD [JSON]\n管理端  tandem server init [HTTPS_URL] | create ACCOUNT URL | rotate ACCOUNT URL | list | add ACCOUNT CARD | remove ACCOUNT CARD")?

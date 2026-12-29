@@ -124,8 +124,14 @@ with contextlib.ExitStack() as stack:
     connect('bob.tandem', free_port(), 5)
     streams = [connect('BOB.TANDEM', port) for port in ports]
     mapping = run('Alice', 'link', 'access', 'bob.tandem', str(ports[0]), job=True)
+    route = None
     for line in mapping.stdout:
+        if line.strip() in (b'lan', b'ipv6', b'udp', b'relay'):
+            route = line.strip().decode()
         if line.startswith(b'local '):
+            if env.get('TANDEM_EXPECT_ROUTE'):
+                assert route == env['TANDEM_EXPECT_ROUTE'], route
+                print('Authenticated path:', route, flush=True)
             local = stack.enter_context(socket.create_connection(('127.0.0.1', int(line.split()[1])), 8))
             assert local.recv(32).strip() == str(ports[0]).encode()
             break

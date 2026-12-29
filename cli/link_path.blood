@@ -8,6 +8,7 @@ priv struct Link {
     plain: Vec<u8> = Vec.filled<u8>(PAYLOAD, 0)
     candidates: Vec<std.sys.SocketAddr> = []
     lan_candidates: Vec<std.sys.SocketAddr> = []
+    lan_start: u64 = 0
     lan_active: bool = false
     ipv6: bool = false
     dual: bool = false
@@ -115,7 +116,7 @@ priv fn ingest(mut l: Link, udp: Option<std.os.Fd>, packet: [u8], source: Option
         l.lan_candidates.clear()
         let i: u64 = 9
         while i < n {
-            if transport.candidate(l.plain[i..i+transport.ADDRESS], false) is .Some(a) && a is .V4 { ip, .. } && transport.local_ip(ip) {
+            if transport.candidate(l.plain[i..i+transport.ADDRESS], false) is .Some(a) {
                 l.lan_candidates.push(a)
             } else if !l.lan_active && transport.candidate(l.plain[i..i+transport.ADDRESS], true) is .Some(v6) && v6 is .V6 { ip, .. } && transport.routed_v6(ip) {
                 l.lan_candidates.push(v6)

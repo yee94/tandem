@@ -83,7 +83,7 @@ priv fn bridge_ready(fd: std.os.Fd, until: u64) needs { std.sys.Net, std.sys.Pol
 
 priv fn manual_route(addr: std.sys.SocketAddr) -> str {
     match addr {
-        .V4 { ip, .. } => if transport.local_ip(ip) { "lan" } else { "direct" }
+        .V4 { ip, .. } => if transport.direct_ipv4(ip) { "lan" } else { "direct" }
         .V6 { ip, .. } => if transport.routed_v6(ip) { "ipv6" } else { "direct" }
     }
 }

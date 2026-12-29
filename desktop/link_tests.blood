@@ -195,7 +195,7 @@ test "UDP preference affects new jobs only and LAN remains available" {
     reduce(mut s, .OpenDesktop(peer.clone()), mut cmds)
     assert s.remote_desktop.args.contains("--no-udp")
     link_output(mut s.remote_desktop,"lan\nscreen\n")
-    assert s.remote_desktop.route == "局域网直连"
+    assert s.remote_desktop.route == "内网直连"
     reduce(mut s,.Link(.Service("3000")),mut cmds)
     reduce(mut s, .ToggleUdp, mut cmds)
     reduce(mut s, .Link(.Start), mut cmds)
