@@ -82,6 +82,27 @@ detect_android_env() {
     fi
 }
 
+pick_android_platform() {
+    sdk_dir=$1
+    if [ -n "${ANDROID_PLATFORM:-}" ] && [ -f "${ANDROID_PLATFORM}/android.jar" ]; then
+        echo "$ANDROID_PLATFORM"
+        return 0
+    fi
+    for api in 36 35 34 33; do
+        if [ -f "${sdk_dir}/platforms/android-${api}/android.jar" ]; then
+            echo "${sdk_dir}/platforms/android-${api}"
+            return 0
+        fi
+    done
+    ls -d "${sdk_dir}"/platforms/android-[0-9][0-9] 2>/dev/null | sort -t- -k2 -n | tail -1 || true
+}
+
+pick_android_build_tools() {
+    sdk_dir=$1
+    ls -d "${sdk_dir}"/build-tools/* 2>/dev/null | grep -E '/[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -1 || \
+        ls -d "${sdk_dir}"/build-tools/* 2>/dev/null | sort -V | tail -1 || true
+}
+
 require_android_env() {
     detect_android_env
     missing=0
@@ -93,15 +114,18 @@ require_android_env() {
         echo "mobile: missing Android SDK. Run '$src/tools/android/setup' or set ANDROID_HOME." >&2
         missing=1
     else
-        platform=$(ls -d "${ANDROID_HOME}"/platforms/android-* 2>/dev/null | sort -t- -k2 -n | tail -1 || true)
-        tools=$(ls -d "${ANDROID_HOME}"/build-tools/* 2>/dev/null | sort -V | tail -1 || true)
+        platform=$(pick_android_platform "${ANDROID_HOME}")
+        tools=$(pick_android_build_tools "${ANDROID_HOME}")
         if [ -z "$platform" ] || [ ! -f "$platform/android.jar" ]; then
-            echo "mobile: Android SDK at ${ANDROID_HOME} has no platform android.jar. Run '$src/tools/android/setup'." >&2
+            echo "mobile: Android SDK at ${ANDROID_HOME} has no stable platform (android-35/36) android.jar." >&2
             missing=1
         fi
         if [ -z "$tools" ] || [ ! -x "$tools/aapt2" ] || [ ! -x "$tools/d8" ]; then
             echo "mobile: Android SDK at ${ANDROID_HOME} is missing build-tools (aapt2/d8). Run '$src/tools/android/setup'." >&2
             missing=1
+        fi
+        if [ -n "$platform" ] && [ -f "$platform/android.jar" ]; then
+            export ANDROID_PLATFORM="$platform"
         fi
     fi
     if [ -z "${ANDROID_NDK_HOME:-}" ] || [ ! -d "${ANDROID_NDK_HOME}/toolchains/llvm/prebuilt/darwin-x86_64/bin" ]; then
@@ -144,6 +168,11 @@ do_sync() {
     # Inject app-level <service> entries (ANDROID_SERVICES) inside <application> for Android VPN service
     if [ -f "$src/tools/android/vein.sh" ] && ! grep -q 'ANDROID_SERVICES' "$src/tools/android/vein.sh"; then
         perl -0777 -pi -e 's|(  printf \x27  </application>\\n</manifest>\\n\x27)|  [ -z "\${ANDROID_SERVICES:-}" ] \|\| printf "    %s\\n" "\$ANDROID_SERVICES"\n$1|' "$src/tools/android/vein.sh"
+    fi
+
+    # Honor ANDROID_PLATFORM and ignore preview/beta SDK platforms (e.g. android-38.0-beta1 removes FingerprintManager)
+    if [ -f "$src/tools/android/vein.sh" ] && ! grep -q 'ANDROID_PLATFORM' "$src/tools/android/vein.sh"; then
+        perl -pi -e 's#platform=\$\(ls -d "\$sdk"/platforms/android-\* 2>/dev/null \| sort -t- -k2 -n \| tail -1\)#platform=\${ANDROID_PLATFORM:-}; if [ -z "\$platform" ]; then for _api in 36 35 34 33; do [ -f "\$sdk/platforms/android-\$_api/android.jar" ] && platform="\$sdk/platforms/android-\$_api" && break; done; fi; [ -n "\$platform" ] || platform=\$(ls -d "\$sdk"/platforms/android-[0-9][0-9] 2>/dev/null | sort -t- -k2 -n | tail -1)#' "$src/tools/android/vein.sh"
     fi
 
     # Optional release version/build overrides from CI (MOBILE_VERSION / MOBILE_BUILD)
@@ -253,7 +282,7 @@ case "$cmd" in
         do_sync
         built_apk=$(cd "$src" && bin/vein build "$app" --android | tail -1)
         [ -f "$built_apk" ] || die "missing built APK at $built_apk"
-        tools=$(ls -d "${ANDROID_HOME}"/build-tools/* 2>/dev/null | sort -V | tail -1)
+        tools=$(pick_android_build_tools "${ANDROID_HOME}")
         ver="${MOBILE_VERSION:-$(awk -F= '/^VERSION=/{print $2}' "$src/apps/$app/vein.conf")}"
         out_apk="$PWD/build/Tandem-${ver}-android-arm64.apk"
         mkdir -p "$PWD/build"

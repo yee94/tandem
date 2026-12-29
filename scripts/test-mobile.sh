@@ -176,7 +176,19 @@ if [ -n "${JAVA_HOME:-}" ] && [ -x "${JAVA_HOME}/bin/javac" ] && [ -x "${JAVA_HO
 
     # Also compile TandemVpnService + TandemAndroidBridge against real android.jar if SDK is present
     if [ -n "${ANDROID_HOME:-}" ] && [ -d "${ANDROID_HOME}/platforms" ]; then
-        platform=$(ls -d "${ANDROID_HOME}"/platforms/android-* 2>/dev/null | sort -t- -k2 -n | tail -1 || true)
+        platform="${ANDROID_PLATFORM:-}"
+        if [ -z "$platform" ] || [ ! -f "$platform/android.jar" ]; then
+            platform=""
+            for api in 36 35 34 33; do
+                if [ -f "${ANDROID_HOME}/platforms/android-${api}/android.jar" ]; then
+                    platform="${ANDROID_HOME}/platforms/android-${api}"
+                    break
+                fi
+            done
+        fi
+        if [ -z "$platform" ]; then
+            platform=$(ls -d "${ANDROID_HOME}"/platforms/android-[0-9][0-9] 2>/dev/null | sort -t- -k2 -n | tail -1 || true)
+        fi
         if [ -n "$platform" ] && [ -f "$platform/android.jar" ]; then
             mkdir -p "$tmp_root/android_classes"
             "$JAVA_HOME/bin/javac" --release 17 -Xlint:-options -encoding UTF-8 \
@@ -280,8 +292,21 @@ android_ready=0
 if [ -n "${JAVA_HOME:-}" ] && [ -x "${JAVA_HOME}/bin/javac" ] \
     && [ -n "${ANDROID_HOME:-}" ] && [ -d "${ANDROID_HOME}/platforms" ] \
     && [ -n "${ANDROID_NDK_HOME:-}" ] && [ -d "${ANDROID_NDK_HOME}/toolchains/llvm/prebuilt/darwin-x86_64/bin" ]; then
-    platform=$(ls -d "${ANDROID_HOME}"/platforms/android-* 2>/dev/null | sort -t- -k2 -n | tail -1 || true)
-    tools=$(ls -d "${ANDROID_HOME}"/build-tools/* 2>/dev/null | sort -V | tail -1 || true)
+    platform="${ANDROID_PLATFORM:-}"
+    if [ -z "$platform" ] || [ ! -f "$platform/android.jar" ]; then
+        platform=""
+        for api in 36 35 34 33; do
+            if [ -f "${ANDROID_HOME}/platforms/android-${api}/android.jar" ]; then
+                platform="${ANDROID_HOME}/platforms/android-${api}"
+                break
+            fi
+        done
+    fi
+    if [ -z "$platform" ]; then
+        platform=$(ls -d "${ANDROID_HOME}"/platforms/android-[0-9][0-9] 2>/dev/null | sort -t- -k2 -n | tail -1 || true)
+    fi
+    tools=$(ls -d "${ANDROID_HOME}"/build-tools/* 2>/dev/null | grep -E '/[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -1 || \
+        ls -d "${ANDROID_HOME}"/build-tools/* 2>/dev/null | sort -V | tail -1 || true)
     if [ -n "$platform" ] && [ -f "$platform/android.jar" ] && [ -n "$tools" ] && [ -x "$tools/aapt2" ] && [ -x "$tools/d8" ]; then
         android_ready=1
     fi

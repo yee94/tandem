@@ -142,7 +142,7 @@ jobs:
         with:
           persist-credentials: false
       - uses: anomalyco/blood/.github/actions/setup-blood@5e39bf1df33b6f948a10ad29dc8060682bf0233d # v0.0.26
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '21'
@@ -150,8 +150,17 @@ jobs:
         run: |
           set -euo pipefail
           sdk="${ANDROID_HOME:-$HOME/Library/Android/sdk}"
-          if [ ! -d "$sdk/platforms" ] || [ ! -d "$sdk/build-tools" ]; then
+          platform=""
+          for api in 36 35 34; do
+            if [ -f "$sdk/platforms/android-${api}/android.jar" ]; then
+              platform="$sdk/platforms/android-${api}"
+              break
+            fi
+          done
+          if [ -z "$platform" ] || [ ! -d "$sdk/build-tools" ]; then
+            yes | sdkmanager --sdk_root="$sdk" --licenses >/dev/null || true
             sdkmanager --sdk_root="$sdk" "platforms;android-35" "build-tools;35.0.0" >/dev/null
+            platform="$sdk/platforms/android-35"
           fi
           ndk="${ANDROID_NDK_HOME:-}"
           if [ -z "$ndk" ] || [ ! -d "$ndk/toolchains/llvm/prebuilt/darwin-x86_64/bin" ]; then
@@ -163,6 +172,7 @@ jobs:
             ndk="$sdk/ndk/27.2.12479018"
           fi
           echo "ANDROID_HOME=$sdk" >> "$GITHUB_ENV"
+          echo "ANDROID_PLATFORM=$platform" >> "$GITHUB_ENV"
           echo "ANDROID_NDK_HOME=$ndk" >> "$GITHUB_ENV"
       - name: Build, release-sign, and verify Android arm64-v8a APK
         env:
