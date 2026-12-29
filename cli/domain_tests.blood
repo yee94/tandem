@@ -20,15 +20,18 @@ test "account snapshots reject stale writes and never cross account boundaries" 
     provide { std.sys.Host, Windows } {
         let tmp = std.r#test.TempDir.with_prefix("tdsync")?
         defer tmp.close_quiet()
+        let root = std.path.join(tmp.path(), "db")
+        let lock = lock_store(root)?
+        defer { std.sys.Fs.close(move lock) ?? () }
         let box = "1:${std.enc.hex_str(Vec.filled<u8>(128, 1))}"
         let intent = Intent { account: "one", mine: "", peer: box.clone(), op: "putdomains", issued: 1 }
-        assert domain_exchange(tmp.path(), intent)? == "saved"
-        assert domain_exchange(tmp.path(), intent)? == "conflict"
+        assert domain_exchange(root, intent)? == "saved"
+        assert domain_exchange(root, intent)? == "conflict"
         intent.op = "domains"
         intent.peer = "0"
-        assert domain_exchange(tmp.path(), intent)? == box
+        assert domain_exchange(root, intent)? == box
         intent.account = "two"
-        assert domain_exchange(tmp.path(), intent)? == "same"
+        assert domain_exchange(root, intent)? == "same"
     }
 }
 
