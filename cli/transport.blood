@@ -191,10 +191,11 @@ priv fn finish_stream(fd: std.os.Fd, app: std.os.Fd, s: PeerSession, sk: [u8], r
 priv fn stream_rows(s: PeerSession, samples: Vec<Transfer>, at: i64, micros: u64) -> Vec<str> {
     let rows = Vec.new<str>()
     let domain = machine_domain(s.peer, s.zone)
+    let service = if s.service == "host-v1" { "" } else { s.service.clone() }
     for sample in samples {
         if rows.len() == 128 { break }
         let row = sample.clone()
-        let port = if sample.port != 0 { "${sample.port}" } else if s.service == "host-v1" { "" } else { s.service.clone() }
+        let port = if sample.port != 0 { "${sample.port}" } else { service }
         row.address = if port.is_empty() { domain.clone() } else if s.sending { "$domain:$port" } else { "$domain:local:$port" }
         rows.push(traffic_line("transfer", at, row, micros, true))
     }
