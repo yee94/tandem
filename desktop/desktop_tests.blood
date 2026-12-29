@@ -494,16 +494,16 @@ test "home offers authorization only when system resolution reports off" {
         s.system_domains = job.system_domains
         scene.invalidate()
         let _ = scene.step_outline_with(s, mut sh, ui.OutlineText {}, draw_app)
-        if key == "checking" || key == "partial" {
+        if key != "enabled" {
             let .Some(title) = scene.rect_of(heading.child("dev_h")) else { assert false; return }
             let .Some(status) = scene.rect_of(heading.child(key)) else { assert false; return }
             assert status.x == title.x + title.w + 12.0
             assert scene.rect_of(actions.child(key)).is_none()
         }
         if key == "enabled" { assert scene.rect_of(actions.child("device_actions").child("refresh_btn")).is_some() }
-        assert scene.rect_of(actions.child("authorize")).is_some() == (key == "authorize")
+        assert scene.rect_of(heading.child("authorize")).is_some() == (key == "authorize")
         if key == "authorize" {
-            scene.input_with(mut s, .Activate { id: actions.child(key) }, draw_app, workspace_input)
+            scene.input_with(mut s, .Activate { id: heading.child(key) }, draw_app, workspace_input)
             assert take_pending(mut s) is .SetupNetwork
             finish_discovery(mut s, parse_directory("ready $SAMPLE_PEER_CARD"))
         }

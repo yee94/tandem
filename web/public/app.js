@@ -2,6 +2,9 @@
 const el = id => document.getElementById(id)
 let key = '', devices = [], timer, lockedAt, revision = 0
 let issued = new Set()
+const sessionName = 'tandem.admin.v1'
+const lifetime = 30 * 60 * 1000
+let expires = 0
 
 function notify(message) {
   const notice = el('notice')
@@ -13,9 +16,13 @@ function notify(message) {
   timer = setTimeout(() => { notice.hidden = true }, 4500)
 }
 
-function lock() {
+function lock(preserve = false) {
   revision++
+  if (!preserve) {
+    try { sessionStorage.removeItem(sessionName) } catch { /* Storage may be disabled. */ }
+  }
   key = ''
+  expires = 0
   devices = []
   clearTimeout(lockedAt)
   el('editor').close()
@@ -28,7 +35,15 @@ function lock() {
   el('key').focus()
 }
 
+function checkExpiry() {
+  if (!key || Date.now() >= expires) {
+    lock()
+    throw Error('登录已过期，请重新输入管理码。')
+  }
+}
+
 async function request(...fields) {
+  checkExpiry()
   const current = revision
   let response
   try {
@@ -41,6 +56,7 @@ async function request(...fields) {
   }
   const text = await response.text()
   if (current !== revision) throw Error('后台已锁定。')
+  checkExpiry()
   if (response.status === 401) lock()
   if (!response.ok) throw Error(response.headers.get('content-type')?.startsWith('text/plain') && text || '操作失败，请检查后台状态。')
   return text
@@ -143,16 +159,23 @@ function page(server) {
   el('devicesTab').setAttribute('aria-pressed', !server)
 }
 
-el('unlock').onsubmit = task(el('unlock').querySelector('button'), async () => {
-  key = el('key').value.trim()
-  el('key').value = ''
-  if (!/^[0-9a-f]{32}$/.test(key)) throw Error('请输入完整的 32 位管理码。')
+async function unlock(value, deadline, server) {
+  if (!/^[0-9a-f]{32}$/.test(value)) throw Error('请输入完整的 32 位管理码。')
+  key = value
+  expires = deadline
+  clearTimeout(lockedAt)
+  lockedAt = setTimeout(lock, expires - Date.now())
   el('pin').textContent = await request('init')
   await refresh()
-  page(true)
+  page(server)
   el('gate').hidden = true
   el('workspace').hidden = false
-  lockedAt = setTimeout(lock, 30 * 60 * 1000)
+}
+const submit = el('unlock').querySelector('button')
+el('unlock').onsubmit = task(submit, async () => {
+  const value = el('key').value.trim()
+  el('key').value = ''
+  await unlock(value, Date.now() + lifetime, true)
 })
 el('devicesTab').onclick = task(el('devicesTab'), async () => { page(false); await refresh() })
 el('serverTab').onclick = task(el('serverTab'), async () => { page(true); await refresh() })
@@ -160,8 +183,31 @@ el('theme').onclick = () => {
   const root = document.documentElement
   root.dataset.theme = getComputedStyle(root).colorScheme === 'dark' ? 'light' : 'dark'
 }
-el('lock').onclick = lock
-window.addEventListener('pagehide', lock)
+el('lock').onclick = () => lock()
+// Pass the session to a reload in this tab only. Never extend the original deadline.
+window.addEventListener('pagehide', () => {
+  if (!el('workspace').hidden && key && expires > Date.now()) {
+    try {
+      sessionStorage.setItem(sessionName, JSON.stringify({ key, expires, server: el('devices').hidden }))
+    } catch { /* With storage disabled, reload requires a new login. */ }
+  }
+  lock(true)
+})
+window.addEventListener('pageshow', async event => {
+  let saved
+  try {
+    const raw = sessionStorage.getItem(sessionName)
+    sessionStorage.removeItem(sessionName)
+    if (!raw || event.persisted || performance.getEntriesByType('navigation')[0]?.type !== 'reload') return
+    saved = JSON.parse(raw)
+  } catch { return }
+  if (!Number.isSafeInteger(saved?.expires) || saved.expires <= Date.now() || saved.expires > Date.now() + lifetime) return
+  submit.disabled = true
+  try { await unlock(saved.key, saved.expires, saved.server !== false) }
+  catch (err) { lock(); notify(err.message) }
+  finally { submit.disabled = false }
+})
+document.addEventListener('visibilitychange', () => { if (key && Date.now() >= expires) lock() })
 el('search').oninput = el('accounts').onchange = render
 el('refresh').onclick = task(el('refresh'), async () => { await refresh(); notify('已刷新设备登记') })
 el('cancel').onclick = () => el('editor').close()

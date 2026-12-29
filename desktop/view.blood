@@ -703,14 +703,12 @@ priv fn draw_devices_view(s: AppState, t: shadcn.Theme, sc: SemanticColors, mut 
                     match s.system_domains {
                         .Checking => shadcn.text(mut v, "checking", "正在检查系统解析", t, 12.5, ui.FACE_REGULAR, t.muted_foreground)
                         .Partial => draw_soft_pill(mut v, "partial", "exclamationmark.triangle.fill", "系统解析 · 部分端口被占用", t.destructive, sc.danger_soft, t)
-                        .Ready | .Off => {}
+                        .Off => shadcn.button(mut v, "authorize", "授权系统解析", shadcn.ButtonProps { variant: .Secondary, disabled: !can_act }, t, .AuthorizeDomains)
+                        .Ready => {}
                     }
                 }
             }
             v.row("actions", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 10.0 }) { mut v =>
-                if (std.os.macos() || std.os.windows()) && s.system_domains is .Off {
-                    shadcn.button(mut v, "authorize", "授权系统解析", shadcn.ButtonProps { variant: .Secondary, disabled: !can_act }, t, .AuthorizeDomains)
-                }
                 if !empty {
                     if t.appkit { v.spacer("native", .Fixed { pt: 124.0 }, .Fixed { pt: 44.0 }) }
                     else { draw_device_actions(can_act, t, mut v) }
