@@ -12,7 +12,7 @@ macOS 使用 [bloodcn](https://github.com/dazacode/bloodcn) 的原生 shadcn 组
 | --- | --- |
 | 账号 | 服务器管理员登记设备公钥并指定账号。设备签名证明身份，用户不需要为每项服务申请权限。 |
 | 邀请 | 服务器中转配对邀请，接收方核验并确认。单向邀请十分钟后失效。双方或管理员都能撤销。 |
-| 域名分配 | 查看每个 HTTP 服务的独立域名、设备和端口，支持按四列搜索、复制域名、编辑和移除。本机配置暂未接入 DNS 或转发。 |
+| 域名分配 | 配置目标设备上的 HTTP 或 HTTPS 服务地址，支持路径重写、查询参数设置和映射预览。暂未接入 DNS 或转发。 |
 | Mac 屏幕共享 | 核验账号、双向配对和本机记录后，把局域网目标交给 macOS「屏幕共享」。目标 Mac 须已允许系统屏幕共享。请在系统窗口独立核实目标并认证，关闭现有会话也由系统完成。 |
 | 桌面帧实验 | 独立开发命令仅测本机合成帧的编码、加密、进程间回传、解密、解码和逐字节校验。Mac 应用不包含实验程序和基准入口。 |
 
@@ -60,7 +60,24 @@ build/tandem status "$OTHER_CARD"
 
 ## 给一个服务分配域名
 
-登录后在侧栏打开「域名分配」，点击「分配域名」。例如将「网页预览」登记在已双向配对的 `Dev-Linux`，端口填 `5173`，独立域名填 `preview`。确认预览为 `http://preview.tandem` → `Dev-Linux:5173` 后保存。也可以填写 `preview.team.test` 这样的完整域名。命令行可执行 `build/tandem domain add 网页预览 "$OTHER_CARD" 5173 preview` 和 `build/tandem domain list`。
+登录后打开「域名分配」，点「分配域名」。选择服务所在的设备，填写服务名称、域名和服务地址。域名填 `magpie` 会补全为 `magpie.tandem`，也可填写完整域名。服务地址支持 HTTP 和 HTTPS，可包含端口和基础路径，不含账号密码、查询参数或片段。`127.0.0.1` 指所选设备。只填 `3456` 或读取旧端口记录时，按 `http://127.0.0.1:3456` 处理。
+
+例如将 `magpie.tandem` 映射到 `http://127.0.0.1:3456/magpie`。默认把请求路径接到服务地址后。展开「高级选项」可设置一条路径前缀重写规则，并用「预览路径」检查结果。匹配按完整路径段区分大小写，只替换一次。右侧留空或填 `/` 可移除匹配前缀。预览路径不会保存。
+
+| 请求路径 | 重写规则 | 目标路径 |
+| --- | --- | --- |
+| `/` | 无 | `/magpie` |
+| `/api/users?page=1` | `/api` → `/v1` | `/magpie/v1/users?page=1` |
+| `/api/users?page=1` | `/api` → `/`，取消保留查询参数 | `/magpie/users` |
+| `/apiv2/users` | `/api` → `/v1` | `/magpie/apiv2/users` |
+
+```sh
+build/tandem domain add Magpie "$OTHER_CARD" http://127.0.0.1:3456/magpie magpie --rewrite /api /v1
+build/tandem domain list
+build/tandem domain preview magpie '/api/users?page=1'
+```
+
+`domain edit ID NAME CARD URL DOMAIN` 和 `add` 都接受 `--rewrite FROM TO`、`--drop-query`。编辑时请传入要保留的选项，省略则恢复默认值。CLI 预览会核验当前账号，不向目标服务发送请求。
 
 看板列出本机登记的配置，不探测端口或发布服务。编辑时保留设备身份，迁移到其他设备需要移除后重新分配。退出登录或更换账号服务器会清空本机配置。域名解析与跨设备 HTTP 传输尚未接入，保存后不能直接从浏览器访问。
 

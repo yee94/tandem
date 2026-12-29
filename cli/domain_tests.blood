@@ -7,12 +7,12 @@ test "domain names and service endpoints are unambiguous" {
         assert canonical_domain(name).is_empty()
     }
     for port in ["0", "0001", "-80", "80/tcp", "65536", "99999999999999999999"] {
-        assert !valid_service("API", port)
+        assert routes.address(port).is_none()
     }
-    assert valid_service("网页预览", "1")
-    assert valid_service("API v2", "65535")
-    assert !valid_service("a\nb", "80")
-    assert !valid_service("a\tb", "80")
+    assert valid_service("网页预览") && routes.address("1").is_some()
+    assert valid_service("API v2") && routes.address("65535").is_some()
+    assert !valid_service("a\nb")
+    assert !valid_service("a\tb")
 }
 
 test "domain edits preserve identity, reject duplicates and never silently move devices" {
@@ -22,13 +22,13 @@ test "domain edits preserve identity, reject duplicates and never silently move 
         let b = "td1.${std.enc.hex_str(Vec.filled<u8>(32, 2))}.dev"
         let .Ok(rows) = change_domains([], ["domain", "add", "网页预览", a.clone(), "5173", "preview"]) else { assert false; return }
         let id = rows[0].split("\t")[0].clone()
-        assert rows[0] == "$id\t网页预览\t$a\t5173\tpreview.tandem"
+        assert rows[0] == "$id\t网页预览\t$a\thttp://127.0.0.1:5173\tpreview.tandem"
         assert change_domains(rows, ["domain", "add", "其他服务", b.clone(), "8000", "Preview.Tandem"]).is_err()
         assert change_domains(rows, ["domain", "edit", id.clone(), "同名设备", b, "80", "preview"]).is_err()
         assert change_domains(rows, ["domain", "edit"]).is_err()
         assert change_domains(rows, ["domain", "remove", "unknown"]).is_err()
         let .Ok(after) = change_domains(rows, ["domain", "edit", id.clone(), "预览", a.clone(), "5174", "preview.site.test"]) else { assert false; return }
-        assert after[0] == "$id\t预览\t$a\t5174\tpreview.site.test"
+        assert after[0] == "$id\t预览\t$a\thttp://127.0.0.1:5174\tpreview.site.test"
         let .Ok(empty) = change_domains(after, ["domain", "remove", id]) else { assert false; return }
         assert empty.is_empty()
     }
@@ -49,5 +49,27 @@ test "private domain records round trip, reject damaged data and clear at logout
         assert (try load_domains(root)).is_err()
         logout(root)?
         assert load_domains(root)?.is_empty()
+    }
+}
+
+test "service addresses and rewrite options survive storage alongside legacy port records" {
+    provide { std.sys.Host, Sodium } {
+        assert Sodium.init() >= 0
+        let tmp = std.r#test.TempDir.with_prefix("tdurls")?
+        defer tmp.close_quiet()
+        let root = tmp.path()
+        let card = "td1.${std.enc.hex_str(Vec.filled<u8>(32, 3))}.dev"
+        let legacy = "0123456789abcdef0123456789abcdef\tWeb\t$card\t8080\tweb.tandem"
+        let .Ok(rows) = change_domains([legacy.clone()], ["domain", "add", "Magpie", card.clone(), "http://127.0.0.1:3456/magpie", "magpie", "--rewrite", "/api", "/v1", "--drop-query"]) else { assert false; return }
+        std.sys.write_text("$root/domains", std.text.join(rows, "\n"))?
+        let saved = load_domains(root)?
+        assert saved[0] == legacy
+        let fields = saved[1].split("\t")
+        let .Some(t) = routes.read_target(fields) else { assert false; return }
+        assert t.resolve("/api/users?page=1") == .Some("http://127.0.0.1:3456/magpie/v1/users")
+        assert change_domains(rows, ["domain", "edit", fields[0].clone(), "Magpie", card.clone(), "http://localhost:3456/", "magpie", "--rewrite", "/api", "../admin"]).is_err()
+        let .Ok(updated) = change_domains(rows, ["domain", "edit", fields[0].clone(), "Magpie", card, "https://localhost:3456/", "magpie", "--drop-query"]) else { assert false; return }
+        let .Some(edited) = routes.read_target(updated[1].split("\t")) else { assert false; return }
+        assert edited.resolve("/api?x=2") == .Some("https://localhost:3456/api")
     }
 }

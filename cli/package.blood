@@ -1,7 +1,7 @@
 Package {
     name: "tandem"
     entry: "tandem.main"
-    toolchain: "0.0.26"
+    deps: [Dep { name: "routes", caps: [] }]
     version: "0.1.0"
     ffi: Ffi {
         symbols: ["sodium_init", "randombytes_buf", "sodium_memzero", "crypto_sign_seed_keypair", "crypto_sign_detached", "crypto_sign_verify_detached", "crypto_core_ed25519_is_valid_point", "crypto_generichash"]

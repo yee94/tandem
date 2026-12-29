@@ -1,0 +1,89 @@
+namespace routes
+
+pub struct Target {
+    pub url: str
+    pub match_path: str = ""
+    pub replace_path: str = ""
+    pub keep_query: bool = true
+}
+
+/// A path is always relative to a fixed authority. Reject dot segments before any URL normalization.
+pub fn valid_path(path: str) -> bool {
+    if !path.starts_with("/") || path.contains("//") || path.contains("?") || path.contains("#") || path.contains("\\") { return false }
+    let base = "http://localhost$path"
+    if (try std.url.parse_view(base)).is_err() { return false }
+    for part in path.split("/") {
+        let decoded = ""
+        if (try std.url.decode_segment(part, mut decoded)).is_err() { return false }
+        if decoded == "." || decoded == ".." || decoded.contains("/") || decoded.contains("\\") { return false }
+        for c in decoded.chars() { if c < 32 || c == 127 { return false } }
+    }
+    true
+}
+
+/// Numeric entries from the original five-column store refer to the selected device's loopback.
+pub fn address(value: str) -> Option<str> {
+    if value.is_empty() || value.len() > 2048 { return .None }
+    if value.len() <= 5 {
+        let n = std.num.parse_u64(value) ?? 0
+        if n >= 1 && n <= 65535 && "$n" == value { return .Some("http://127.0.0.1:$value") }
+        return .None
+    }
+    let .Ok(url) = try std.url.parse_view(value) else { return .None }
+    let scheme = std.text.lower(url.scheme)
+    if (scheme != "http" && scheme != "https") || url.host.is_empty() || url.port == .Some(0) { return .None }
+    if !url.userinfo.is_empty() || url.query.is_some() || url.fragment.is_some() || !valid_path(url.path) { return .None }
+    let .Some(authority) = value.split("/").get_cloned(2) else { return .None }
+    if authority.contains("@") || authority.ends_with(":") || authority.contains("%") { return .None }
+    let .Ok(normal) = try std.url.parse(value) else { return .None }
+    if !url.host.starts_with("[") && normal.host != std.text.lower(url.host) { return .None }
+    .Some(value.clone())
+}
+
+pub fn valid_prefix(path: str) -> bool {
+    path.len() <= 512 && valid_path(path) && (path == "/" || !path.ends_with("/"))
+}
+
+pub fn Target.valid_rule(t: Target) -> bool {
+    if t.match_path.is_empty() { return t.replace_path.is_empty() }
+    valid_prefix(t.match_path) && valid_prefix(t.replace_path)
+}
+
+/// Old records end at the domain. Extended records append match, replacement and query policy.
+pub fn read_target(fields: Vec<str>) -> Option<Target> {
+    if fields.len() != 5 && fields.len() != 8 { return .None }
+    let .Some(url) = address(fields[3]) else { return .None }
+    if fields.len() == 5 { return .Some(Target { url }) }
+    if fields[7] != "keep" && fields[7] != "drop" { return .None }
+    let target = Target { url, match_path: fields[5].clone(), replace_path: fields[6].clone(), keep_query: fields[7] == "keep" }
+    if target.valid_rule() { .Some(move target) } else { .None }
+}
+
+priv fn join_path(base: str, suffix: str) -> str {
+    if suffix.is_empty() { return base.clone() }
+    if base.ends_with("/") { return "${base[0..base.len() - 1]}$suffix" }
+    "$base$suffix"
+}
+
+/// Rewrite a literal path prefix once, then mount it under the service URL. Never change its host.
+pub fn Target.resolve(t: Target, request: str) -> Option<str> {
+    if request.len() > 8192 || request.contains("#") || !t.valid_rule() { return .None }
+    let .Some(base) = address(t.url) else { return .None }
+    let split = request.find("?") ?? request.len()
+    let path = request[0..split].clone()
+    if !valid_path(path) { return .None }
+    let check = "http://localhost$request"
+    if (try std.url.parse_view(check)).is_err() { return .None }
+    if !t.match_path.is_empty() {
+        if path == t.match_path {
+            path = t.replace_path.clone()
+        } else if t.match_path == "/" {
+            path = join_path(t.replace_path, path)
+        } else if path.starts_with("${t.match_path}/") {
+            path = join_path(t.replace_path, path[t.match_path.len()..path.len()])
+        }
+    }
+    let target = if path == "/" { base } else { join_path(base, path) }
+    if t.keep_query && split < request.len() { return .Some("$target${request[split..request.len()]}") }
+    .Some(move target)
+}

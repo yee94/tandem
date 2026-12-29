@@ -1,6 +1,6 @@
 # Tandem
 
-产品源码使用 Blood 0.0.26。`cli/`、`desktop/` 为独立包，`lab/` 是一个 Blood workspace。Linux 工具和测试不拉图形依赖。执行 `sh scripts/test.sh` 构建、检查并运行测试。构建产物位于 `build/`。
+产品源码使用 Blood 0.0.26。根 workspace 中的 `cli/` 和 `desktop/` 共用 `routes/` 的服务地址校验和路径重写。`lab/` 有独立的 workspace。Linux 只构建命令行、账号服务与实验程序。执行 `sh scripts/test.sh` 构建、检查并运行测试。构建产物位于 `build/`。
 
 ## 组件接口
 

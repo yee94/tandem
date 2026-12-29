@@ -1,5 +1,9 @@
 namespace tandem
 
+priv fn domain_help() -> str {
+    "本机域名配置  tandem domain list | add NAME CARD URL DOMAIN | edit ID NAME CARD URL DOMAIN | remove ID | preview DOMAIN PATH\n添加和编辑支持  [--rewrite FROM TO] [--drop-query]"
+}
+
 // Local HTTP names are configuration only. No DNS changes, listeners or forwarding.
 priv fn canonical_domain(input: str) -> str {
     let name = std.text.lower(input.trim())
@@ -13,36 +17,55 @@ priv fn canonical_domain(input: str) -> str {
     ""
 }
 
-priv fn valid_service(name: str, port: str) -> bool {
-    if name.is_empty() || name.len() > 96 || name.trim() != name || port.len() > 5 { return false }
+priv fn valid_service(name: str) -> bool {
+    if name.is_empty() || name.len() > 96 || name.trim() != name { return false }
     for c in name.chars() { if c < 32 || c == 127 || c == 133 || c == 8232 || c == 8233 { return false } }
-    let n = std.num.parse_u64(port) ?? 0
-    n > 0 && n <= 65535 && "$n" == port
+    true
+}
+
+priv fn domain_options(args: Vec<str>, url_index: u64) -> std.Result<routes.Target, str> {
+    let .Some(url) = routes.address(args[url_index].trim()) else {
+        return .Err("请填写 HTTP 或 HTTPS 服务地址，不含凭据、查询参数或片段。")
+    }
+    let t = routes.Target { url }
+    let i = url_index + 2
+    while i < args.len() {
+        if args[i] == "--rewrite" && t.match_path.is_empty() && i + 2 < args.len() {
+            t.match_path = args[i + 1].clone()
+            t.replace_path = args[i + 2].clone()
+            if t.match_path.is_empty() || !t.valid_rule() { return .Err("重写需要两个以 / 开头的路径前缀。") }
+            i += 3
+        } else if args[i] == "--drop-query" && t.keep_query {
+            t.keep_query = false
+            i += 1
+        } else { return .Err("高级选项支持 --rewrite FROM TO 和 --drop-query。") }
+    }
+    .Ok(move t)
 }
 
 priv fn load_domains(root: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
     let file = "$root/domains"
     if !std.sys.Fs.exists(file)? { return [] }
-    let data = read_private(file, 262144)?
+    let data = read_private(file, 1048576)?
     let rows = (std.text.from_utf8_slice(data) ?? "!").lines()
     if rows.len() > 256 { fail refused() }
     let ids = Set.new<str>()
     let names = Set.new<str>()
     for row in rows {
         let f = row.split("\t")
-        if f.len() != 5 || f[0].len() != 32 || (std.enc.hex_decode_vec(f[0]) ?? []).len() != 16 { fail refused() }
-        if !valid_service(f[1], f[3]) || !valid_card(f[2]) || f[4].is_empty() || canonical_domain(f[4]) != f[4] { fail refused() }
+        if routes.read_target(f).is_none() || f[0].len() != 32 || (std.enc.hex_decode_vec(f[0]) ?? []).len() != 16 { fail refused() }
+        if !valid_service(f[1]) || !valid_card(f[2]) || f[4].is_empty() || canonical_domain(f[4]) != f[4] { fail refused() }
         if !ids.insert(f[0].clone()) || !names.insert(f[4].clone()) { fail refused() }
     }
     move rows
 }
 
-// Edits keep the service ID and device identity, even when the port or name changes.
+// Edits keep the service ID and device identity, even when the URL or name changes.
 priv fn change_domains(rows: Vec<str>, args: Vec<str>) -> std.Result<Vec<str>, str> needs { Sodium } {
     let op = args.get_cloned(1) ?? ""
     let add = op == "add"
     let remove = op == "remove"
-    if !((add && args.len() == 6) || (op == "edit" && args.len() == 7) || (remove && args.len() == 3)) {
+    if !((add && args.len() >= 6) || (op == "edit" && args.len() >= 7) || (remove && args.len() == 3)) {
         return .Err("域名参数有误，请查看 tandem help。")
     }
     let id = if add {
@@ -59,12 +82,19 @@ priv fn change_domains(rows: Vec<str>, args: Vec<str>) -> std.Result<Vec<str>, s
         let base: u64 = if add { 2 } else { 3 }
         let service = args[base].trim()
         target = args[base + 1].clone()
-        let port = args[base + 2].trim()
         domain = canonical_domain(args[base + 3])
         if !valid_card(target) { return .Err("请选择有效设备。") }
-        if !valid_service(service, port) { return .Err("请填写服务名称和 1–65535 之间的端口。") }
+        if !valid_service(service) { return .Err("请填写简短的单行服务名称。") }
         if domain.is_empty() { return .Err("请输入有效域名，不含协议、端口或路径。") }
-        replacement = "$id\t$service\t$target\t$port\t$domain"
+        let t = match domain_options(args, base + 2) {
+            .Ok(value) => move value
+            .Err(msg) => return .Err(move msg)
+        }
+        replacement = "$id\t$service\t$target\t${t.url}\t$domain"
+        if !t.match_path.is_empty() || !t.keep_query {
+            let query = if t.keep_query { "keep" } else { "drop" }
+            replacement = "$replacement\t${t.match_path}\t${t.replace_path}\t$query"
+        }
     }
     let found = false
     for row in rows {
@@ -85,8 +115,9 @@ priv fn change_domains(rows: Vec<str>, args: Vec<str>) -> std.Result<Vec<str>, s
 priv fn domain_command(args: Vec<str>, root: str, mine: str, sk: [u8], entries: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock, Sodium } fails { std.sys.IoError } {
     let op = args.get_cloned(1) ?? ""
     let listing = op == "list" && args.len() == 2
+    let preview = op == "preview" && args.len() == 4
     let rows = load_domains(root)?
-    let next = if listing { move rows } else {
+    let next = if listing || preview { move rows } else {
         match change_domains(rows, args) {
             .Ok(updated) => updated
             .Err(msg) => return error(msg)
@@ -97,6 +128,18 @@ priv fn domain_command(args: Vec<str>, root: str, mine: str, sk: [u8], entries: 
         if (try authorize(root, mine, sk, "login", "-")).is_err() { return error("账号核验失败，请刷新后重试。") }
     } else if !entries.contains(target) || (authorize(root, mine, sk, "relay", target) ?? "") != "ready" {
         return error("无法确认双方配对，请检查设备与账号服务。")
+    }
+    if preview {
+        let name = canonical_domain(args[2])
+        for row in next {
+            let fields = row.split("\t")
+            if fields[4] == name {
+                let .Some(t) = routes.read_target(fields) else { fail refused() }
+                let .Some(url) = t.resolve(args[3]) else { return error("请输入 / 开头的请求路径。") }
+                return print_line(url)?
+            }
+        }
+        return error("未找到该域名。")
     }
     let text = std.text.join(next, "\n")
     if !listing { std.sys.write_text("$root/domains", text)? }

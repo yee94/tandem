@@ -1,0 +1,32 @@
+namespace routes
+
+test "service URLs and numeric ports map to the selected machine" {
+    assert address("3456") == .Some("http://127.0.0.1:3456")
+    for url in ["http://127.0.0.1:3456/magpie", "https://localhost", "https://office.test:9443/docs/", "http://[::1]:8000/app"] {
+        assert address(url).is_some()
+    }
+    for url in ["", "0", "65536", "0001", "ftp://localhost", "http:///page", "http://a:0", "http://a:65536", "http://a:", "http://a\tb/test", "http://u:p@host/", "http://a/#test", "http://a/?secret=x", "https://a/%2e%2e/b", "http://a/a%2Fb", "http://127.1:80/"] {
+        assert address(url).is_none()
+    }
+}
+
+test "literal prefixes are rewritten once under the base, with optional query forwarding" {
+    let t = Target { url: "http://127.0.0.1:3456/magpie" }
+    assert t.resolve("/") == .Some("http://127.0.0.1:3456/magpie")
+    assert t.resolve("/users?x=1&x=2") == .Some("http://127.0.0.1:3456/magpie/users?x=1&x=2")
+    t.match_path = "/api"
+    t.replace_path = "/v1"
+    assert t.resolve("/api/users?x=1") == .Some("http://127.0.0.1:3456/magpie/v1/users?x=1")
+    assert t.resolve("/api") == .Some("http://127.0.0.1:3456/magpie/v1")
+    assert t.resolve("/apiv2") == .Some("http://127.0.0.1:3456/magpie/apiv2")
+    t.url = "https://localhost/base/"
+    t.keep_query = false
+    t.replace_path = "/"
+    assert t.resolve("/api/a?arg=1") == .Some("https://localhost/base/a")
+    t.match_path = "/"
+    t.replace_path = "/prefix"
+    assert t.resolve("/a") == .Some("https://localhost/base/prefix/a")
+    for request in ["//example.org/", "http://other/", "/../secret", "/%2e./secret", "/a%5cb", "/a#x", "/\r\n"] {
+        assert t.resolve(request).is_none()
+    }
+}

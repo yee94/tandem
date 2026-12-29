@@ -1,0 +1,4 @@
+Workspace {
+    members: ["cli", "desktop", "routes"]
+    toolchain: "0.0.26"
+}

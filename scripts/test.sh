@@ -3,15 +3,17 @@ set -eu
 cd "$(dirname "$0")/.."
 export PATH="$HOME/.blood/bin:$PATH"
 sh scripts/build.sh
-for component in cli lab desktop; do
-    if [ "$component" = desktop ] && [ "$(uname -s)" != Darwin ]; then continue; fi
-    (
-        cd "$component"
-        blood check
-        blood lint
-        blood test --release
-    )
-done
+set -- cli routes
+if [ "$(uname -s)" = Darwin ]; then set -- "$@" desktop; fi
+blood check "$@"
+blood lint "$@"
+blood test --release "$@"
+(
+    cd lab
+    blood check
+    blood lint
+    blood test --release
+)
 build/tandem demo
 if [ "$(uname -s)" = Darwin ]; then
     bin=build/Tandem.app/Contents/MacOS

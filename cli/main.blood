@@ -36,7 +36,7 @@ priv fn run(args: Vec<str>, lab: bool) -> u8 needs { std.sys.Fs, std.sys.Stdio, 
     let op = args.get_cloned(0) ?? "help"
     if op == "help" || op == "--help" {
         let extras = if lab { " | demo | bench-account CARD" } else { "" }
-        return print_line("Tandem 0.1  •  identity | login URL PIN | whoami | logout | list | inbox | check CARD | pair CARD | forget CARD | desktop CARD | status CARD$extras\n本机域名配置  tandem domain list | add NAME CARD PORT DOMAIN | edit ID NAME CARD PORT DOMAIN | remove ID\n管理端  tandem server init | list | add ACCOUNT CARD | remove ACCOUNT CARD")?
+        return print_line("Tandem 0.1  •  identity | login URL PIN | whoami | logout | list | inbox | check CARD | pair CARD | forget CARD | desktop CARD | status CARD$extras\n${domain_help()}\n管理端  tandem server init | list | add ACCOUNT CARD | remove ACCOUNT CARD")?
     }
     if op == "server" { return admin(args)? }
     if lab && op == "demo" && args.len() == 1 { return run_demo()? }

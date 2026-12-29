@@ -47,7 +47,7 @@ priv fn draw_domains(s: AppState, t: shadcn.Theme, sc: SemanticColors, mut v: ui
                     v.col("empty", ui.Box { h: .Fixed { pt: 320.0 }, align: .Center, justify: .Center, gap: 14.0 }) { mut v =>
                         shadcn.icon(mut v, "globe", "globe", 40.0, t.primary)
                         shadcn.text(mut v, "none", "还没有分配域名", t, 20.0, ui.FACE_SEMIBOLD, t.foreground)
-                        shadcn.text(mut v, "start", "选择服务所在的设备，填写端口和独立域名。", t, 13.0, ui.FACE_REGULAR, t.muted_foreground)
+                        shadcn.text(mut v, "start", "选择设备，填写服务地址和域名。", t, 13.0, ui.FACE_REGULAR, t.muted_foreground)
                     }
                 } else {
                     let surface = v.style(ui.Style { bg: .Some(sc.surface_soft), radius: 18.0, corners: .Rounded, clip_children: true })
@@ -80,12 +80,11 @@ priv fn draw_domains(s: AppState, t: shadcn.Theme, sc: SemanticColors, mut v: ui
     }
 }
 
-// Header and data cells use identical widths. The domain absorbs extra window space.
+// The domain and service URL share the space left by the fixed columns.
 priv fn draw_domain_line(b: DomainBoard, index: Option<u64>, compact: bool, t: shadcn.Theme, sc: SemanticColors, mut v: ui.View<Msg>) {
     let header = index.is_none()
-    let service: ui.Sizing = .Fixed { pt: if compact { 94.0 } else { 154.0 } }
-    let device: ui.Sizing = .Fixed { pt: if compact { 112.0 } else { 165.0 } }
-    let port: ui.Sizing = .Fixed { pt: 52.0 }
+    let service: ui.Sizing = .Fixed { pt: if compact { 70.0 } else { 102.0 } }
+    let device: ui.Sizing = .Fixed { pt: if compact { 92.0 } else { 114.0 } }
     let line = v.style(ui.Style {
         hover_bg: if header { .None } else { .Some(sc.surface_hover) }
         pad: ui.Insets.xy(if compact { 12.0 } else { 18.0 }, if header { 10.0 } else { 8.0 })
@@ -107,8 +106,8 @@ priv fn draw_domain_line(b: DomainBoard, index: Option<u64>, compact: bool, t: s
             }
             let value = v.style(ui.Style { font: t.font(13.5, ui.FACE_REGULAR), color: .Some(t.foreground) })
             v.text_box("device", r.device.host, device, .Hug, value)
-            let number = v.style(ui.Style { font: ui.Font.aligned(13.0, ui.FACE_MONO, .Right), color: .Some(t.foreground) })
-            v.text_box("port", r.port, port, .Hug, number)
+            let address = v.style(ui.Style { font: t.font(12.5, ui.FACE_REGULAR), color: .Some(t.foreground) })
+            v.text_box("url", r.target.url, .Fill, .Hug, address)
             shadcn.button(mut v, "edit", "编辑 ${r.name}", shadcn.ButtonProps { variant: .Ghost, size: .IconSm, icon: "pencil" }, t, .Domain(.Edit(ix)))
         } else {
             let heading = ui.Style { font: t.font(12.0, ui.FACE_MEDIUM), color: .Some(t.muted_foreground) }
@@ -116,7 +115,7 @@ priv fn draw_domain_line(b: DomainBoard, index: Option<u64>, compact: bool, t: s
             v.text_box("service", "服务", service, .Hug, label)
             v.text_box("domain", "域名", .Fill, .Hug, label)
             v.text_box("device", "设备", device, .Hug, label)
-            v.text_box("port", "端口", port, .Hug, v.style(ui.Style { text_align: .Some(.Right), ..heading }))
+            v.text_box("url", "服务地址", .Fill, .Hug, label)
             v.rect("actions", ui.Box { w: .Fixed { pt: 32.0 }, h: .Fixed { pt: 1.0 } })
             v.decorative()
         }
@@ -143,6 +142,36 @@ priv fn draw_domain_device(card: PairCard, selected: bool, local: bool, locked: 
     }
 }
 
+priv fn draw_domain_options(d: DomainDraft, t: shadcn.Theme, sc: SemanticColors, mut v: ui.View<Msg>) {
+    v.col("advanced", ui.Box { h: .Hug, gap: 9.0 }) { mut v =>
+        v.row("toggle", ui.Box { h: .Fixed { pt: 26.0 }, gap: 7.0, align: .Center }) { mut v =>
+            v.on_click(.Domain(.ToggleAdvanced))
+            v.describe(0u8, "高级选项")
+            shadcn.icon(mut v, "disclosure", if d.advanced { "chevron.down" } else { "chevron.right" }, 11.0, t.muted_foreground)
+            shadcn.text(mut v, "title", "高级选项", t, 13.5, ui.FACE_MEDIUM, t.foreground)
+            if !d.advanced && (!d.match_path.value.is_empty() || !d.keep_query) {
+                shadcn.text(mut v, "configured", "已配置", t, 12.0, ui.FACE_REGULAR, t.primary)
+            }
+        }
+        if d.advanced {
+            v.row("rule_header", ui.Box { h: .Hug, align: .Center, justify: .SpaceBetween }) { mut v =>
+                shadcn.text(mut v, "rewrite", "路径重写", t, 13.0, ui.FACE_MEDIUM, t.foreground)
+                shadcn.checkbox(mut v, "query", "保留查询参数", d.keep_query, t, .Domain(.ToggleQuery))
+            }
+            v.row("rule", ui.Box { h: .Hug, align: .Center, gap: 8.0 }) { mut v =>
+                flat_text_field(mut v, "match", "匹配前缀，如 /api", d.match_path, false, false, t, sc, |move c| Msg.Domain(.MatchPath(move c)))
+                shadcn.icon(mut v, "arrow", "arrow.right", 14.0, t.muted_foreground)
+                flat_text_field(mut v, "replace", "替换为，如 /v1", d.replace_path, false, false, t, sc, |move c| Msg.Domain(.ReplacePath(move c)))
+            }
+            shadcn.para(mut v, "hint", "先重写，再拼到服务地址后。右侧留空会去掉匹配前缀。", t, 12.0, ui.FACE_REGULAR, t.muted_foreground)
+            v.row("test_path", ui.Box { h: .Hug, align: .Center, gap: 12.0 }) { mut v =>
+                shadcn.text(mut v, "test_label", "预览路径", t, 13.0, ui.FACE_MEDIUM, t.foreground)
+                flat_text_field(mut v, "request", "/api/users?page=1", d.request, false, false, t, sc, |move c| Msg.Domain(.Request(move c)))
+            }
+        }
+    }
+}
+
 priv fn draw_domain_editor(s: AppState, t: shadcn.Theme, sc: SemanticColors, mut v: ui.View<Msg>) {
     if !(s.modal is .DomainDrawer | .RemoveDomain) { return }
     let d = s.domains.draft
@@ -159,20 +188,20 @@ priv fn draw_domain_editor(s: AppState, t: shadcn.Theme, sc: SemanticColors, mut
     }
     let edit = !d.id.is_empty()
     let name = domain_name(d.name.value)
-    let port = d.port.value.trim()
+    let target = draft_target(d)
     let problem = if d.problem.is_empty() { domain_issue(s.domains) } else { d.problem.clone() }
-    shadcn.sheet(mut v, "domain_sheet", true, .Right, 404.0, t, .CloseModal) { mut v =>
+    shadcn.sheet(mut v, "domain_sheet", true, .Right, 448.0, t, .CloseModal) { mut v =>
         shadcn.sheet_header(mut v, "head", if edit { "编辑域名" } else { "分配域名" }, "", t)
         v.scroll("fields", ui.Box.fill()) { mut v =>
-            v.col("form", ui.Box { h: .Hug, gap: 20.0, pad: ui.Insets.xy(18.0, 0.0) }) { mut v =>
+            v.col("form", ui.Box { h: .Hug, gap: 14.0, pad: ui.Insets.xy(18.0, 4.0) }) { mut v =>
                 v.row("service", ui.Box { h: .Hug, gap: 12.0 }) { mut v =>
                     v.col("service_name", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
                         shadcn.text(mut v, "label", "服务名称", t, 13.0, ui.FACE_MEDIUM, t.foreground)
                         flat_text_field(mut v, "service", "网页预览", d.service, false, false, t, sc, |move c| Msg.Domain(.Service(move c)))
                     }
-                    v.col("port", ui.Box { w: .Fixed { pt: 104.0 }, h: .Hug, gap: 8.0 }) { mut v =>
-                        shadcn.text(mut v, "label", "端口", t, 13.0, ui.FACE_MEDIUM, t.foreground)
-                        flat_text_field(mut v, "port", "5173", d.port, !port.is_empty() && !valid_port(port), false, t, sc, |move c| Msg.Domain(.Port(move c)))
+                    v.col("domain", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+                        shadcn.text(mut v, "label", "域名", t, 13.0, ui.FACE_MEDIUM, t.foreground)
+                        flat_text_field(mut v, "name", "preview.tandem", d.name, !name.is_empty() && !valid_domain_text(name), false, t, sc, |move c| Msg.Domain(.Name(move c)))
                     }
                 }
                 v.col("target", ui.Box { h: .Hug, gap: 8.0 }) { mut v =>
@@ -187,34 +216,38 @@ priv fn draw_domain_editor(s: AppState, t: shadcn.Theme, sc: SemanticColors, mut
                         }
                     }
                 }
-                v.col("domain", ui.Box { h: .Hug, gap: 8.0 }) { mut v =>
-                    shadcn.text(mut v, "label", "独立域名", t, 13.0, ui.FACE_MEDIUM, t.foreground)
-                    flat_text_field(mut v, "name", "preview.tandem", d.name, !name.is_empty() && !valid_domain_text(name), false, t, sc, |move c| Msg.Domain(.Name(move c)))
-                    shadcn.para(mut v, "tip", "只填短名会自动补上 .tandem，也可填写完整域名。", t, 12.0, ui.FACE_REGULAR, t.muted_foreground)
+                v.col("upstream", ui.Box { h: .Hug, gap: 8.0 }) { mut v =>
+                    shadcn.text(mut v, "label", "服务地址", t, 13.0, ui.FACE_MEDIUM, t.foreground)
+                    flat_text_field(mut v, "url", "http://127.0.0.1:3456/magpie", d.url, !target.url.is_empty() && routes.address(target.url).is_none(), false, t, sc, |move c| Msg.Domain(.Url(move c)))
+                    shadcn.para(mut v, "tip", "127.0.0.1 指所选设备。只填端口时默认使用 HTTP。", t, 12.0, ui.FACE_REGULAR, t.muted_foreground)
                 }
+                draw_domain_options(d, t, sc, mut v)
                 if !problem.is_empty() {
                     shadcn.para(mut v, "issue", problem, t, 13.0, ui.FACE_MEDIUM, t.destructive)
-                } else if d.device is .Some(card) && !name.is_empty() && valid_port(port) {
+                } else if d.device.is_some() && !name.is_empty() && !target.url.is_empty() {
+                    let request = if !d.advanced { "/" } else if !d.request.value.is_empty() { d.request.value.clone() } else if !target.match_path.is_empty() { target.match_path.clone() } else { "/" }
+                    let .Some(result) = target.resolve(request) else {
+                        shadcn.para(mut v, "invalid_request", "预览路径应以 / 开头，可附带查询参数。", t, 12.5, ui.FACE_REGULAR, t.destructive)
+                        return
+                    }
                     let preview = v.style(ui.Style { bg: .Some(sc.accent_soft), radius: 14.0, corners: .Rounded, pad: ui.Insets.all(14.0) })
                     v.col("preview", ui.Box { h: .Hug, gap: 10.0, style: preview }) { mut v =>
                         v.row("from", ui.Box { h: .Hug, gap: 10.0, align: .Center }) { mut v =>
                             shadcn.icon(mut v, "globe", "globe", 16.0, t.primary)
-                            shadcn.para(mut v, "address", "http://$name", t, 15.0, ui.FACE_SEMIBOLD, t.primary)
+                            shadcn.para(mut v, "address", "http://$name$request", t, 13.5, ui.FACE_MEDIUM, t.primary)
                         }
                         v.row("to", ui.Box { h: .Hug, gap: 10.0, align: .Center }) { mut v =>
                             shadcn.icon(mut v, "arrow", "arrow.turn.down.right", 16.0, t.muted_foreground)
-                            shadcn.para(mut v, "destination", "${card.host}:$port", t, 14.0, ui.FACE_MEDIUM, t.foreground)
+                            shadcn.para(mut v, "destination", result, t, 13.5, ui.FACE_MEDIUM, t.foreground)
                         }
                     }
                 }
             }
         }
-        v.col("actions", ui.Box { h: .Hug, gap: 14.0, pad: ui.Insets.all(18.0) }) { mut v =>
-            shadcn.para(mut v, "scope", "仅保存本机配置，不会修改 DNS 或开放端口。", t, 12.5, ui.FACE_REGULAR, t.muted_foreground)
+        v.col("actions", ui.Box { h: .Hug, pad: ui.Insets.xy(18.0, 12.0) }) { mut v =>
             v.row("buttons", ui.Box { h: .Hug, align: .Center, gap: 8.0 }) { mut v =>
                 if edit { shadcn.button(mut v, "delete", "移除域名", shadcn.ButtonProps { variant: .Ghost, size: .Icon, icon: "trash" }, t, .Domain(.AskRemove)) }
-                v.rect("space", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 } })
-                v.decorative()
+                shadcn.para(mut v, "scope", "仅保存配置，未启用转发", t, 12.0, ui.FACE_REGULAR, t.muted_foreground)
                 shadcn.button(mut v, "cancel", "取消", shadcn.ButtonProps { variant: .Ghost }, t, .CloseModal)
                 shadcn.button(mut v, "save", if edit { "保存修改" } else { "保存配置" }, shadcn.ButtonProps { disabled: !ready_to_save(s.domains) }, t, .Domain(.Save))
             }

@@ -76,7 +76,7 @@ test "all bundled illustrations and icons render with transparency in both theme
     provide { std.sys.SystemFs } {
         for name in ["pair", "key-round", "fingerprint-pattern", "circle-check", "user-round-check"] {
             for dark in [true, false] {
-                let .Some(surf) = raster("../assets/svg", name, dark) else { assert false; return }
+                let .Some(surf) = raster("assets/svg", name, dark) else { assert false; return }
                 assert surf.pixels.len() == surf.width * surf.height * 4
                 assert surf.pixels[3] == 0
                 let visible: u64 = 0

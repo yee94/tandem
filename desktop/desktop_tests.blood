@@ -473,12 +473,12 @@ test "domain headers align with data and the search field filters and clears at 
     let .Ok(peer) = parse_card(SAMPLE_PEER_CARD) else { assert false; return }
     for (width, theme) in [(740.0f32, ui.tokens.Theme.Light), (980.0f32, ui.tokens.Theme.Dark)] {
         let s = AppState { account: .Some("studio"), pending: .None, nav: .Domains, theme }
-        s.domains.rows.push(DomainRow { id: id.clone(), service: "网页预览", name: "preview.tandem", port: "51735", device: peer.clone() })
+        s.domains.rows.push(DomainRow { id: id.clone(), service: "网页预览", name: "preview.tandem", target: routes.Target { url: "http://127.0.0.1:3456/magpie" }, device: peer.clone() })
         let scene = ui.Scene.open<Msg>(1280u64, width, 580.0)
         let sh = ui.FakeShell {}
         let text = ui.OutlineText {}
         let _ = scene.step_outline_with(s, mut sh, text, draw_app)
-        for column in ["service", "domain", "device", "port"] {
+        for column in ["service", "domain", "device", "url"] {
             let .Some(header) = scene.rect_of(table.child("headers").child(column)) else { assert false; return }
             let .Some(cell) = scene.rect_of(table.child(id).child(if column == "domain" { "name" } else { column })) else { assert false; return }
             assert(header.x == cell.x && header.w == cell.w)

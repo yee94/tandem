@@ -10,6 +10,7 @@ test "domain board searches individual fields and saves a canonical alias for th
     let id = "0123456789abcdef0123456789abcdef"
     let .Ok(rows) = parse_domains("$id\t网页预览\t$SAMPLE_PEER_CARD\t5173\tpreview.tandem\n") else { assert false; return }
     s.domains.rows = move rows
+    assert s.domains.rows[0].target.url == "http://127.0.0.1:5173"
     for query in ["预览", "View.TANDEM", "Studio", "5173"] {
         s.domains.search.set(query)
         assert matching_domains(s.domains).len() == 1
@@ -17,17 +18,17 @@ test "domain board searches individual fields and saves a canonical alias for th
     reduce(mut s, .Domain(.New), mut cmds)
     reduce(mut s, .Domain(.Select(peer)), mut cmds)
     s.domains.draft.service.set("文档")
-    s.domains.draft.port.set("65536")
+    s.domains.draft.url.set("http://localhost:65536")
     s.domains.draft.name.set("docs")
     assert !ready_to_save(s.domains)
-    s.domains.draft.port.set("3000")
+    s.domains.draft.url.set("http://127.0.0.1:3456/magpie")
     s.domains.draft.name.set("Preview")
     assert !ready_to_save(s.domains)
     reduce(mut s, .Domain(.Save), mut cmds)
     assert s.pending is .None
     s.domains.draft.name.set("Docs")
     reduce(mut s, .Domain(.Save), mut cmds)
-    assert s.pending == .Domains { args: ["domain", "add", "文档", SAMPLE_PEER_CARD, "3000", "docs.tandem"] }
+    assert s.pending == .Domains { args: ["domain", "add", "文档", SAMPLE_PEER_CARD, "http://127.0.0.1:3456/magpie", "docs.tandem"] }
 }
 
 test "domain editor requires removal confirmation and keeps the saved device on edits" {
@@ -39,7 +40,7 @@ test "domain editor requires removal confirmation and keeps the saved device on 
     reduce(mut s, .Domain(.Edit(0)), mut cmds)
     assert s.modal is .DomainDrawer
     assert ready_to_save(s.domains)
-    s.domains.draft.port.set("5174")
+    s.domains.draft.url.set("5174")
     reduce(mut s, .Domain(.Save), mut cmds)
     assert s.pending == .Domains { args: ["domain", "edit", id.clone(), "网页预览", SAMPLE_PEER_CARD, "5174", "preview.tandem"] }
     s.pending = .None
@@ -54,4 +55,58 @@ test "domain editor requires removal confirmation and keeps the saved device on 
     assert parse_domains("broken").is_err()
     let .Ok(empty) = parse_domains("") else { assert false; return }
     assert empty.is_empty()
+}
+
+test "the editor restores advanced settings and excludes the preview path from saved arguments" {
+    let s = AppState { nav: .Domains, account: .Some("studio"), pending: .None }
+    let id = "0123456789abcdef0123456789abcdef"
+    let url = "http://127.0.0.1:3456/magpie"
+    let .Ok(rows) = parse_domains("$id\tApp\t$SAMPLE_PEER_CARD\t$url\tapp.tandem\t/api\t/v1\tdrop") else { assert false; return }
+    s.domains.rows = move rows
+    s.domains.search.set("/Magpie")
+    assert matching_domains(s.domains).len() == 1
+    let cmds = ui.Cmds.new<Msg>()
+    reduce(mut s, .Domain(.Edit(0)), mut cmds)
+    assert s.domains.draft.advanced && !s.domains.draft.keep_query
+    s.domains.draft.request.set("/api/me?sample=1")
+    assert draft_target(s.domains.draft).resolve(s.domains.draft.request.value) == .Some("http://127.0.0.1:3456/magpie/v1/me")
+    s.domains.draft.match_path.set("invalid")
+    assert !ready_to_save(s.domains)
+    s.domains.draft.match_path.set("/api")
+    reduce(mut s, .Domain(.ToggleAdvanced), mut cmds)
+    reduce(mut s, .Domain(.Save), mut cmds)
+    assert s.pending == .Domains { args: ["domain", "edit", id, "App", SAMPLE_PEER_CARD, url, "app.tandem", "--rewrite", "/api", "/v1", "--drop-query"] }
+    assert parse_domains("0123456789abcdef0123456789abcdef\tApp\t$SAMPLE_PEER_CARD\t8080\tapp.tandem\t/one\t/two\tbad").is_err()
+}
+
+test "advanced controls strip a path prefix, toggle queries and save without the sample request" {
+    let .Ok(peer) = parse_card(SAMPLE_PEER_CARD) else { assert false; return }
+    let s = AppState { account: .Some("studio"), pending: .None, nav: .Domains, identity: .Some(peer) }
+    let cmds = ui.Cmds.new<Msg>()
+    reduce(mut s, .Domain(.New), mut cmds)
+    s.domains.draft.service.set("Magpie")
+    s.domains.draft.name.set("magpie")
+    let body = ui.key("root").child("domain_sheet").child("edge").child("content").child("body")
+    let form = body.child("fields").child("form")
+    let advanced = form.child("advanced")
+    let scene = ui.Scene.open<Msg>(1280u64, 980.0, 720.0)
+    let sh = ui.FakeShell {}
+    let text = ui.OutlineText {}
+    let _ = scene.step_outline_with(s, mut sh, text, draw_app)
+    assert scene.rect_of(advanced.child("rule")).is_none()
+    scene.input_with(mut s, .Activate { id: advanced.child("toggle") }, draw_app, workspace_input)
+    let _ = scene.step_outline_with(s, mut sh, text, draw_app)
+    assert s.domains.draft.advanced
+    let url = "http://127.0.0.1:3456/magpie"
+    for (field, value) in [(form.child("upstream").child("url"), url.clone()), (advanced.child("rule").child("match"), "/api"), (advanced.child("test_path").child("request"), "/api/users?page=1")] {
+        scene.input_with(mut s, .Focus { id: field.child("field") }, draw_app, workspace_input)
+        scene.input_with(mut s, .Commit { text: value.clone() }, draw_app, workspace_input)
+        let _ = scene.step_outline_with(s, mut sh, text, draw_app)
+    }
+    assert scene.rect_of(form.child("preview")).is_some()
+    scene.input_with(mut s, .Activate { id: advanced.child("rule_header").child("query") }, draw_app, workspace_input)
+    let _ = scene.step_outline_with(s, mut sh, text, draw_app)
+    assert draft_target(s.domains.draft).resolve(s.domains.draft.request.value) == .Some("$url/users")
+    scene.input_with(mut s, .Activate { id: body.child("actions").child("buttons").child("save") }, draw_app, workspace_input)
+    assert s.pending == .Domains { args: ["domain", "add", "Magpie", SAMPLE_PEER_CARD, url, "magpie.tandem", "--rewrite", "/api", "/", "--drop-query"] }
 }

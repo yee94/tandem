@@ -6,14 +6,19 @@ pub struct DomainRow {
     pub id: str
     pub service: str
     pub device: PairCard
-    pub port: str
+    pub target: routes.Target
     pub name: str
 }
 
 pub struct DomainDraft {
     pub id: str = ""
     pub service: ui.TextField = ui.TextField {}
-    pub port: ui.TextField = ui.TextField {}
+    pub url: ui.TextField = ui.TextField {}
+    pub advanced: bool = false
+    pub match_path: ui.TextField = ui.TextField {}
+    pub replace_path: ui.TextField = ui.TextField {}
+    pub keep_query: bool = true
+    pub request: ui.TextField = ui.TextField {}
     pub name: ui.TextField = ui.TextField {}
     pub device: Option<PairCard> = .None
     pub problem: str = ""
@@ -33,7 +38,12 @@ pub enum DomainMsg {
     Edit(u64)
     Select(PairCard)
     Service(ui.FieldChange)
-    Port(ui.FieldChange)
+    Url(ui.FieldChange)
+    ToggleAdvanced
+    MatchPath(ui.FieldChange)
+    ReplacePath(ui.FieldChange)
+    ToggleQuery
+    Request(ui.FieldChange)
     Name(ui.FieldChange)
     Search(ui.FieldChange)
     ClearSearch
@@ -51,17 +61,24 @@ priv fn domain_name(input: str) -> str {
     "$name.tandem"
 }
 
-priv fn valid_port(port: str) -> bool {
-    let n = std.num.parse_u64(port) ?? 0
-    n > 0 && n <= 65535 && "$n" == port
+priv fn draft_target(d: DomainDraft) -> routes.Target {
+    let prefix = d.match_path.value.trim()
+    let replacement = d.replace_path.value.trim()
+    routes.Target {
+        url: d.url.value.trim()
+        match_path: prefix.clone()
+        replace_path: if !prefix.is_empty() && replacement.is_empty() { "/" } else { replacement.clone() }
+        keep_query: d.keep_query
+    }
 }
 
 priv fn domain_issue(board: DomainBoard) -> str {
     let d = board.draft
     let service = d.service.value.trim()
     if service.len() > 96 || has_control_byte(service) { return "请使用简短的单行服务名称。" }
-    let port = d.port.value.trim()
-    if !port.is_empty() && !valid_port(port) { return "端口应为 1–65535 之间的整数。" }
+    let target = draft_target(d)
+    if !target.url.is_empty() && routes.address(target.url).is_none() { return "请填写 HTTP 或 HTTPS 地址，不含凭据、查询参数或片段。" }
+    if !target.valid_rule() { return "请填写匹配路径。前缀以 / 开头，除根路径外不以 / 结尾。" }
     let name = domain_name(d.name.value)
     if name.is_empty() { return "" }
     if !valid_domain_text(name) { return "请输入域名，不含协议、端口或路径。" }
@@ -87,7 +104,7 @@ priv fn matching_domains(board: DomainBoard) -> Vec<u64> {
     let indices = Vec.new<u64>()
     for i in 0..board.rows.len() {
         let item = board.rows[i]
-        if query.is_empty() || item.name.contains(query) || item.port.contains(query) || std.text.lower(item.device.host).contains(query) || std.text.lower(item.service).contains(query) {
+        if query.is_empty() || item.name.contains(query) || std.text.lower(item.target.url).contains(query) || std.text.lower(item.device.host).contains(query) || std.text.lower(item.service).contains(query) {
             indices.push(i)
         }
     }
@@ -96,7 +113,7 @@ priv fn matching_domains(board: DomainBoard) -> Vec<u64> {
 
 priv fn ready_to_save(board: DomainBoard) -> bool {
     let d = board.draft
-    d.device.is_some() && !d.name.value.trim().is_empty() && !d.service.value.trim().is_empty() && valid_port(d.port.value.trim()) && domain_issue(board).is_empty()
+    d.device.is_some() && !d.name.value.trim().is_empty() && !d.service.value.trim().is_empty() && !d.url.value.trim().is_empty() && domain_issue(board).is_empty()
 }
 
 priv fn update_domain(mut s: AppState, move event: DomainMsg) {
@@ -113,7 +130,11 @@ priv fn update_domain(mut s: AppState, move event: DomainMsg) {
             let row = s.domains.rows[i]
             let draft = DomainDraft { id: row.id.clone(), device: .Some(row.device.clone()) }
             draft.service.set(row.service)
-            draft.port.set(row.port)
+            draft.url.set(row.target.url)
+            draft.match_path.set(row.target.match_path)
+            draft.replace_path.set(row.target.replace_path)
+            draft.keep_query = row.target.keep_query
+            draft.advanced = !row.target.match_path.is_empty() || !row.target.keep_query
             draft.name.set(row.name)
             s.domains.draft = move draft
             s.modal = .DomainDrawer
@@ -122,7 +143,12 @@ priv fn update_domain(mut s: AppState, move event: DomainMsg) {
             if s.domains.draft.id.is_empty() { s.domains.draft.device = .Some(move card) }
         }
         .Service(c) => { let _ = s.domains.draft.service.apply_change(c) }
-        .Port(c) => { let _ = s.domains.draft.port.apply_change(c) }
+        .Url(c) => { let _ = s.domains.draft.url.apply_change(c) }
+        .ToggleAdvanced => { s.domains.draft.advanced = !s.domains.draft.advanced }
+        .MatchPath(c) => { let _ = s.domains.draft.match_path.apply_change(c) }
+        .ReplacePath(c) => { let _ = s.domains.draft.replace_path.apply_change(c) }
+        .ToggleQuery => { s.domains.draft.keep_query = !s.domains.draft.keep_query }
+        .Request(c) => { let _ = s.domains.draft.request.apply_change(c) }
         .Name(c) => { let _ = s.domains.draft.name.apply_change(c) }
         .Search(c) => {
             let _ = s.domains.search.apply_change(c)
@@ -143,8 +169,15 @@ priv fn update_domain(mut s: AppState, move event: DomainMsg) {
             let args: Vec<str> = if d.id.is_empty() { ["domain", "add"] } else { ["domain", "edit", d.id.clone()] }
             args.push(d.service.value.trim())
             args.push(target.raw.clone())
-            args.push(d.port.value.trim())
+            let route = draft_target(d)
+            args.push(route.url.clone())
             args.push(domain_name(d.name.value))
+            if !route.match_path.is_empty() {
+                args.push("--rewrite")
+                args.push(route.match_path.clone())
+                args.push(route.replace_path.clone())
+            }
+            if !route.keep_query { args.push("--drop-query") }
             s.pending = .Domains { args: move args }
         }
         .AskRemove => { if !s.domains.draft.id.is_empty() { s.modal = .RemoveDomain } }
@@ -163,11 +196,12 @@ priv fn parse_domains(text: str) -> std.Result<Vec<DomainRow>, str> {
     let names = Set.new<str>()
     for line in text.lines() {
         let f = line.split("\t")
-        if f.len() != 5 || rows.len() >= 256 || f[0].len() != 32 || !ids.insert(f[0].clone()) || !names.insert(f[4].clone()) || f[1].is_empty() || !valid_port(f[3]) || !valid_domain_text(f[4]) {
+        let .Some(target) = routes.read_target(f) else { return .Err("服务地址或重写规则格式有误。") }
+        if rows.len() >= 256 || f[0].len() != 32 || !ids.insert(f[0].clone()) || !names.insert(f[4].clone()) || f[1].is_empty() || !valid_domain_text(f[4]) {
             return .Err("域名记录格式有误。")
         }
         let .Ok(device) = parse_card(f[2]) else { return .Err("域名记录中的设备无效。") }
-        rows.push(DomainRow { id: f[0].clone(), service: f[1].clone(), device: move device, port: f[3].clone(), name: f[4].clone() })
+        rows.push(DomainRow { id: f[0].clone(), service: f[1].clone(), device: move device, target: move target, name: f[4].clone() })
     }
     .Ok(move rows)
 }
