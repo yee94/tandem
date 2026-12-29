@@ -249,8 +249,8 @@ priv fn run_desktop() -> u8 needs { ui.WindowHost, std.sys.Process, std.sys.Fs, 
         }
     }
     if move scan is .Some(child) { child.abort() }
-    stop_agent(move sharing)
-    stop_agent(move access)
+    stop_link(move sharing)
+    stop_link(move access)
     stop_agent(move agent)
     0u8
 }

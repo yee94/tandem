@@ -6,4 +6,5 @@
 *.pem
 *.key
 **/native/libsodium.a
+/cli/native/libscreen.a
 **/native/libsodium.lib

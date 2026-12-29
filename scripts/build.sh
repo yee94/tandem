@@ -5,6 +5,7 @@ root=$PWD
 export PATH="$HOME/.blood/bin:$PATH"
 mkdir -p build
 if [ "$(uname -s)" = Darwin ]; then
+    sh scripts/screen.sh
     for target in cli/native lab/bench/native; do
         mkdir -p "$target"
         install -m 644 /opt/homebrew/lib/libsodium.a "$target/libsodium.a"

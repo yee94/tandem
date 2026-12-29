@@ -12,6 +12,23 @@
 
 项目仅在自有且授权的环境中使用。敏感数据不可进入版本库、测试夹具、输出或诊断。性能数据必须注明测量边界。
 
+## 内置远程桌面（macOS）
+
+两台已配对的 Mac 在设备列表打开「连接」。共享方选择「扩展屏」「隐私遮罩」或「黑屏」，允许指定设备查看和控制本机。控制方选择「连接桌面」。首次共享需要在系统设置中允许屏幕录制和辅助功能。共享方可从菜单栏停止共享，接管模式还支持连续按两次 Esc。黑屏不可用时回退到隐私遮罩。虚拟屏创建失败时终止共享。
+
+`tandem link extend CARD 5900`、`curtain`、`blackout` 对应三种共享方式，`tandem link view CARD 5900` 连接。5900 只用于协调服务匹配。双方握手签名绑定 `screen-v1`，不连接 VNC 或开启本地端口。原「屏幕共享」按钮和 `tandem desktop CARD` 保留系统客户端登录流程。
+
+`transport/screen*.blood` 实现消息校验、屏幕尺寸、旋转、键盘输入与视频序号管理。`cli/screen.blood` 连接 TDP2 与原生接口。`cli/native/capture.m` 和 `screen.m` 依赖 macOS 的显示、采集、输入、编解码和窗口 API，其中虚拟显示器及物理屏停用使用动态查找的非公开接口。手机和平板目前只有共用的 Blood 逻辑，没有独立客户端。
+
+`sh scripts/build.sh` 包含原生模块构建。修改原生代码后可运行 `sh scripts/screen.sh` 重新生成静态库。登录图形桌面后可运行以下窗口测试，只显示本地合成帧，不请求录屏权限。
+
+```sh
+clang -fmodules -fobjc-arc -Wno-c23-extensions scripts/screen-test.m -o build/screen-test
+build/screen-test
+```
+
+双机验收需分别检查三种显示模式、扩展屏与主屏隔离、遮罩不进入视频、失焦释放按键、全屏切换与工具栏收起、断网和撤销配对后的物理屏恢复。黑屏模式测试前确认本地退出手段可用。
+
 ## 构建与发布
 
 `web/` 是根 workspace 下的 `tandem_web` 包。管理页面使用浏览器原生表单和桌面端的 SVG，Blood CGI 通过参数数组调用同一版本的 `tandem server`，支持 `accounts`、`create`、`rotate`、`list`、`init`、`add`、`remove`。管理 CGI 只打进 Web 镜像，仅通过本机回环或 SSH 隧道访问。

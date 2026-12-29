@@ -18,7 +18,7 @@ priv fn link_dial(root: str, mut server: std.sys.SocketAddr) -> std.os.Fd from {
     fail refused()
 }
 
-priv fn link_command(raw: Vec<str>) -> u8 needs { Interfaces, Windows, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Dns, Sodium } fails { std.sys.IoError } {
+priv fn link_command(raw: Vec<str>) -> u8 needs { Interfaces, Screen, Windows, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Dns, Sodium } fails { std.sys.IoError } {
     let args = Vec.new<str>()
     let attached = false
     let udp_enabled = true
@@ -30,10 +30,15 @@ priv fn link_command(raw: Vec<str>) -> u8 needs { Interfaces, Windows, std.sys.E
     }
     if args.len()==3 && args[1]=="serve" && !attached { return serve_links(endpoint(args[2])?,udp_enabled)? }
     let count = args.len()
-    if count < 4 || count > 5 || !(args[1]=="share" || args[1]=="connect" || args[1]=="desktop") { fail refused() }
+    if count < 4 || count > 5 { fail refused() }
+    let screen = screen_role(args[1])
+    if screen != 0 {
+        if !std.os.macos() || count != 4 || args[3] != "5900" { fail refused() }
+    } else if !(args[1]=="share" || args[1]=="connect" || args[1]=="desktop") { fail refused() }
     let sk = Vec.filled<u8>(64, 0)
     defer Sodium.clear(mut sk)
-    let s = session_for(client_root()?,args[2],args[1]!="share",mut sk)?
+    let s = session_for(client_root()?,args[2],if screen != 0 { screen == 4 } else { args[1]!="share" },mut sk)?
+    s.screen = screen
     let service = local_port(args[3])?
     s.service = args[3].clone()
     s.auto = true
@@ -47,6 +52,17 @@ priv fn link_command(raw: Vec<str>) -> u8 needs { Interfaces, Windows, std.sys.E
     defer std.sys.Net.close_quiet(move fd)
     join_bridge(fd,s,sk)?
     std.sys.Stdio.write_out("waiting\n")?
+    if attached && !std.os.windows() {
+        let poll = std.sys.Poll.open()?
+        defer { std.sys.Poll.close(mut poll) ?? () }
+        let read = std.sys.Interest.of(.Readable)
+        watch(mut poll,fd,1,read)?
+        std.sys.Poll.register(mut poll,0,std.sys.Token { raw: 2 },read)?
+        let events = Vec.new<std.sys.PollEvent>()
+        let _ = std.sys.Poll.wait(mut poll,mut events,.Some(if s.sending { 8000000000 } else { 300000000000 }))?
+        if events.is_empty() { fail refused() }
+        for event in events { if event.token.raw == 2 { return 0 } }
+    }
     let signal = std.bytes.Bytes.with_capacity(1)
     read_exact(fd,mut signal,1,std.perf.now_ns()+if s.sending { 8000000000u64 } else { 300000000000u64 })?
     if signal.byte(0) == 50 { s.udp_enabled = false }
@@ -59,7 +75,7 @@ priv fn link_command(raw: Vec<str>) -> u8 needs { Interfaces, Windows, std.sys.E
     defer Sodium.clear(mut l.rx)
     defer Sodium.clear(mut l.plain)
     l.dual = server is .V6 { .. }
-    if s.sending {
+    if s.sending && screen == 0 {
         let listener = std.sys.Net.listen(bind, std.sys.ListenOptions { backlog: 64 })?
         defer std.sys.Net.close_quiet(move listener)
         multiplex(fd,server,listener,s,sk,mut l,attached)?

@@ -1,0 +1,28 @@
+namespace tandem
+
+test "a screen frame remains intact across encrypted UDP and TCP fragments" {
+    provide { Sodium } {
+        assert Sodium.init() >= 0
+        let key = Vec.filled<u8>(32,31)
+        let wire = Vec.filled<u8>(WIRE,0)
+        let out = Vec.filled<u8>(PAYLOAD,0)
+        let data = Vec.filled<u8>(160000,7)
+        data[0] = 1
+        data[1] = 255
+        data[2] = 216
+        let box = transport.ScreenInbox {}
+        let offset: u64 = 0
+        let seq: u64 = 0
+        while offset < data.len() {
+            let cap = if seq%2 == 0 { transport.UDP_BODY } else { transport.TCP_BODY }
+            let end = if offset+cap > data.len() { data.len() } else { offset+cap }
+            let fragment = transport.encode(transport.DATA,data.len().to_u32(),data[offset..end])
+            encrypt_frame(mut wire,key,seq,fragment)?
+            let n = decrypt_frame(mut out,key,seq,wire[0..fragment.len()+56])?
+            assert box.append(out[0..n])
+            seq += 1
+            offset = end
+        }
+        assert std.bytes.eq(box.bytes,data) && transport.screen_valid(true,box.bytes)
+    }
+}

@@ -71,7 +71,7 @@ priv fn link_route(l: Link) -> str {
     if l.lan_active { if l.ipv6 { "ipv6" } else { "lan" } } else if l.direct.is_some() { "udp" } else { "relay" }
 }
 
-priv fn multiplex(fd: std.os.Fd, server: std.sys.SocketAddr, listener: std.os.Fd, s: PeerSession, sk: [u8], mut l: Link, attached: bool) needs { Interfaces, Windows, std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Clock, std.sys.Stdio, Sodium } fails { std.sys.IoError } {
+priv fn multiplex(fd: std.os.Fd, server: std.sys.SocketAddr, listener: std.os.Fd, s: PeerSession, sk: [u8], mut l: Link, attached: bool) needs { Interfaces, Screen, Windows, std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Clock, std.sys.Stdio, Sodium } fails { std.sys.IoError } {
     let udp: Option<std.os.Fd> = .None
     defer { if move udp is .Some(sock) { std.sys.Net.close_quiet(move sock) } }
     let udp_started = false
@@ -93,6 +93,8 @@ priv fn multiplex(fd: std.os.Fd, server: std.sys.SocketAddr, listener: std.os.Fd
     let checked = start
     let beat = start
     let ready = false
+    let screen = screen_start(s.screen, s.peer[69..s.peer.len()].clone())?
+    defer screen_close(s.screen)
     l.started = start
     defer flush_link(mut l, s, std.perf.now_ns())
     loop {
@@ -133,11 +135,15 @@ priv fn multiplex(fd: std.os.Fd, server: std.sys.SocketAddr, listener: std.os.Fd
         if !ready && (l.lan_active || l.direct.is_some() || now >= start+if s.udp_enabled { 700000000u64 } else { 350000000u64 }) {
             ready = true
             if !l.lan_active && l.direct.is_none() { std.sys.Stdio.write_out("relay\n")? }
-            if s.sending {
+            if s.screen != 0 { std.sys.Stdio.write_out("screen\n")? }
+            else if s.sending {
                 let port = std.sys.Net.local_port(listener)?
                 std.sys.Stdio.write_out("local $port\n")?
                 if s.desktop { let _ = launch_desktop("127.0.0.1:$port")? }
             } else { std.sys.Stdio.write_out("connected\n")? }
+        }
+        if ready && s.screen != 0 {
+            if !screen_tick(mut screen, mut l, fd, udp, lan)? { return }
         }
         let using_lan = l.lan_active
         let poll = std.sys.Poll.open()?
@@ -148,13 +154,13 @@ priv fn multiplex(fd: std.os.Fd, server: std.sys.SocketAddr, listener: std.os.Fd
         if udp is .Some(sock) { watch(mut poll, sock, 2, read)? }
         if attached && !std.os.windows() { std.sys.Poll.register(mut poll, 0, std.sys.Token { raw: 3 }, read)? }
         if ready && l.window.pending.len() < l.window.limit {
-            if s.sending && rows.len() < transport.STREAMS { watch(mut poll, listener, 4, read)? }
+            if s.screen == 0 && s.sending && rows.len() < transport.STREAMS { watch(mut poll, listener, 4, read)? }
             for i in 0..rows.len() {
                 if !rows[i].sent_fin { watch(mut poll, apps.view_linear()[i], i+5, read)? }
             }
         }
         events.clear()
-        let _ = std.sys.Poll.wait(mut poll, mut events, .Some(if l.window.pending.is_empty() { 150000000 } else { 20000000 }))?
+        let _ = std.sys.Poll.wait(mut poll, mut events, .Some(if s.screen != 0 { 6000000 } else if l.window.pending.is_empty() { 150000000 } else { 20000000 }))?
         for event in events {
             let token = event.token.raw
             if token == 3 { return }
@@ -176,7 +182,10 @@ priv fn multiplex(fd: std.os.Fd, server: std.sys.SocketAddr, listener: std.os.Fd
                 let lan_ack = token == 70 && l.plain[4] <= transport.RESET
                 loop {
                     let .Some(item) = l.window.take() else { break }
-                    deliver(mut l, fd, udp, lan, s, mut rows, mut apps, item.body)?
+                    if s.screen != 0 {
+                        screen_receive(mut screen, item.body)?
+                        l.measure.down += item.body.len()-9
+                    } else { deliver(mut l, fd, udp, lan, s, mut rows, mut apps, item.body)? }
                 }
                 if lan_ack && l.lan_active && (try control(mut l,lan.view_linear()[0],transport.ACK,"")).is_err() { fallback(mut l,fd)? }
                 if ack is .Some(source) && udp is .Some(sock) {

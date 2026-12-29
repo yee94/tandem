@@ -56,6 +56,7 @@ priv struct PeerSession {
     auto: bool = false
     udp_enabled: bool = true
     desktop: bool = false
+    screen: u32 = 0
 }
 
 priv fn session_for(root: str, peer: str, sending: bool, mut sk: [u8]) -> PeerSession needs { Windows, std.sys.Fs, std.sys.Env, std.sys.Process, Sodium } fails { std.sys.IoError } {
@@ -195,7 +196,7 @@ priv fn validate_session(s: PeerSession, sk: [u8]) needs { Windows, std.sys.Fs, 
     defer { std.sys.Fs.close(move lock) ?? () }
     let current = login_config(s.root)?
     if current.pin != s.pin || current.expected != s.account || !peers(s.root)?.contains(s.peer) { fail refused() }
-    if authorize(s.root, s.mine, sk, "relay", s.peer)? != "ready" { fail refused() }
+    if authorize(s.root, s.mine, sk, if s.screen != 0 { "desktop" } else { "relay" }, s.peer)? != "ready" { fail refused() }
 }
 
 // Both devices sign the ordered identity pair and both ephemeral X25519 keys.
@@ -230,7 +231,8 @@ priv fn handshake(fd: std.os.Fd, s: PeerSession, sk: [u8], mut rx: [u8], mut tx:
     if remote.len() != 32 || std.enc.hex_str(remote) != hello[0] { fail refused() }
     let pair = if s.sending { "${s.mine}|${s.peer}|$local|${hello[0]}" } else { "${s.peer}|${s.mine}|${hello[0]}|$local" }
     let protocol = if !s.auto { "Tandem/stream/v1" } else if s.udp_enabled { "Tandem/TDP2" } else { "Tandem/TDP2/tcp" }
-    let context = "$protocol|${s.pin}|${s.account}|${s.service}|$pair"
+    let scope = if s.screen != 0 { "screen-v1" } else { s.service.clone() }
+    let context = "$protocol|${s.pin}|${s.account}|$scope|$pair"
     let proof = signed(sk, context)?
     send_box(fd, peer_key, proof[(context.len()+1)..proof.len()].clone())?
     let reply = receive_box(fd, sk)?

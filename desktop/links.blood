@@ -3,6 +3,7 @@ namespace tandem_ui
 pub enum LinkMsg {
     Service(str)
     Bind(str)
+    Screen(str)
     Start { pub share: bool, pub desktop: bool }
     Stop { pub share: bool }
 }
@@ -27,6 +28,14 @@ priv fn update_link(mut s: AppState, move event: LinkMsg) {
     match move event {
         .Service(value) => { if value.len() <= 5 { s.service_port = move value } }
         .Bind(value) => { if value.len() <= 5 { s.bind_port = move value } }
+        .Screen(mode) => {
+            if !std.os.macos() || !(mode == "extend" || mode == "curtain" || mode == "blackout" || mode == "view") { return }
+            let share = mode != "view"
+            if (share && s.sharing.active) || (!share && s.access.active) { return }
+            update_link(mut s, .Start { share, desktop: true })
+            if share && s.sharing.active { s.sharing.args[1] = mode.clone() }
+            if !share && s.access.active { s.access.args[1] = mode.clone() }
+        }
         .Stop { share } => { if share { s.sharing = LinkJob {} } else { s.access = LinkJob {} } }
         .Start { share, desktop } => {
             if s.account.is_none() || !has_paired_card(s.peers, card.raw) || (share && s.sharing.active) || (!share && s.access.active) { return }
@@ -53,7 +62,8 @@ priv fn link_output(mut job: LinkJob, chunk: str) {
         let line = lines[i].trim()
         if line == "lan" || line == "ipv6" || line == "udp" || line == "relay" { job.route = route_title(line) }
         else if line == "direct" { job.route = route_title("udp") }
-        else if line == "waiting" { job.status = if job.args[1] == "share" { "等待对方访问 ${job.args[3]}…" } else { "等待对方共享 ${job.args[3]}…" } }
+        else if line == "screen" { job.status = "远程桌面已连接" }
+        else if line == "waiting" { job.status = if job.args[1] == "share" { "等待对方访问 ${job.args[3]}…" } else if job.args[1] == "view" { "等待对方共享桌面…" } else if job.args[1] == "extend" || job.args[1] == "curtain" || job.args[1] == "blackout" { "等待对方连接桌面…" } else { "等待对方共享 ${job.args[3]}…" } }
         else if line == "connected" { job.status = "已共享本机端口 ${job.args[3]}" }
         else if line == "unavailable" { job.status = "本机服务未响应，请检查端口" }
         else if line.starts_with("local ") && valid_link_port(line[6..line.len()]) { job.status = "127.0.0.1:${line[6..line.len()]}" }
@@ -62,8 +72,18 @@ priv fn link_output(mut job: LinkJob, chunk: str) {
     if job.tail.len() > 1024 { job.tail = "" }
 }
 
+// Let the capture process release held input and restore the physical displays.
+priv fn stop_link(move current: Option<std.sys.IoChild>) needs { std.sys.Process } {
+    if move current is .Some(child) {
+        child.close_stdin()
+        if (child.wait_within(6500000000) ?? .None).is_some() {
+            let _ = std.sys.IoChild.close_exit(move child) ?? .Unknown
+        } else { child.abort() }
+    }
+}
+
 priv fn sync_link(move current: Option<std.sys.IoChild>, mut job: LinkJob, cli: str) -> Option<std.sys.IoChild> from {} needs { std.sys.Process } {
-    if !job.active { stop_agent(move current); return .None }
+    if !job.active { stop_link(move current); return .None }
     if move current is .Some(child) {
         let b = std.bytes.Bytes.with_capacity(512)
         let n = child.read_stdout_within(mut b, 0) ?? 0
@@ -79,7 +99,7 @@ priv fn sync_link(move current: Option<std.sys.IoChild>, mut job: LinkJob, cli: 
     }
     job.active = false
     job.route = ""
-    job.status = "连接已结束，请确认对方正在共享且端口一致。"
+    job.status = if job.status == "远程桌面已连接" { "远程桌面已断开" } else { "连接已结束，请确认双方选择了相同的连接方式。" }
     .None
 }
 
@@ -99,6 +119,16 @@ priv fn draw_links(s: AppState, t: shadcn.Theme, mut v: ui.View<Msg>) {
             shadcn.dialog_header(mut v, "title", "连接 ${card.host}", "先在提供服务的设备上共享，再从另一台设备访问。关闭此窗口后连接会保留。", t)
             link_row(s.sharing, true, t, mut v)
             link_row(s.access, false, t, mut v)
+            if std.os.macos() {
+                v.row("native_screen", ui.Box { h: .Hug, gap: 6.0 }) { mut v =>
+                    let props = shadcn.ButtonProps { variant: .Outline, size: .Sm, disabled: s.sharing.active }
+                    shadcn.button(mut v, "extend", "扩展屏", props, t, .Link(.Screen("extend")))
+                    shadcn.button(mut v, "curtain", "隐私遮罩", props, t, .Link(.Screen("curtain")))
+                    shadcn.button(mut v, "blackout", "黑屏", props, t, .Link(.Screen("blackout")))
+                    shadcn.button(mut v, "view", "连接桌面", shadcn.ButtonProps { size: .Sm, disabled: s.access.active }, t, .Link(.Screen("view")))
+                }
+                shadcn.para(mut v, "screen_hint", "选择前三种模式之一，允许对方查看并控制本机。黑屏不可用时改用遮罩。", t, 12.5, ui.FACE_REGULAR, t.muted_foreground)
+            }
             let remote = if std.os.windows() { "远程桌面" } else { "屏幕共享" }
             shadcn.text(mut v, "desktop", remote, t, 14.0, ui.FACE_SEMIBOLD, t.foreground)
             v.row("desktop_actions", ui.Box { h: .Hug, gap: 8.0 }) { mut v =>

@@ -1,5 +1,31 @@
 namespace tandem_ui
 
+test "native screen modes use the paired peer, respect UDP settings and never replace a live session" {
+    let empty = AppState {}
+    update_link(mut empty,.Screen("view"))
+    assert !empty.access.active
+    if std.os.macos() {
+        let .Ok(peer) = parse_card(SAMPLE_PEER_CARD) else { assert false; return }
+        let s = AppState { account: .Some("studio"), peers: [peer.clone()], udp_enabled: false }
+        let cmds = ui.Cmds.new<Msg>()
+        reduce(mut s,.ConnectDevice(peer.clone()),mut cmds)
+        for mode in ["extend","curtain","blackout"] {
+            reduce(mut s,.Link(.Screen(mode.clone())),mut cmds)
+            assert s.sharing.args == ["link",mode.clone(),SAMPLE_PEER_CARD,"5900","--no-udp","--attached"]
+            reduce(mut s,.Link(.Screen("extend")),mut cmds)
+            assert s.sharing.args[1] == mode
+            reduce(mut s,.Link(.Stop { share: true }),mut cmds)
+        }
+        reduce(mut s,.Link(.Screen("view")),mut cmds)
+        assert s.access.args[1] == "view"
+        link_output(mut s.access,"screen\n")
+        assert s.access.status == "远程桌面已连接"
+        s.peers = []
+        reduce(mut s,.Link(.Screen("extend")),mut cmds)
+        assert !s.sharing.active
+    }
+}
+
 priv fn check_route_filters(rows: Vec<TrafficItem>) {
     let routes = ui.key("root").child("ws_root").child("ws_main").child("traffic").child("scroll").child("body").child("routes")
     assert route_title("udp") == "UDP 直连"

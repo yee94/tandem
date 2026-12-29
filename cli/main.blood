@@ -74,6 +74,7 @@ priv fn run(args: Vec<str>, lab: bool) -> u8 needs { Windows, std.sys.Fs, std.sy
     if op == "help" || op == "--help" {
         let extras = if lab { " | demo | bench-account CARD" } else { "" }
         let _ = print_line("自动加密通道  link share CARD PORT | link connect CARD PORT [LOCAL] | link desktop CARD PORT | link serve IP:PORT")?
+        if std.os.macos() { let _ = print_line("内置远程桌面  link extend|curtain|blackout CARD 5900（共享本机） | link view CARD 5900（访问对方）")? }
         let _ = print_line("link 优先级  局域网直连 > IPv6 直连 > UDP 直连 > 中继。任一端加 --no-udp 仅跳过 UDP。")?
         let _ = print_line("加密传输  send CARD IP:PORT[,IP:PORT] [RELAY] | receive CARD IP:PORT [RELAY] | server bridge IP:PORT")?
         let _ = print_line("单连接端口转发  connect CARD IP:PORT[,IP:PORT] [LOCAL:]SERVICE [RELAY] | share CARD IP:PORT SERVICE [RELAY]")?
@@ -177,7 +178,7 @@ priv fn run(args: Vec<str>, lab: bool) -> u8 needs { Windows, std.sys.Fs, std.sy
     print_line("已发送邀请，等待对端确认。核验码 $code")?
 }
 
-pub fn client(args: Vec<str>, lab: bool) -> u8 needs { Interfaces, Windows, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Dns, Sodium } {
+pub fn client(args: Vec<str>, lab: bool) -> u8 needs { Interfaces, Screen, Windows, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Dns, Sodium } {
     if Sodium.init() < 0 { return error("无法初始化系统密码库。") }
     if args.get_cloned(0) == .Some("link") {
         return link_command(args) catch { std.sys.IoError { .. } => error("通道已关闭，请检查配对、共享端口和传输服务。") }
@@ -192,11 +193,11 @@ pub fn client(args: Vec<str>, lab: bool) -> u8 needs { Interfaces, Windows, std.
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, Windows, Sodium, Interfaces } { client(std.os.args(), true) }
+    provide { std.sys.Host, Windows, Sodium, Screen, Interfaces } { client(std.os.args(), true) }
 }
 
 namespace tandem.app
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, tandem.Windows, tandem.Sodium, tandem.Interfaces } { tandem.client(std.os.args(), false) }
+    provide { std.sys.Host, tandem.Windows, tandem.Sodium, tandem.Screen, tandem.Interfaces } { tandem.client(std.os.args(), false) }
 }

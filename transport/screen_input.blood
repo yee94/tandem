@@ -1,0 +1,55 @@
+namespace transport
+
+// A native editor reports complete snapshots. The adapter acknowledges prefix
+// deletion separately, so queued edits and IME composition never send twice.
+pub struct ScreenKeyboard {
+    pub pending_bytes: u64 = 0
+    pub pending_units: u64 = 0
+}
+
+pub fn ScreenKeyboard.cleared(mut k: ScreenKeyboard, bytes: u64, units: u64) -> bool {
+    if bytes > k.pending_bytes || units > k.pending_units { return false }
+    k.pending_bytes -= bytes
+    k.pending_units -= units
+    true
+}
+
+pub fn ScreenKeyboard.edit(mut k: ScreenKeyboard, value: str, composing: bool) -> Vec<std.bytes.Bytes> {
+    let messages = Vec.new<std.bytes.Bytes>()
+    if composing || value.len() > 65536 || k.pending_bytes >= value.len() { return move messages }
+    let start = k.pending_bytes
+    if value.byte(start)&192 == 128 { return move messages }
+    let units: u64 = 0
+    for i in start..value.len() {
+        let b = value.byte(i)
+        if b&192 == 128 { continue }
+        let count = if b >= 240 { 2u64 } else { 1u64 }
+        if units+count > 1024 {
+            messages.push(text_input(value[start..i]))
+            start = i
+            units = 0
+        }
+        units += count
+        k.pending_units += count
+    }
+    messages.push(text_input(value[start..value.len()]))
+    k.pending_bytes = value.len()
+    move messages
+}
+
+priv fn text_input(value: str) -> std.bytes.Bytes {
+    let msg = std.bytes.Bytes.with_capacity(value.len()+1)
+    msg.push_bytes([14])
+    msg.push_str(value)
+    move msg
+}
+
+pub fn pointer(action: u8, button: u8, modifiers: u8, x: u32, y: u32, turns: u8) -> Option<std.bytes.Bytes> {
+    let .Some((px,py)) = unrotate(x,y,turns) else { return .None }
+    let b = std.bytes.Bytes.with_capacity(12)
+    b.push_bytes([11,action,button,modifiers])
+    b.push_u32_le(px)
+    b.push_u32_le(py)
+    if !screen_valid(false,b) { return .None }
+    .Some(move b)
+}
