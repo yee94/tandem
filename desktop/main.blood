@@ -143,11 +143,20 @@ priv fn flush_pending(
     }
 }
 
+priv fn udp_marker() -> Option<str> needs { std.sys.Env } {
+    let .Some(home) = std.sys.Env.var(if std.os.windows() { "LOCALAPPDATA" } else { "HOME" }) else { return .None }
+    if !std.path.is_abs(home) { return .None }
+    .Some(std.path.join(home, ".tandem/desktop-no-udp"))
+}
+
 priv fn run_desktop() -> u8 needs { ui.WindowHost, std.sys.Process, std.sys.Fs, std.sys.Env, WinShell, MenuBar } {
     let r = ui.app.Runner.open<ui.app.Main, Msg>()
     defer r.close()
 
     let state = AppState.initial()
+    let marker = udp_marker()
+    if marker is .Some(path) { state.udp_enabled = !(std.sys.Fs.exists(path) ?? true) }
+    let udp_enabled = state.udp_enabled
     if std.os.macos() { state.menu_enabled = MenuBar.enabled() != 0 }
     let menu_visible = state.menu_enabled
     let meter = MenuMeter {}
@@ -198,6 +207,17 @@ priv fn run_desktop() -> u8 needs { ui.WindowHost, std.sys.Process, std.sys.Fs, 
         }
         if !state.agent_enabled { stop_agent(agent.take()) }
         let changed = flush_pending(mut r, mut state)
+        if state.udp_enabled != udp_enabled {
+            let saved = if marker is .Some(path) {
+                if state.udp_enabled { (try std.sys.Fs.remove(path)).is_ok() }
+                else { (try std.sys.write_text(path,"off")).is_ok() }
+            } else { false }
+            if saved { udp_enabled = state.udp_enabled } else {
+                state.udp_enabled = udp_enabled
+                state.notice = .Some(Notice { tone: .Warn, title: "未能保存 UDP 设置", detail: "请检查本机用户目录权限。" })
+                changed = true
+            }
+        }
         let before = "${state.sharing.status}|${state.sharing.route}|${state.access.status}|${state.access.route}"
         if state.sharing.active && (state.account.is_none() || !has_paired_card(state.peers, state.sharing.peer)) { state.sharing = LinkJob {} }
         if state.access.active && (state.account.is_none() || !has_paired_card(state.peers, state.access.peer)) { state.access = LinkJob {} }

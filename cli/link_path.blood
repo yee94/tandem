@@ -7,6 +7,8 @@ priv struct Link {
     wire: Vec<u8> = Vec.filled<u8>(WIRE, 0)
     plain: Vec<u8> = Vec.filled<u8>(PAYLOAD, 0)
     candidates: Vec<std.sys.SocketAddr> = []
+    lan_candidates: Vec<std.sys.SocketAddr> = []
+    lan_active: bool = false
     dual: bool = false
     challenge: Vec<u8> = Vec.filled<u8>(16, 0)
     direct: Option<std.sys.SocketAddr> = .None
@@ -56,7 +58,8 @@ priv fn control(mut l: Link, fd: std.os.Fd, kind: u8, data: [u8]) needs { Sodium
 }
 
 priv fn fallback(mut l: Link, fd: std.os.Fd) needs { std.sys.Net, std.sys.Poll, std.sys.Stdio } fails { std.sys.IoError } {
-    if l.direct.is_some() { std.sys.Stdio.write_out("relay\n")? }
+    if l.direct.is_some() || l.lan_active { std.sys.Stdio.write_out("relay\n")? }
+    l.lan_active = false
     l.direct = .None
     l.cooldown = std.perf.now_ns()+3000000000
     let until = std.perf.now_ns()+HELLO_LIMIT
@@ -66,14 +69,18 @@ priv fn fallback(mut l: Link, fd: std.os.Fd) needs { std.sys.Net, std.sys.Poll, 
     l.window.growth = 0
 }
 
-// Only UDP needs retransmission. Replaying the already sealed records over the
-// ordered fallback preserves the exact same sequence across a path failure.
-priv fn emit(mut l: Link, fd: std.os.Fd, udp: std.os.Fd, kind: u8, id: u32, data: [u8]) needs { std.sys.Net, std.sys.Poll, std.sys.Stdio, Sodium } fails { std.sys.IoError } {
+// Keep unacknowledged ciphertext on either direct path for lossless fallback.
+priv fn emit(mut l: Link, fd: std.os.Fd, udp: Option<std.os.Fd>, lan: Vec<std.os.Fd>, kind: u8, id: u32, data: [u8]) needs { std.sys.Net, std.sys.Poll, std.sys.Stdio, Sodium } fails { std.sys.IoError } {
     let seq = l.window.next
     l.window.next += 1
     let n = pack(mut l, kind, id, seq, data)?
-    if l.direct is .Some(addr) {
-        if l.window.pending.len() < l.window.limit && n <= 1200 && (std.sys.Net.send_to(udp, addr, l.wire[0..n]) ?? 0) == n {
+    if l.lan_active || l.direct.is_some() {
+        let sent = if l.lan_active {
+            (try write_all(lan.view_linear()[0],l.wire[0..n],std.perf.now_ns()+500000000)).is_ok()
+        } else if l.direct is .Some(addr) && udp is .Some(sock) {
+            n <= 1200 && (std.sys.Net.send_to(sock, addr, l.wire[0..n]) ?? 0) == n
+        } else { false }
+        if sent {
             let wire = std.bytes.Bytes.with_capacity(n)
             wire.push_bytes(l.wire[0..n])
             l.window.pending.push(transport.Flight { seq, sent: std.perf.now_ns(), wire: move wire })
@@ -95,14 +102,24 @@ priv fn probes(mut l: Link, udp: std.os.Fd, now: u64) needs { std.sys.Net, Sodiu
     }
 }
 
-priv fn ingest(mut l: Link, udp: std.os.Fd, packet: [u8], source: Option<std.sys.SocketAddr>) needs { Sodium, std.sys.Net, std.sys.Stdio } fails { std.sys.IoError } {
+priv fn ingest(mut l: Link, udp: Option<std.os.Fd>, packet: [u8], source: Option<std.sys.SocketAddr>) needs { Sodium, std.sys.Net, std.sys.Stdio } fails { std.sys.IoError } {
     if packet.len < 65 { fail refused() }
     let seq = std.bytes.load_u64_le(packet, 8)
     let n = decrypt_frame(mut l.plain, l.rx, seq, packet)?
     if !transport.valid(l.plain[0..n]) { fail refused() }
     let kind = l.plain[4]
     let now = std.perf.now_ns()
-    if kind == transport.ADDRESSES && source.is_none() {
+    if kind == transport.LAN && source.is_none() && !l.lan_active {
+        if (n-9)%transport.ADDRESS != 0 || n > 329 { fail refused() }
+        l.lan_candidates.clear()
+        let i: u64 = 9
+        while i < n {
+            if transport.candidate(l.plain[i..i+transport.ADDRESS], false) is .Some(a) && a is .V4 { ip, .. } && transport.local_ip(ip) {
+                l.lan_candidates.push(a)
+            }
+            i += transport.ADDRESS
+        }
+    } else if kind == transport.ADDRESSES && source.is_none() {
         if (n-9)%transport.ADDRESS != 0 || n > 329 { fail refused() }
         l.candidates.clear()
         let i: u64 = 9
@@ -110,13 +127,13 @@ priv fn ingest(mut l: Link, udp: std.os.Fd, packet: [u8], source: Option<std.sys
             if transport.candidate(l.plain[i..i+transport.ADDRESS], l.dual) is .Some(a) && !l.candidates.contains(a) { l.candidates.push(a) }
             i += transport.ADDRESS
         }
-        probes(mut l, udp, now)?
-    } else if kind == transport.PROBE && source is .Some(addr) {
+        if !l.lan_active && udp is .Some(sock) { probes(mut l, sock, now)? }
+    } else if kind == transport.PROBE && source is .Some(addr) && udp is .Some(sock) {
         let nonce = Vec.new<u8>()
         nonce.push_bytes(l.plain[9..n])
         let size = pack(mut l, transport.ECHO, 0, 0, nonce)?
-        let _ = std.sys.Net.send_to(udp, addr, l.wire[0..size]) ?? 0
-    } else if kind == transport.ECHO && source is .Some(addr) {
+        let _ = std.sys.Net.send_to(sock, addr, l.wire[0..size]) ?? 0
+    } else if kind == transport.ECHO && source is .Some(addr) && !l.lan_active {
         if l.tick != 0 && now >= l.cooldown && l.candidates.contains(addr) && std.bytes.eq(l.challenge, l.plain[9..n]) {
             if l.direct.is_none() { l.direct = .Some(addr); std.sys.Stdio.write_out("direct\n")? }
             if l.direct == .Some(addr) { l.seen = now }

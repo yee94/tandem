@@ -18,10 +18,18 @@ priv fn link_dial(root: str, mut server: std.sys.SocketAddr) -> std.os.Fd from {
     fail refused()
 }
 
-priv fn link_command(args: Vec<str>) -> u8 needs { Windows, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Dns, Sodium } fails { std.sys.IoError } {
-    if args.len()==3 && args[1]=="serve" { return serve_links(endpoint(args[2])?)? }
-    let attached = !args.is_empty() && args[args.len()-1] == "--attached"
-    let count = args.len() - if attached { 1u64 } else { 0u64 }
+priv fn link_command(raw: Vec<str>) -> u8 needs { Windows, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Dns, Sodium } fails { std.sys.IoError } {
+    let args = Vec.new<str>()
+    let attached = false
+    let udp_enabled = true
+    for arg in raw {
+        if arg == "--no-udp" { udp_enabled = false }
+        else if arg == "--attached" { attached = true }
+        else if arg.starts_with("--") { return error("未知选项。使用 --no-udp 关闭 UDP。") }
+        else { args.push(arg.clone()) }
+    }
+    if args.len()==3 && args[1]=="serve" && !attached { return serve_links(endpoint(args[2])?,udp_enabled)? }
+    let count = args.len()
     if count < 4 || count > 5 || !(args[1]=="share" || args[1]=="connect" || args[1]=="desktop") { fail refused() }
     let sk = Vec.filled<u8>(64, 0)
     defer Sodium.clear(mut sk)
@@ -29,6 +37,7 @@ priv fn link_command(args: Vec<str>) -> u8 needs { Windows, std.sys.Env, std.sys
     let service = local_port(args[3])?
     s.service = args[3].clone()
     s.auto = true
+    s.udp_enabled = udp_enabled
     s.desktop = args[1]=="desktop"
     if s.desktop && service.port() != (if std.os.windows() { 3389u16 } else { 5900u16 }) { fail refused() }
     let bind: std.sys.SocketAddr = if count==5 { local_port(args[4])? } else { .V4 { ip: std.sys.Ipv4Addr { addr: 0x7f000001 }, port: 0 } }
@@ -38,7 +47,10 @@ priv fn link_command(args: Vec<str>) -> u8 needs { Windows, std.sys.Env, std.sys
     defer std.sys.Net.close_quiet(move fd)
     join_bridge(fd,s,sk)?
     std.sys.Stdio.write_out("waiting\n")?
-    bridge_ready(fd,std.perf.now_ns()+if s.sending { 8000000000u64 } else { 300000000000u64 })?
+    let signal = std.bytes.Bytes.with_capacity(1)
+    read_exact(fd,mut signal,1,std.perf.now_ns()+if s.sending { 8000000000u64 } else { 300000000000u64 })?
+    if signal.byte(0) == 50 { s.udp_enabled = false }
+    else if signal.byte(0) != 49 || !udp_enabled { fail refused() }
     let rx = Vec.filled<u8>(32,0)
     let tx = Vec.filled<u8>(32,0)
     if (try handshake(fd,s,sk,mut rx,mut tx)).is_err() { Sodium.clear(mut rx); Sodium.clear(mut tx); fail refused() }
@@ -47,15 +59,10 @@ priv fn link_command(args: Vec<str>) -> u8 needs { Windows, std.sys.Env, std.sys
     defer Sodium.clear(mut l.rx)
     defer Sodium.clear(mut l.plain)
     l.dual = server is .V6 { .. }
-    let wildcard: std.sys.SocketAddr = if l.dual { .V6 { ip: std.sys.Ipv6Addr { hi: 0, lo: 0 }, port: 0 } } else { .V4 { ip: std.sys.Ipv4Addr { addr: 0 }, port: 0 } }
-    let udp = udp_socket(wildcard)?
-    defer std.sys.Net.close_quiet(move udp)
-    let addresses = offer(udp,server)?
-    control(mut l,fd,transport.ADDRESSES,addresses)?
     if s.sending {
         let listener = std.sys.Net.listen(bind, std.sys.ListenOptions { backlog: 64 })?
         defer std.sys.Net.close_quiet(move listener)
-        multiplex(fd,udp,listener,s,sk,mut l,attached)?
-    } else { multiplex(fd,udp,fd,s,sk,mut l,attached)? }
+        multiplex(fd,server,listener,s,sk,mut l,attached)?
+    } else { multiplex(fd,server,fd,s,sk,mut l,attached)? }
     0
 }

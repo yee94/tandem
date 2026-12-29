@@ -16,6 +16,8 @@ assert root.is_absolute()
 assert os.readlink('/proc/self/ns/net') != os.readlink('/proc/1/ns/net')
 os.umask(0o077)
 ipv6 = os.environ.get('TDP_TEST_IPV6') == '1'
+tcp_only = os.environ.get('TDP_NO_UDP', '')
+assert tcp_only in ('', 'serve', 'share', 'connect')
 endpoint = '[fd42::1]:38082' if ipv6 else '10.42.0.1:38082'
 os.environ.update(TANDEM_LINK_ADDR=endpoint, NO_PROXY='*', no_proxy='*')
 
@@ -54,15 +56,34 @@ def cli(device, *args, data=None):
 
 def job(device, *args):
     log = stack.enter_context((base / (device + args[-1])).open('w+'))
+    if tcp_only == args[0]:
+        args = (*args, '--no-udp')
     p = command(device, 'link', *args, stdout=log)
     stack.callback(p.wait, 3)
     stack.callback(p.kill)
     return p, pathlib.Path(log.name)
 
 
+def local_network():
+    # Add a direct path between the two isolated clients, bypassing both routers.
+    subprocess.run(prefix['alice'] + ['ip', 'link', 'add', 'local0', 'type', 'veth', 'peer',
+                                      'name', 'local1', 'netns', prefix['bob'][2]], check=True)
+    for i, device in enumerate(['alice', 'bob']):
+        subprocess.run(prefix[device] + ['ip', 'addr', 'add', f'10.77.0.{i+1}/24', 'dev', f'local{i}'], check=True)
+        subprocess.run(prefix[device] + ['ip', 'link', 'set', f'local{i}', 'up'], check=True)
+
+
+def check_no_udp():
+    for node in ['alice', 'bob'] + (['admin'] if tcp_only == 'serve' else []):
+        assert not subprocess.check_output(prefix[node] + ['ss', '-Huan']), node
+        for cmd in ['iptables', 'ip6tables']:
+            counters = subprocess.check_output(prefix[node] + [cmd, '-nxvL', 'OUTPUT'], text=True)
+            assert all(int(row.split()[0]) == 0 for row in counters.splitlines() if 'udp' in row), counters
+
+
 def until(proc, status):
     p, log = proc
-    end = time.monotonic() + 8
+    end = time.monotonic() + (14 if status == 'lan' else 8)
     while time.monotonic() < end and p.poll() is None:
         if status in log.read_text():
             return
@@ -152,6 +173,10 @@ with contextlib.ExitStack() as stack:
         subprocess.run(['sysctl', '-q', '-w', 'net.ipv6.conf.all.forwarding=1'], check=True)
     setup('alice', 1)
     setup('bob', 2)
+    if tcp_only:
+        for node in prefix:
+            for cmd in ['iptables', 'ip6tables']:
+                subprocess.run(prefix[node] + [cmd, '-I', 'OUTPUT', '-p', 'udp', '-j', 'DROP'], check=True)
     time.sleep(0.2)
     cli('admin', 'server', 'init')
     line = cli('admin', 'server', 'create', 'lab', 'https://test.invalid/account')
@@ -165,13 +190,15 @@ with contextlib.ExitStack() as stack:
     time.sleep(0.2)
     assert server[0].poll() is None, 'listener exited'
     streams = []
+    jobs = []
     for port in [38081, 38085]:
         share = job('bob', 'share', a, str(port))
         until(share, 'waiting')
         client = job('alice', 'connect', b, str(port), str(port+10))
         until(client, 'local')
         try:
-            until(client, 'direct')
+            until(client, 'relay' if tcp_only else 'direct')
+            jobs.extend([share, client])
         except AssertionError:
             print(share[1].read_text())
             subprocess.run(['iptables', '-nvL'])
@@ -188,18 +215,29 @@ with contextlib.ExitStack() as stack:
         os.close(ns)
         streams.append(stream)
         transfer(stream, 262144)
-    rule = ['FORWARD', '-p', 'udp', '-j', 'DROP']
-    firewall = 'ip6tables' if ipv6 else 'iptables'
-    subprocess.run([firewall, '-A', *rule], check=True)
+    if tcp_only:
+        check_no_udp()
+    else:
+        rule = ['FORWARD', '-p', 'udp', '-j', 'DROP']
+        firewall = 'ip6tables' if ipv6 else 'iptables'
+        subprocess.run([firewall, '-A', *rule], check=True)
+        for stream in streams:
+            transfer(stream, 262144)
+        until(client, 'relay')
+        subprocess.run([firewall, '-D', *rule], check=True)
+        time.sleep(5)
+        assert client[1].read_text().split('relay')[-1].strip().endswith('direct'), client[1].read_text()
+        for stream in streams:
+            transfer(stream, 262144)
+        print('Two concurrent sessions survived direct -> relay -> direct with byte-exact echo.')
+    local_network()
+    for proc in jobs:
+        until(proc, 'lan')
     for stream in streams:
         transfer(stream, 262144)
-    until(client, 'relay')
-    subprocess.run([firewall, '-D', *rule], check=True)
-    time.sleep(5)
-    assert client[1].read_text().split('relay')[-1].strip().endswith('direct'), client[1].read_text()
-    for stream in streams:
-        transfer(stream, 262144)
-    print('Two concurrent sessions survived direct -> relay -> direct with byte-exact echo.')
+    if tcp_only:
+        check_no_udp()
+    print('LAN took priority on live streams. UDP disabled by:', tcp_only or 'none')
     cli('bob', 'forget', a)
     for stream in streams:
         stream.settimeout(20)

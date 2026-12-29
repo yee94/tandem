@@ -30,7 +30,7 @@ priv struct Slot {
 
 // The relay never interprets stream frames. Each socket can queue at most one
 // 64 KiB write. A stalled reader only suspends its matched writer.
-priv fn broker_event(root: str, fds: [std.os.Fd], mut slots: Vec<Slot>, i: u64, event: std.sys.PollEvent) needs { Windows, std.sys.Fs, std.sys.Clock, Sodium, std.sys.Net } fails { std.sys.IoError } {
+priv fn broker_event(root: str, fds: [std.os.Fd], mut slots: Vec<Slot>, i: u64, event: std.sys.PollEvent, udp_enabled: bool) needs { Windows, std.sys.Fs, std.sys.Clock, Sodium, std.sys.Net } fails { std.sys.IoError } {
     if event.writable && slots[i].offset < slots[i].buffer.len() {
         let n = std.sys.Net.send_from(fds[i], slots[i].buffer, slots[i].offset)?
         if n == 0 { fail refused() }
@@ -56,9 +56,10 @@ priv fn broker_event(root: str, fds: [std.os.Fd], mut slots: Vec<Slot>, i: u64, 
         if slots[j].dead || slots[j].other.is_some() { continue }
         let .Some(b) = slots[j].party else { continue }
         if a.mine != b.peer || a.peer != b.mine || a.sending == b.sending || a.scope != b.scope { continue }
+        let signal = if udp_enabled && a.udp_enabled && b.udp_enabled { "1" } else { "2" }
         slots[i].other = .Some(j)
         slots[j].other = .Some(i)
-        for k in [i,j] { slots[k].buffer.push_str("1"); slots[k].expires = std.perf.now_ns() + MATCH_LIMIT }
+        for k in [i,j] { slots[k].buffer.push_str(signal); slots[k].expires = std.perf.now_ns() + MATCH_LIMIT }
         break
     }
     slots[i].party = .Some(move a)
@@ -73,14 +74,14 @@ priv fn reflect(udp: std.os.Fd) needs { std.sys.Net } fails { std.sys.IoError } 
     let _ = std.sys.Net.send_to(udp, info.addr, b)?
 }
 
-priv fn serve_links(addr: std.sys.SocketAddr) -> u8 needs { Windows, std.sys.Env, std.sys.Fs, std.sys.Clock, Sodium, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+priv fn serve_links(addr: std.sys.SocketAddr, udp_enabled: bool) -> u8 needs { Windows, std.sys.Env, std.sys.Fs, std.sys.Clock, Sodium, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
     let .Some(root) = std.sys.Env.var("TANDEM_SERVER_DIR") else { fail refused() }
     let options = std.sys.ListenOptions { backlog: 128 }
     if addr is .V6 { .. } { options.v6_only = .Some(false) }
     let listener = std.sys.Net.listen(addr, options)?
     defer std.sys.Net.close_quiet(move listener)
-    let udp = udp_socket(addr)?
-    defer std.sys.Net.close_quiet(move udp)
+    let udp: Option<std.os.Fd> = if udp_enabled { .Some(udp_socket(addr)?) } else { .None }
+    defer { if move udp is .Some(sock) { std.sys.Net.close_quiet(move sock) } }
     let fds = Vec.new_linear<std.os.Fd>()
     defer Vec.drain_with<std.os.Fd>(move fds, |move f: std.os.Fd| { std.sys.Net.close_quiet(move f) })
     let slots = Vec.new<Slot>()
@@ -90,7 +91,7 @@ priv fn serve_links(addr: std.sys.SocketAddr) -> u8 needs { Windows, std.sys.Env
         let poll = std.sys.Poll.open()?
         defer { std.sys.Poll.close(mut poll) ?? () }
         watch(mut poll, listener, 0, read)?
-        watch(mut poll, udp, 1, read)?
+        if udp is .Some(sock) { watch(mut poll, sock, 1, read)? }
         for i in 0..slots.len() {
             let interest = read
             if slots[i].other is .Some(j) {
@@ -110,8 +111,8 @@ priv fn serve_links(addr: std.sys.SocketAddr) -> u8 needs { Windows, std.sys.Env
                 if slots.len() >= 256 || (std.sys.Net.send_vectored2(fd, nonce, "") ?? 0) != 32 { std.sys.Net.close_quiet(move fd); continue }
                 fds.push_linear(move fd)
                 slots.push(Slot { nonce: move nonce, expires: std.perf.now_ns()+HELLO_LIMIT, buffer: std.bytes.Bytes.with_capacity(1028) })
-            } else if k == 1 { reflect(udp) ?? () }
-            else if (try broker_event(root, fds.view_linear(), mut slots, k-2, event)).is_err() { slots[k-2].dead = true }
+            } else if k == 1 { if udp is .Some(sock) { reflect(sock) ?? () } }
+            else if (try broker_event(root, fds.view_linear(), mut slots, k-2, event, udp_enabled)).is_err() { slots[k-2].dead = true }
         }
         for i in 0..slots.len() {
             if slots[i].dead || slots[i].expires <= std.perf.now_ns() {

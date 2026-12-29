@@ -1,0 +1,6 @@
+# Optional override for hosts that must not publish a UDP port.
+services:
+  link:
+    command: ["tandem", "link", "serve", "0.0.0.0:8082", "--no-udp"]
+    ports: !override
+      - "8082:8082/tcp"

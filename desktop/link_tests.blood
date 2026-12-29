@@ -33,3 +33,19 @@ test "paired links validate ports, preserve split output and stop independently"
     reduce(mut s, .CloseModal, mut cmds)
     assert s.access.active && s.sharing.active
 }
+
+test "UDP preference affects new jobs only and LAN remains available" {
+    let .Ok(peer) = parse_card(SAMPLE_PEER_CARD) else { assert false; return }
+    let s = AppState { account: .Some("studio"), peers: [peer.clone()], nav: .Settings }
+    let cmds = ui.Cmds.new<Msg>()
+    assert s.udp_enabled
+    reduce(mut s, .ToggleUdp, mut cmds)
+    reduce(mut s, .ConnectDevice(peer.clone()), mut cmds)
+    reduce(mut s, .Link(.Start { share: true, desktop: true }), mut cmds)
+    assert s.sharing.args.contains("--no-udp")
+    link_output(mut s.sharing,"lan\nconnected\n")
+    assert s.sharing.route == "局域网直连"
+    reduce(mut s, .ToggleUdp, mut cmds)
+    reduce(mut s, .Link(.Start { share: false, desktop: true }), mut cmds)
+    assert s.sharing.args.contains("--no-udp") && !s.access.args.contains("--no-udp")
+}

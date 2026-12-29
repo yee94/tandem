@@ -69,7 +69,7 @@ Existing network
 
 Tandem
   Login / Pair    --->  HTTPS /account      --->  Relay server
-  TCP / Desktop   --->  TDP2 encrypted link --->  Direct UDP or TCP relay
+  TCP / Desktop   --->  TDP2 encrypted link --->  LAN TCP > optional UDP > TCP relay
   AI control      --->  ~/.tandem/agent.sock
   *.tandem        --->  Local HTTP gateway  --->  Peer device (planned)
 ```

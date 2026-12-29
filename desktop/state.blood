@@ -84,6 +84,7 @@ pub enum Msg {
     Noop
     ToggleAgent
     ToggleMenu
+    ToggleUdp
     Domain(DomainMsg)
     JoinHelp
     SelfHost
@@ -137,6 +138,7 @@ pub struct AppState {
     pub scanning: bool = false
     pub agent_enabled: bool = false
     pub menu_enabled: bool = true
+    pub udp_enabled: bool = true
     pub agent_copied: bool = false
     pub light_art: Artwork = Artwork {}
     pub dark_art: Artwork = Artwork {}
@@ -198,6 +200,7 @@ pub fn reduce(mut s: AppState, move msg: Msg, mut _cmds: ui.Cmds<Msg>) {
         .ToggleMenu => {
             if std.os.macos() && s.nav is .Settings { s.menu_enabled = !s.menu_enabled }
         }
+        .ToggleUdp => { if s.nav is .Settings { s.udp_enabled = !s.udp_enabled } }
         .CopyAgent => {
             if s.nav is .Settings && s.account.is_some() && s.agent_enabled { s.pending = .CopyAgent }
         }

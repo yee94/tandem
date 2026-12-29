@@ -54,6 +54,7 @@ priv struct PeerSession {
     sending: bool
     service: str = ""
     auto: bool = false
+    udp_enabled: bool = true
     desktop: bool = false
 }
 
@@ -220,7 +221,7 @@ priv fn handshake(fd: std.os.Fd, s: PeerSession, sk: [u8], mut rx: [u8], mut tx:
     let remote = std.enc.hex_decode_vec(hello[0]) ?? []
     if remote.len() != 32 || std.enc.hex_str(remote) != hello[0] { fail refused() }
     let pair = if s.sending { "${s.mine}|${s.peer}|$local|${hello[0]}" } else { "${s.peer}|${s.mine}|${hello[0]}|$local" }
-    let protocol = if s.auto { "Tandem/TDP2" } else { "Tandem/stream/v1" }
+    let protocol = if !s.auto { "Tandem/stream/v1" } else if s.udp_enabled { "Tandem/TDP2" } else { "Tandem/TDP2/tcp" }
     let context = "$protocol|${s.pin}|${s.account}|${s.service}|$pair"
     let proof = signed(sk, context)?
     send_box(fd, peer_key, proof[(context.len()+1)..proof.len()].clone())?

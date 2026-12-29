@@ -13,7 +13,7 @@ priv fn find_channel(rows: Vec<ChannelState>, id: u32) -> Option<u64> {
     .None
 }
 
-priv fn deliver(mut l: Link, fd: std.os.Fd, udp: std.os.Fd, s: PeerSession, mut rows: Vec<ChannelState>, mut apps: Vec<std.os.Fd>, body: [u8]) needs { std.sys.Net, std.sys.Poll, std.sys.Stdio, Sodium } fails { std.sys.IoError } {
+priv fn deliver(mut l: Link, fd: std.os.Fd, udp: Option<std.os.Fd>, lan: Vec<std.os.Fd>, s: PeerSession, mut rows: Vec<ChannelState>, mut apps: Vec<std.os.Fd>, body: [u8]) needs { std.sys.Net, std.sys.Poll, std.sys.Stdio, Sodium } fails { std.sys.IoError } {
     let id = std.bytes.load_u32_le(body, 5)
     let kind = body[4]
     let index = find_channel(rows, id)
@@ -28,7 +28,7 @@ priv fn deliver(mut l: Link, fd: std.os.Fd, udp: std.os.Fd, s: PeerSession, mut 
             }
         }
         std.sys.Stdio.write_out("unavailable\n")?
-        return emit(mut l, fd, udp, transport.RESET, id, "")?
+        return emit(mut l, fd, udp, lan, transport.RESET, id, "")?
     }
     let .Some(i) = index else { return }
     if kind == transport.RESET { rows[i].closed = true; return }
@@ -40,14 +40,15 @@ priv fn deliver(mut l: Link, fd: std.os.Fd, udp: std.os.Fd, s: PeerSession, mut 
     }
     if (try write_all(apps.view_linear()[i], body[9..body.len], std.perf.now_ns()+HELLO_LIMIT)).is_err() {
         rows[i].closed = true
-        emit(mut l, fd, udp, transport.RESET, id, "")?
+        emit(mut l, fd, udp, lan, transport.RESET, id, "")?
     } else { l.measure.down += body.len-9 }
 }
 
-priv fn receive_packet(mut l: Link, fd: std.os.Fd, udp: std.os.Fd, datagram: bool, mut buf: std.bytes.Bytes) -> Option<std.sys.SocketAddr> needs { std.sys.Net, std.sys.Poll, std.sys.Stdio, Sodium } fails { std.sys.IoError } {
+priv fn receive_packet(mut l: Link, fd: std.os.Fd, udp: Option<std.os.Fd>, datagram: bool, mut buf: std.bytes.Bytes) -> Option<std.sys.SocketAddr> needs { std.sys.Net, std.sys.Poll, std.sys.Stdio, Sodium } fails { std.sys.IoError } {
     buf.clear()
     if datagram {
-        let info = std.sys.Net.recv_from(udp, mut buf, 1200)?
+        let .Some(sock) = udp else { fail refused() }
+        let info = std.sys.Net.recv_from(sock, mut buf, 1200)?
         ingest(mut l, udp, buf, .Some(info.addr))?
         if buf.len() >= 65 && l.plain[4] <= transport.RESET { return .Some(info.addr) }
     } else {
@@ -63,11 +64,23 @@ priv fn receive_packet(mut l: Link, fd: std.os.Fd, udp: std.os.Fd, datagram: boo
 priv fn flush_link(mut l: Link, s: PeerSession, now: u64) needs { Windows, std.sys.Fs, std.sys.Clock } {
     if l.measure.up != 0 || l.measure.down != 0 { log_stream(s, l.measure, (now-l.started)/1000) ?? () }
     l.started = now
-    l.measure = Transfer { route: if l.direct.is_some() { "direct" } else { "relay" } }
+    l.measure = Transfer { route: link_route(l) }
 }
 
-priv fn multiplex(fd: std.os.Fd, udp: std.os.Fd, listener: std.os.Fd, s: PeerSession, sk: [u8], mut l: Link, attached: bool) needs { Windows, std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Clock, std.sys.Stdio, Sodium } fails { std.sys.IoError } {
+priv fn link_route(l: Link) -> str {
+    if l.lan_active { "lan" } else if l.direct.is_some() { "direct" } else { "relay" }
+}
+
+priv fn multiplex(fd: std.os.Fd, server: std.sys.SocketAddr, listener: std.os.Fd, s: PeerSession, sk: [u8], mut l: Link, attached: bool) needs { Windows, std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Clock, std.sys.Stdio, Sodium } fails { std.sys.IoError } {
+    let udp: Option<std.os.Fd> = .None
+    defer { if move udp is .Some(sock) { std.sys.Net.close_quiet(move sock) } }
+    let udp_started = false
     let apps = Vec.new_linear<std.os.Fd>()
+    let lan = Vec.new_linear<std.os.Fd>()
+    let listeners = Vec.new_linear<std.os.Fd>()
+    defer Vec.drain_with<std.os.Fd>(move lan, |move f: std.os.Fd| { std.sys.Net.close_quiet(move f) })
+    defer Vec.drain_with<std.os.Fd>(move listeners, |move f: std.os.Fd| { std.sys.Net.close_quiet(move f) })
+    let advertised: u64 = 0
     defer Vec.drain_with<std.os.Fd>(move apps, |move f: std.os.Fd| { std.sys.Net.close_quiet(move f) })
     let rows = Vec.new<ChannelState>()
     let read = std.sys.Interest.of(.Readable)
@@ -84,22 +97,51 @@ priv fn multiplex(fd: std.os.Fd, udp: std.os.Fd, listener: std.os.Fd, s: PeerSes
         let now = std.perf.now_ns()
         if now >= checked+15000000000 { validate_session(s, sk)?; checked = std.perf.now_ns() }
         if now >= beat+10000000000 { control(mut l, fd, transport.BEAT, "")?; beat = now }
+        if l.lan_active && !l.window.pending.is_empty() && now >= l.window.pending[0].sent+2000000000 { fallback(mut l,fd)?; close_at(mut lan,0); advertised = 0 }
         if l.direct.is_some() && (l.window.timeout(now) || now >= l.seen+2500000000) { fallback(mut l, fd)? }
-        if now >= l.tick+1000000000 { probes(mut l, udp, now)? }
-        if (l.measure.route == "direct") != l.direct.is_some() || now >= l.started+1000000000 { flush_link(mut l, s, now) }
-        if !ready && (l.direct.is_some() || now >= start+350000000) {
+        if !l.lan_active && !s.sending && (advertised == 0 || now >= advertised+10000000000) {
+            lan_offer(fd,mut l,mut listeners)?
+            advertised = now
+        }
+        if !l.lan_active && s.sending && !l.lan_candidates.is_empty() { lan_connect(mut l,mut lan) }
+        if !l.lan_active && lan.len_linear() > 0 {
+            if !l.window.pending.is_empty() { fallback(mut l,fd)? }
+            l.lan_active = true
+            l.direct = .None
+            while listeners.len_linear() > 0 { close_at(mut listeners,0) }
+            std.sys.Stdio.write_out("lan\n")?
+        }
+        if !l.lan_active && !udp_started && s.udp_enabled && now >= start+350000000 {
+            udp_started = true
+            let wildcard: std.sys.SocketAddr = if l.dual { .V6 { ip: std.sys.Ipv6Addr { hi: 0, lo: 0 }, port: 0 } } else { .V4 { ip: std.sys.Ipv4Addr { addr: 0 }, port: 0 } }
+            let attempt: std.Result<std.os.Fd,std.sys.IoError> = try udp_socket(wildcard)
+            if move attempt is .Ok(sock) {
+                let old = std.mem.replace(mut udp, .Some(move sock))
+                if move old is .Some(previous) { std.sys.Net.close_quiet(move previous) }
+                if udp is .Some(bound) {
+                    let addresses = offer(bound,server)?
+                    control(mut l,fd,transport.ADDRESSES,addresses)?
+                }
+            }
+        }
+        if !l.lan_active && udp is .Some(sock) && now >= l.tick+1000000000 { probes(mut l, sock, now)? }
+        if l.measure.route != link_route(l) || now >= l.started+1000000000 { flush_link(mut l, s, now) }
+        if !ready && (l.lan_active || l.direct.is_some() || now >= start+if s.udp_enabled { 700000000u64 } else { 350000000u64 }) {
             ready = true
-            if l.direct.is_none() { std.sys.Stdio.write_out("relay\n")? }
+            if !l.lan_active && l.direct.is_none() { std.sys.Stdio.write_out("relay\n")? }
             if s.sending {
                 let port = std.sys.Net.local_port(listener)?
                 std.sys.Stdio.write_out("local $port\n")?
                 if s.desktop { let _ = launch_desktop("127.0.0.1:$port")? }
             } else { std.sys.Stdio.write_out("connected\n")? }
         }
+        let using_lan = l.lan_active
         let poll = std.sys.Poll.open()?
         defer { std.sys.Poll.close(mut poll) ?? () }
         watch(mut poll, fd, 1, read)?
-        watch(mut poll, udp, 2, read)?
+        if l.lan_active { watch(mut poll,lan.view_linear()[0],70,read)? }
+        for i in 0..listeners.len_linear() { watch(mut poll,listeners.view_linear()[i],71+i,read)? }
+        if udp is .Some(sock) { watch(mut poll, sock, 2, read)? }
         if attached && !std.os.windows() { std.sys.Poll.register(mut poll, 0, std.sys.Token { raw: 3 }, read)? }
         if ready && l.window.pending.len() < l.window.limit {
             if s.sending && rows.len() < transport.STREAMS { watch(mut poll, listener, 4, read)? }
@@ -112,16 +154,31 @@ priv fn multiplex(fd: std.os.Fd, udp: std.os.Fd, listener: std.os.Fd, s: PeerSes
         for event in events {
             let token = event.token.raw
             if token == 3 { return }
-            if token <= 2 {
-                let ack = if token == 1 { receive_packet(mut l, fd, udp, false, mut buf)? } else { receive_packet(mut l, fd, udp, true, mut buf) ?? .None }
+            if token >= 71 {
+                if lan.len_linear() == 0 {
+                    let sock = std.sys.Net.accept_nonblocking(listeners.view_linear()[token-71])?
+                    if (try lan_auth(sock,mut l,false)).is_ok() { lan.push_linear(move sock) }
+                    else { std.sys.Net.close_quiet(move sock) }
+                }
+                continue
+            }
+            if token <= 2 || token == 70 {
+                let ack: Option<std.sys.SocketAddr> = if token == 70 {
+                    if !l.lan_active { continue }
+                    let result = try receive_packet(mut l,lan.view_linear()[0],udp,false,mut buf)
+                    if result.is_err() { fallback(mut l,fd)?; continue }
+                    .None
+                } else if token == 1 { receive_packet(mut l, fd, udp, false, mut buf)? } else { receive_packet(mut l, fd, udp, true, mut buf) ?? .None }
+                let lan_ack = token == 70 && l.plain[4] <= transport.RESET
                 loop {
                     let .Some(item) = l.window.take() else { break }
-                    deliver(mut l, fd, udp, s, mut rows, mut apps, item.body)?
+                    deliver(mut l, fd, udp, lan, s, mut rows, mut apps, item.body)?
                 }
-                if ack is .Some(source) {
+                if lan_ack && l.lan_active && (try control(mut l,lan.view_linear()[0],transport.ACK,"")).is_err() { fallback(mut l,fd)? }
+                if ack is .Some(source) && udp is .Some(sock) {
                     let cursor = l.window.expected
                     let n = pack(mut l, transport.ACK, 0, cursor, "")?
-                    let _ = std.sys.Net.send_to(udp, source, l.wire[0..n]) ?? 0
+                    let _ = std.sys.Net.send_to(sock, source, l.wire[0..n]) ?? 0
                 }
                 continue
             }
@@ -130,7 +187,7 @@ priv fn multiplex(fd: std.os.Fd, udp: std.os.Fd, listener: std.os.Fd, s: PeerSes
                 let app = std.sys.Net.accept_nonblocking(listener)?
                 apps.push_linear(move app)
                 rows.push(ChannelState { id: next })
-                emit(mut l, fd, udp, transport.OPEN, next, "")?
+                emit(mut l, fd, udp, lan, transport.OPEN, next, "")?
                 next += 1
                 continue
             }
@@ -140,12 +197,13 @@ priv fn multiplex(fd: std.os.Fd, udp: std.os.Fd, listener: std.os.Fd, s: PeerSes
             let cap = if l.direct.is_some() { transport.UDP_BODY } else { transport.TCP_BODY }
             let n = std.sys.Net.recv_upto(apps.view_linear()[i], mut buf, cap) catch {
                 std.sys.IoError { kind: .WouldBlock, .. } => continue
-                _ => { rows[i].closed = true; emit(mut l, fd, udp, transport.RESET, rows[i].id, "")?; continue }
+                _ => { rows[i].closed = true; emit(mut l, fd, udp, lan, transport.RESET, rows[i].id, "")?; continue }
             }
             rows[i].sent_fin = n == 0
-            emit(mut l, fd, udp, if n==0 { transport.FIN } else { transport.DATA }, rows[i].id, buf)?
+            emit(mut l, fd, udp, lan, if n==0 { transport.FIN } else { transport.DATA }, rows[i].id, buf)?
             l.measure.up += n
         }
+        if using_lan && !l.lan_active { close_at(mut lan,0); advertised = 0 }
         let i = rows.len()
         while i > 0 {
             i -= 1

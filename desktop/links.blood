@@ -38,6 +38,7 @@ priv fn update_link(mut s: AppState, move event: LinkMsg) {
                 if !valid_link_port(s.bind_port) { return }
                 args.push(s.bind_port.clone())
             }
+            if !s.udp_enabled { args.push("--no-udp") }
             args.push("--attached")
             let job = LinkJob { active: true, peer: card.raw.clone(), host: card.host.clone(), args: move args, status: "正在核验配对…" }
             if share { s.sharing = move job } else { s.access = move job }
@@ -50,7 +51,8 @@ priv fn link_output(mut job: LinkJob, chunk: str) {
     let lines = job.tail.split("\n")
     for i in 0..(lines.len()-1) {
         let line = lines[i].trim()
-        if line == "direct" { job.route = "直连" }
+        if line == "lan" { job.route = "局域网直连" }
+        else if line == "direct" { job.route = "UDP 直连" }
         else if line == "relay" { job.route = "中继" }
         else if line == "waiting" { job.status = if job.args[1] == "share" { "等待对方访问 ${job.args[3]}…" } else { "等待对方共享 ${job.args[3]}…" } }
         else if line == "connected" { job.status = "已共享本机端口 ${job.args[3]}" }

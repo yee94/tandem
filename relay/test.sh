@@ -126,7 +126,8 @@ await_link b waiting
 link a connect "$b" "$port" 38747
 await_link a 'local 38747'
 await_link b connected
-await_link a direct
+await_link a lan
+await_link b lan
 for i in 1 2 3 4; do
     docker exec "$name-a" curl -qs --max-time 8 -o /dev/null -w '%{http_code}' -d probe http://127.0.0.1:38747/account >"$tmp/http-$i" &
 done

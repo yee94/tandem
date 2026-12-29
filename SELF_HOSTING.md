@@ -122,6 +122,20 @@ docker compose exec -T relay tandem server init
 
 使用包含 `tandem link` 的同版客户端和镜像。管理员在 Compose 目录运行 `docker compose --profile transport up -d relay link`。这会额外发布 **8082/TCP 和 8082/UDP**。客户端默认连接账号域名的这两个端口，需允许两种协议到达服务器。传输端口直接使用 [TDP2](transport/README.md)，不要转给 HTTP 反向代理。服务端可用 `tandem link serve '[::]:8082'` 监听双栈，使用 IPv6 时还需确保容器网络与端口发布支持 IPv6。客户端可用 `TANDEM_LINK_ADDR` 指定其他 `IP:端口`。备份前停止 `link`，保留原账号卷。
 
+**始终优先局域网 TCP 直连**。自动模式会先尝试共享端的私有 IPv4 地址，验证会话身份后才传输业务数据。局域网不可达时，默认尝试 UDP 直连，最后使用加密 TCP 中继。局域网恢复后自动切回。所有路径都需要先通过协调服务匹配设备。
+
+桌面端在「设置 → 允许 UDP 直连」中切换，默认开启，保存后对新连接生效。Linux 的 `link serve`、`link share`、`link connect` 和 `link desktop` 均可追加 `--no-udp`。三方任一端关闭即可让该会话跳过 UDP 映射查询和打洞，仍可使用局域网 TCP 直连。关闭功能需要同版协调服务和客户端。
+
+```sh
+# Linux 协调服务，仅监听 TCP
+tandem link serve 0.0.0.0:8082 --no-udp
+# 也可以只在客户端关闭
+tandem link share "$A" 3000 --no-udp
+tandem link connect "$B" 3000 13000 --no-udp
+```
+
+使用 Compose 时，将 [compose.tcp.yaml](relay/compose.tcp.yaml) 放在 `compose.yaml` 旁，执行 `docker compose -f compose.yaml -f compose.tcp.yaml --profile transport up -d relay link`。该覆盖文件同时移除 UDP 端口发布。恢复默认时只使用 `compose.yaml` 重新启动服务。
+
 1. 两端登录并完成双向配对。提供服务的一端在「设备 → 连接」选定对方，输入本机服务端口并点「共享本机服务」。只会开放该端口给选定设备。等待匹配最长 5 分钟。
 2. 另一端打开同一入口，填写相同的服务端口并点「访问对方服务」。本地访问端口可留空，连接后使用窗口显示的 `127.0.0.1` 地址。桌面端可同时维持一个共享和一个访问会话，每个会话允许 64 条并发 TCP 连接。
 3. 远程桌面使用「共享本机桌面」和「打开对方桌面」。请先启用系统屏幕共享或 Windows 远程桌面，保留系统登录验证。内置入口对应 macOS 的 5900 和 Windows 的 3389。跨系统访问可手动共享对应端口，再用兼容的客户端登录。
