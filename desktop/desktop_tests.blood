@@ -532,6 +532,6 @@ test "domain headers align with data and the search field filters and clears at 
         let _ = scene.step_outline_with(s, mut sh, text, draw_app)
         scene.input_with(mut s, .Key { key: .Char { ch: 'r' }, mods: ui.Mods { cmd: true } }, draw_app, workspace_input)
         assert(s.modal is .DomainDrawer && s.pending is .None)
-        assert(s.domains.draft.name.value == s.domains.rows[0].name)
+        assert(s.domains.draft.name.value == "preview" && draft_domain(s.domains) == s.domains.rows[0].name)
     }
 }

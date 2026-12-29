@@ -80,6 +80,11 @@ priv fn draft_target(d: DomainDraft) -> routes.Target {
     }
 }
 
+priv fn draft_domain(board: DomainBoard) -> str {
+    let prefix = board.draft.name.value.trim()
+    routes.qualified("$prefix.${board.zone}", board.zone)
+}
+
 priv fn domain_issue(board: DomainBoard) -> str {
     let d = board.draft
     let service = d.service.value.trim()
@@ -88,8 +93,8 @@ priv fn domain_issue(board: DomainBoard) -> str {
     if !target.url.is_empty() && routes.address(target.url).is_none() { return "请填写 HTTP 或 HTTPS 地址，不含凭据、查询参数或片段。" }
     if !target.valid_rule() { return "请填写匹配路径。前缀以 / 开头，除根路径外不以 / 结尾。" }
     if d.name.value.trim().is_empty() { return "" }
-    let name = routes.qualified(d.name.value, board.zone)
-    if name.is_empty() { return "请填写短名称或以 .${board.zone} 结尾的子域名。" }
+    let name = draft_domain(board)
+    if name.is_empty() { return "请填写有效的域名前缀，后缀由系统自动添加。" }
     if !valid_domain_text(name) { return "请输入域名，不含协议、端口或路径。" }
     for row in board.rows {
         if row.name == name && row.id != d.id { return "这个域名已分配给「${row.service}」。" }
@@ -155,7 +160,7 @@ priv fn update_domain(mut s: AppState, move event: DomainMsg) {
             draft.replace_path.set(row.target.replace_path)
             draft.keep_query = row.target.keep_query
             draft.advanced = !row.target.match_path.is_empty() || !row.target.keep_query
-            draft.name.set(row.name)
+            draft.name.set(row.name.strip_suffix(".${s.domains.zone}") ?? row.name.clone())
             s.domains.draft = move draft
             s.modal = .DomainDrawer
         }
@@ -169,7 +174,13 @@ priv fn update_domain(mut s: AppState, move event: DomainMsg) {
         .ReplacePath(c) => { let _ = s.domains.draft.replace_path.apply_change(c) }
         .ToggleQuery => { s.domains.draft.keep_query = !s.domains.draft.keep_query }
         .Request(c) => { let _ = s.domains.draft.request.apply_change(c) }
-        .Name(c) => { let _ = s.domains.draft.name.apply_change(c) }
+        .Name(c) => {
+            let _ = s.domains.draft.name.apply_change(c)
+            let name = std.text.lower(s.domains.draft.name.value.trim())
+            if (try name.strip_suffix(".${s.domains.zone}")) is .Ok(prefix) {
+                s.domains.draft.name.set(prefix)
+            }
+        }
         .Search(c) => {
             let _ = s.domains.search.apply_change(c)
             s.domains.page = 0
@@ -180,7 +191,7 @@ priv fn update_domain(mut s: AppState, move event: DomainMsg) {
         }
         .Page(n) => { if n <= s.domains.rows.len() && n * DOMAINS_PER_PAGE < matching_domains(s.domains).len() { s.domains.page = n } }
         .Copy(i) => {
-            if i < s.domains.rows.len() { s.pending = .CopyDomain { name: s.domains.rows[i].name.clone() } }
+            if i < s.domains.rows.len() { s.pending = .CopyDomain { name: "http://${s.domains.rows[i].name}/" } }
         }
         .Save => {
             if !(s.modal is .DomainDrawer) || !ready_to_save(s.domains) { return }
@@ -191,7 +202,7 @@ priv fn update_domain(mut s: AppState, move event: DomainMsg) {
             args.push(target.raw.clone())
             let route = draft_target(d)
             args.push(route.url.clone())
-            args.push(routes.qualified(d.name.value,s.domains.zone))
+            args.push(draft_domain(s.domains))
             if !route.match_path.is_empty() {
                 args.push("--rewrite")
                 args.push(route.match_path.clone())
@@ -272,7 +283,7 @@ priv fn execute_domain(mut s: AppState, move args: Vec<str>) needs { std.sys.Pro
                 s.modal = .None
                 if action != "remove" {
                     s.domains.search.set("")
-                    let saved = routes.qualified(s.domains.draft.name.value,s.domains.zone)
+                    let saved = draft_domain(s.domains)
                     for i in 0..s.domains.rows.len() {
                         if s.domains.rows[i].name == saved { s.domains.page = i / DOMAINS_PER_PAGE }
                     }

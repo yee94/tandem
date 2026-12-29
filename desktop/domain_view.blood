@@ -123,8 +123,9 @@ priv fn draw_domain_line(s: AppState, index: Option<u64>, compact: bool, t: shad
                 v.col("address", ui.Box { w: .Fill, max_w: v.measure_text(r.name, font) + 2.0, h: .Hug }) { mut v =>
                     v.text_box("domain", r.name, .Fill, .Hug, domain)
                 }
-                let copied = b.copied == r.name
-                shadcn.button(mut v, "copy", if copied { "已复制" } else { "复制 ${r.name}" }, shadcn.ButtonProps { variant: .Ghost, size: .IconXs, icon: if copied { "checkmark" } else { "doc.on.doc" } }, t, .Domain(.Copy(ix)))
+                let url = "http://${r.name}/"
+                let copied = b.copied == url
+                shadcn.button(mut v, "copy", if copied { "已复制" } else { "复制 $url" }, shadcn.ButtonProps { variant: .Ghost, size: .IconXs, icon: if copied { "checkmark" } else { "doc.on.doc" } }, t, .Domain(.Copy(ix)))
             }
             let value = v.style(ui.Style { font: t.font(13.5, ui.FACE_REGULAR), color: .Some(t.foreground) })
             v.row("device", ui.Box { w: device, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
@@ -236,7 +237,7 @@ priv fn draw_domain_editor(s: AppState, t: shadcn.Theme, sc: SemanticColors, mut
         return
     }
     let edit = !d.id.is_empty()
-    let name = routes.qualified(d.name.value,s.domains.zone)
+    let name = draft_domain(s.domains)
     let target = draft_target(d)
     let problem = if d.problem.is_empty() { domain_issue(s.domains) } else { d.problem.clone() }
     shadcn.sheet(mut v, "domain_sheet", true, .Right, 448.0, t, .CloseModal) { mut v =>
@@ -250,7 +251,29 @@ priv fn draw_domain_editor(s: AppState, t: shadcn.Theme, sc: SemanticColors, mut
                     }
                     v.col("domain", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
                         shadcn.text(mut v, "label", "域名", t, 13.0, ui.FACE_MEDIUM, t.foreground)
-                        flat_text_field(mut v, "name", "preview.${s.domains.zone}", d.name, !d.name.value.is_empty() && name.is_empty(), false, t, sc, |move c| Msg.Domain(.Name(move c)))
+                        let invalid = !d.name.value.is_empty() && name.is_empty()
+                        let frame = v.style(ui.Style {
+                            focus_for: v.scope_id().child("name").child("field")
+                            border_w: if invalid { 1.0 } else { 0.0 }
+                            border: if invalid { .Some(t.destructive.scale_alpha(0.55)) } else { .None }
+                            bg: .Some(sc.input_fill)
+                            radius: 10.0
+                            corners: .Rounded
+                            pad: ui.Insets.xy(12.0, 0.0)
+                        })
+                        v.row("name", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 6.0, style: frame }) { mut v =>
+                            let font = t.font(13.5, ui.FACE_REGULAR)
+                            let input = v.style(ui.Style {
+                                font, bg: .Some(ui.Color.clear()), pad: ui.Insets.all(0.0)
+                                color: .Some(if d.name.value.is_empty() { t.muted_foreground } else { t.foreground })
+                                caret_ink: .Some(t.primary)
+                            })
+                            v.text_field("field", "preview", d.name, ui.FieldSpec { w: .Fill, h: .Fixed { pt: 38.0 }, font: .Some(font), style: input }, |move c| Msg.Domain(.Name(move c)))
+                            let suffix = ".${s.domains.zone}"
+                            v.col("suffix", ui.Box { w: .Fill, max_w: v.measure_text(suffix, font) + 2.0, h: .Hug }) { mut v =>
+                                shadcn.para(mut v, "zone", suffix, t, 13.5, ui.FACE_REGULAR, t.muted_foreground)
+                            }
+                        }
                     }
                 }
                 v.col("target", ui.Box { h: .Hug, gap: 8.0 }) { mut v =>

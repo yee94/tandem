@@ -69,7 +69,7 @@ test "device access lists only that device across pages and opens its saved serv
     scene.input_with(mut s,.Activate { id: list.child(id) },draw_app,workspace_input)
     assert s.nav is .Domains && s.modal is .DomainDrawer
     let d = s.domains.draft
-    assert d.id == id && d.name.value == "preview.tandem" && d.service.value == "网页预览"
+    assert d.id == id && d.name.value == "preview" && d.service.value == "网页预览"
     assert d.url.value == "http://127.0.0.1:5173" && d.device == .Some(s.peers[0].clone())
     assert d.advanced && d.match_path.value == "/api" && d.replace_path.value == "/v1" && !d.keep_query
     assert s.domains.search.value.is_empty() && s.domains.page == 0
