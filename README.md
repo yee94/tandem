@@ -4,7 +4,7 @@
 
 **Tandem** 是基于 Blood 的轻量 Tailscale，把不同网络下的机器连成可直接访问的节点：**用 `设备名.tandem` 打开远程桌面、访问对方本机端口与服务**，不改系统网络，不影响现有的 Clash、FlClash 或 VPN。安装包：macOS **3.53 MiB**、Windows **2.42 MiB**、Linux x86_64 **994 KiB**。
 
-![Tandem 域名分配看板](assets/screenshots/domains-light.png)
+![多台设备共用同一组自定义域名，将 ai.tandem、lab.tandem 和 logs.tandem 分别指向不同设备上的服务](assets/tandem-routing.webp)
 
 - **域名一次配置，全设备同步**：同账号设备自动获得 `主机名.tandem`，域名别名与根后缀在设备间端到端加密同步，换台电脑打开同一个地址即可访问。
 - **自研 TDP2 加密传输**：内网 IPv4 TCP → IPv6 TCP → 可选 UDP 直连 → TCP 中继自动回退；单会话复用 64 条并发流，切路不掉线。
@@ -14,6 +14,8 @@
 ---
 
 ## 软件截图
+
+![Tandem 域名分配看板](assets/screenshots/domains-light.png)
 
 | 登录 | 设备列表（自动发现） |
 | :---: | :---: |
