@@ -4,6 +4,8 @@
 
 **Tandem** 是基于 Blood 的轻量 Tailscale，将不同网络下的机器高效地连成可直接访问的节点（远程桌面、端口与服务），不改动系统网络，不影响现有的 Clash、FlClash 或 VPN。安装包：macOS **3.09 MiB**、Windows **2.15 MiB**、Linux ARM64 **838 KiB**。
 
+![Tandem 域名分配看板](assets/screenshots/domains-light.png)
+
 - **自研 TDP2 协议**：局域网 TCP 优先、IPv6 TCP 直连、可选 UDP 直连、TCP 中继自动回退；单会话复用 64 条并发流，切路不掉线。
 - **零网络侵入**：不建 TUN、不改系统代理、不接管默认路由、不劫持全局 DNS、不改 `hosts`，与 Clash / FlClash 直接共存。
 - **零运行时依赖**：Blood 0.0.26 原生编译，无 Electron、Node.js 或 Go 运行时。
@@ -13,18 +15,17 @@
 
 ## 软件截图
 
-| 登录（暗色液态玻璃） | 设备列表 |
+| 登录 | 设备列表（自动发现） |
 | :---: | :---: |
-| ![Tandem 登录界面](assets/screenshots/login-dark.png) | ![Tandem 设备列表](assets/screenshots/devices-dark.png) |
-| **域名分配看板（`.tandem`）** | **域名编辑与路径预览（浅色）** |
-| ![Tandem 域名分配看板](assets/screenshots/domains-dark.png) | ![Tandem 域名编辑与预览](assets/screenshots/domain-edit-light.png) |
-| **流量日志** | **Tandem Web（临时管理后台）** |
-| ![Tandem 流量日志](assets/screenshots/traffic-dark.png) | ![Tandem Web 管理后台](assets/screenshots/web-admin-dark.png) |
+| ![Tandem 登录界面](assets/screenshots/login-light.png) | ![Tandem 设备列表](assets/screenshots/devices-light.png) |
+| **设备连接与桌面 / 端口转发** | **域名编辑与路径重写预览** |
+| ![Tandem 设备连接弹窗](assets/screenshots/links-light.png) | ![Tandem 域名编辑与预览](assets/screenshots/domain-edit-light.png) |
+| **流量日志（本机时区 / 四路径筛选）** | **设置（速率 / AI / UDP 开关）** |
+| ![Tandem 流量日志](assets/screenshots/traffic-light.png) | ![Tandem 设置页面](assets/screenshots/settings-light.png) |
 
 <p align="center"><img src="assets/screenshots/menubar-rates.png" width="520" alt="macOS 菜单栏实时速率图标（深浅模式）"></p>
 
-> 以上桌面与后台截图为示例数据，部分页面采自 0.1 界面；0.2.0 已新增自动发现、连接入口、本机时区与 UDP 直连筛选。  
-> 桌面端基于 [bloodcn](https://github.com/dazacode/bloodcn) 组件（`desktop/shadcn/`）和 macOS `NSGlassEffectView`，图标随包内置（部分来自 [Lucide](https://github.com/lucide-icons/lucide/tree/89204a69c8cfa63369fdf300cd89540144ec69be/icons)）。
+> 以上均为 macOS 亮色模式实拍（示例数据）。桌面端基于 [bloodcn](https://github.com/dazacode/bloodcn) 组件（`desktop/shadcn/`）和 macOS `NSGlassEffectView`，图标随包内置（部分来自 [Lucide](https://github.com/lucide-icons/lucide/tree/89204a69c8cfa63369fdf300cd89540144ec69be/icons)）。
 
 ---
 

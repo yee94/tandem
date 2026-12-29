@@ -4,6 +4,8 @@
 
 **Tandem** is a lightweight Tailscale built with Blood, efficiently connecting machines across different networks into directly reachable nodes (remote desktop, local ports, and services) without changing system networking or interfering with Clash, FlClash, or existing VPNs. Package sizes: macOS **3.09 MiB**, Windows **2.15 MiB**, Linux ARM64 **838 KiB**.
 
+![Tandem domain assignment board](assets/screenshots/domains-light.png)
+
 - **Custom TDP2 protocol**: LAN TCP first, then IPv6 TCP, optional UDP direct, and encrypted TCP relay fallback; multiplexes 64 concurrent streams per session without dropping connections on route change.
 - **Zero network takeover**: No TUN interface, system proxy edits, default route changes, global DNS hijack, or `hosts` edits — coexists cleanly with Clash / FlClash / existing VPNs.
 - **Zero runtime dependencies**: Compiled natively with Blood 0.0.26 — no Electron, Node.js, or Go runtime.
@@ -13,18 +15,17 @@
 
 ## Screenshots
 
-| Login (Dark Liquid Glass) | Devices |
+| Login | Devices (Auto-discovery) |
 | :---: | :---: |
-| ![Tandem login screen](assets/screenshots/login-dark.png) | ![Tandem devices list](assets/screenshots/devices-dark.png) |
-| **Domain Board (`.tandem`)** | **Domain Editor & Preview (Light)** |
-| ![Tandem domain assignment board](assets/screenshots/domains-dark.png) | ![Tandem domain editor and preview](assets/screenshots/domain-edit-light.png) |
-| **Traffic Log** | **Tandem Web (On-demand Admin)** |
-| ![Tandem traffic log](assets/screenshots/traffic-dark.png) | ![Tandem Web admin panel](assets/screenshots/web-admin-dark.png) |
+| ![Tandem login screen](assets/screenshots/login-light.png) | ![Tandem devices list](assets/screenshots/devices-light.png) |
+| **Device Links & Desktop / Port Forwarding** | **Domain Editor & Rewrite Preview** |
+| ![Tandem device links modal](assets/screenshots/links-light.png) | ![Tandem domain editor and preview](assets/screenshots/domain-edit-light.png) |
+| **Traffic Log (Local Time / 4-Route Filters)** | **Settings (Rates / AI / UDP Toggle)** |
+| ![Tandem traffic log](assets/screenshots/traffic-light.png) | ![Tandem settings page](assets/screenshots/settings-light.png) |
 
 <p align="center"><img src="assets/screenshots/menubar-rates.png" width="520" alt="macOS menu bar live throughput icon (dark and light mode)"></p>
 
-> Desktop and admin screenshots use sample data; some views were captured on 0.1. Tandem 0.2.0 adds auto-discovery, link controls, local timestamps, and a separate UDP direct filter.  
-> Built with [bloodcn](https://github.com/dazacode/bloodcn) components (`desktop/shadcn/`) and macOS `NSGlassEffectView`. Icons are bundled locally (including icons from [Lucide](https://github.com/lucide-icons/lucide/tree/89204a69c8cfa63369fdf300cd89540144ec69be/icons)).
+> All captures above were taken on macOS in light mode using sample data. Built with [bloodcn](https://github.com/dazacode/bloodcn) components (`desktop/shadcn/`) and macOS `NSGlassEffectView`. Icons are bundled locally (including icons from [Lucide](https://github.com/lucide-icons/lucide/tree/89204a69c8cfa63369fdf300cd89540144ec69be/icons)).
 
 ---
 
