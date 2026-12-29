@@ -188,8 +188,6 @@ with contextlib.ExitStack() as stack:
     for device in ['alice', 'bob']:
         cli(device, 'login', data=login)
     a, b = cli('alice', 'identity'), cli('bob', 'identity')
-    cli('alice', 'pair', b)
-    cli('bob', 'pair', a)
     server = job('admin', 'serve', endpoint)
     time.sleep(0.2)
     assert server[0].poll() is None, 'listener exited'
@@ -248,7 +246,7 @@ with contextlib.ExitStack() as stack:
     if tcp_only:
         check_no_udp()
     print('LAN took priority on live streams. UDP disabled by:', tcp_only or 'none')
-    cli('bob', 'forget', a)
+    cli('admin', 'server', 'remove', 'lab', a)
     for stream in streams:
         stream.settimeout(20)
         assert stream.recv(1) == b''

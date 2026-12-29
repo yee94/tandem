@@ -10,6 +10,7 @@ priv const MIN_H: f32 = 580.0
 priv const SCENE_CAPACITY: u64 = 1280u64
 
 priv extern service MenuBar {
+    fn open_web(url: [u8]) = "tandem_open_web"
     fn enabled() -> i32 = "tandem_menu_enabled"
     fn set_visible(value: i32) = "tandem_menu_set"
     fn clicked() -> i32 = "tandem_menu_clicked"
@@ -29,9 +30,9 @@ priv fn window_spec(theme: ui.tokens.Theme) -> ui.app.WindowSpec {
 
 priv fn declare_window(s: AppState, mut sh: ui.app.Shell<ui.app.Main, Msg>) {
     sh.window_with(ui.app.MAIN, WINDOW_TITLE, window_spec(s.theme))
-    if s.sharing.active || s.access.active { sh.every("link_io", std.time.Duration { ns: 250000000 }, .Noop) }
+    if s.remote_desktop.active || s.access.active { sh.every("link_io", std.time.Duration { ns: 250000000 }, .Noop) }
     if std.os.macos() && s.menu_enabled { sh.every("menu", std.time.Duration { ns: 1_000_000_000 }, .Noop) }
-    if s.account.is_some() && s.nav is .Devices && s.modal is .None {
+    if s.account.is_some() && (s.nav is .Devices || s.nav is .Domains) && s.modal is .None {
         sh.every("discovery", std.time.Duration { ns: 15_000_000_000 }, .ScanDevices)
         if s.scanning { sh.every("discovery_io", std.time.Duration { ns: 100_000_000 }, .Noop) }
     }
@@ -80,7 +81,7 @@ priv fn flush_pending(
             let _ = r.with_window(ui.app.MAIN) { mut w => line = (w.clipboard_read() ?? "").trim() }
             if private_action(s.cli_path ?? "", ["revoke", card], line).is_ok() {
                 execute_refresh(mut s)
-                s.notice = .Some(Notice { tone: .Ok, title: "设备已移除", detail: "相关配对已失效。" })
+                s.notice = .Some(Notice { tone: .Ok, title: "设备已移除", detail: "该设备的访问权限已撤销。" })
             } else { s.notice = .Some(Notice { tone: .Warn, title: "未能移除设备", detail: "请先复制当前账号的完整登录信息。" }) }
             true
         }
@@ -129,14 +130,6 @@ priv fn flush_pending(
             apply_paste_login_result(mut s, pasted)
             true
         }
-        .PasteIntoPairField => {
-            let pasted: Option<str> = .None
-            let _ = r.with_window(ui.app.MAIN) { mut w =>
-                pasted = w.clipboard_read()
-            }
-            apply_paste_pair_result(mut s, pasted)
-            true
-        }
         other => {
             execute_cli_action(mut s, move other)
             true
@@ -162,7 +155,7 @@ priv fn run_desktop() -> u8 needs { ui.WindowHost, std.sys.Process, std.sys.Fs, 
     let menu_visible = state.menu_enabled
     let meter = MenuMeter {}
 
-    // 启动前先同步拉取一次本机配对卡、账号状态与本地已配对清单，确保首帧即展示真实状态或明确错误。
+    // 启动前先同步拉取一次本机设备标识、账号状态与本地同账号清单，确保首帧即展示真实状态或明确错误。
     let initial_action = take_pending(mut state)
     execute_cli_action(mut state, move initial_action)
 
@@ -178,8 +171,10 @@ priv fn run_desktop() -> u8 needs { ui.WindowHost, std.sys.Process, std.sys.Fs, 
     let _ = check_update(false)
 
     let agent: Option<std.sys.IoChild> = .None
-    let sharing: Option<std.sys.IoChild> = .None
+    let remote_desktop: Option<std.sys.IoChild> = .None
     let access: Option<std.sys.IoChild> = .None
+    let hosts: Option<std.sys.IoChild> = .None
+    let hosting = LinkJob {}
     let scan_buffer = std.bytes.Bytes.with_capacity(4096)
     let scan = scan_devices(.None, mut scan_buffer, mut state)
 
@@ -202,11 +197,19 @@ priv fn run_desktop() -> u8 needs { ui.WindowHost, std.sys.Process, std.sys.Fs, 
         }
         let was_enabled = agent.is_some()
         if state.pending is .ApplyServer { .. } | .Logout {
-            state.sharing = LinkJob {}
+            state.remote_desktop = LinkJob {}
             state.access = LinkJob {}
             state.agent_enabled = false
         }
         if !state.agent_enabled { stop_agent(agent.take()) }
+        if state.pending is .OpenWeb { url } {
+            if std.os.macos() && hosting.active && hosting.status == "ready" && hosts.is_some() {
+                MenuBar.open_web(url)
+            } else {
+                state.notice = .Some(Notice { tone: .Warn, title: "设备访问尚未就绪", detail: "请确认本机代理端口可用后重试。" })
+            }
+            state.pending = .None
+        }
         let changed = flush_pending(mut r, mut state)
         if state.udp_enabled != udp_enabled {
             let saved = if marker is .Some(path) {
@@ -219,13 +222,28 @@ priv fn run_desktop() -> u8 needs { ui.WindowHost, std.sys.Process, std.sys.Fs, 
                 changed = true
             }
         }
-        let before = "${state.sharing.status}|${state.sharing.route}|${state.access.status}|${state.access.route}"
-        if state.sharing.active && (state.account.is_none() || !has_paired_card(state.peers, state.sharing.peer)) { state.sharing = LinkJob {} }
-        if state.access.active && (state.account.is_none() || !has_paired_card(state.peers, state.access.peer)) { state.access = LinkJob {} }
+        let before = "${state.remote_desktop.status}|${state.remote_desktop.route}|${state.access.status}|${state.access.route}"
+        if state.remote_desktop.active && (state.account.is_none() || !has_account_device(state.peers, state.remote_desktop.peer)) { state.remote_desktop = LinkJob {} }
+        if state.access.active && (state.account.is_none() || !has_account_device(state.peers, state.access.peer)) { state.access = LinkJob {} }
         let cli = state.cli_path.clone() ?? ""
-        sharing = sync_link(move sharing, mut state.sharing, cli)
+        let host_args: Vec<str> = ["link", "up", "--attached"]
+        if !udp_enabled { host_args.push("--no-udp") }
+        if state.account.is_none() || hosting.args != host_args {
+            stop_link(hosts.take())
+            hosting = LinkJob {}
+        }
+        if state.account.is_some() {
+            hosting.active = true
+            hosting.args = move host_args
+            hosts = sync_link(move hosts, mut hosting, cli)
+        }
+        let opening = state.remote_desktop.active && state.remote_desktop.status != "远程桌面已连接"
+        remote_desktop = sync_link(move remote_desktop, mut state.remote_desktop, cli)
+        if opening && !state.remote_desktop.active {
+            state.notice = .Some(Notice { tone: .Warn, title: "无法连接 ${state.remote_desktop.host} 的桌面", detail: "请确认对方已登录新版 Tandem，并已允许录屏和辅助功能。" })
+        }
         access = sync_link(move access, mut state.access, cli)
-        if before != "${state.sharing.status}|${state.sharing.route}|${state.access.status}|${state.access.route}" { changed = true }
+        if before != "${state.remote_desktop.status}|${state.remote_desktop.route}|${state.access.status}|${state.access.route}" { changed = true }
         if std.os.macos() {
             if menu_visible != state.menu_enabled {
                 menu_visible = state.menu_enabled
@@ -234,7 +252,7 @@ priv fn run_desktop() -> u8 needs { ui.WindowHost, std.sys.Process, std.sys.Fs, 
             }
             if menu_visible { sample_menu(mut meter) }
             if menu_visible && MenuBar.clicked() != 0 && state.account.is_some() {
-                open_paired_services(mut state)
+                open_remote_services(mut state)
                 execute_refresh(mut state)
                 changed = true
             }
@@ -249,8 +267,9 @@ priv fn run_desktop() -> u8 needs { ui.WindowHost, std.sys.Process, std.sys.Fs, 
         }
     }
     if move scan is .Some(child) { child.abort() }
-    stop_link(move sharing)
+    stop_link(move remote_desktop)
     stop_link(move access)
+    stop_link(move hosts)
     stop_agent(move agent)
     0u8
 }

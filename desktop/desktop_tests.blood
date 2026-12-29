@@ -53,14 +53,8 @@ priv layer MockLoggedInProcess: std.sys.Process {
             }
             return err_output(1u8, "server pin mismatch")
         }
-        if sub == "pair" && cmd.args.len() == 2u64 && cmd.args[1u64] == SAMPLE_PEER_CARD {
-            return ok_output("paired\n")
-        }
         if sub == "check" && cmd.args.len() == 2u64 && cmd.args[1u64] == SAMPLE_PEER_CARD {
             return ok_output("482-917\n")
-        }
-        if sub == "desktop" && cmd.args.len() == 2u64 && cmd.args[1u64] == SAMPLE_PEER_CARD {
-            return ok_output("handed off to Screen Sharing\n")
         }
         if sub == "forget" && cmd.args.len() == 2u64 && cmd.args[1u64] == SAMPLE_PEER_CARD {
             return ok_output("")
@@ -113,7 +107,7 @@ priv layer MockFailingProcess: std.sys.Process {
         if sub == "list" {
             return ok_output("bad-card-line\n")
         }
-        if sub == "desktop" {
+        if sub == "check" {
             fail std.sys.IoError { kind: .TimedOut, path: cmd.program.clone() }
         }
         err_output(1u8, "different account")
@@ -228,15 +222,10 @@ test "full logged-in CLI workflow updates account, identity, peers, check code, 
             execute_cli_action(mut s, move act_check)
             assert(s.last_check_code == .Some("482-917"))
 
-            // 交接系统屏幕共享
-            reduce(mut s, .OpenDesktop { index: 0u64 }, mut cmds)
-            let act_desktop = std.mem.replace(mut s.pending, .None)
-            execute_cli_action(mut s, move act_desktop)
-            assert(s.notice is .Some(_))
-            if s.notice is .Some(n) {
-                assert(n.tone == .Ok)
-                assert(n.detail.contains("独立完成认证"))
-            }
+            reduce(mut s, .OpenDesktop(s.peers[0].clone()), mut cmds)
+            assert s.remote_desktop.active && s.remote_desktop.args[1] == "desktop"
+            reduce(mut s, .DisconnectDesktop, mut cmds)
+            assert !s.remote_desktop.active
 
             // 登出确认与执行
             reduce(mut s, .RequestLogout, mut cmds)
@@ -262,13 +251,6 @@ test "logged-out startup keeps offline identity working while CLI rejects pair a
             assert(s.account_error is .Some(_))
             assert(s.peers.is_empty())
 
-            // 未登录时尝试配对，CLI 强校验返回显式失败
-            execute_cli_action(mut s, .Pair { card: SAMPLE_PEER_CARD })
-            assert(s.notice is .Some(_))
-            if s.notice is .Some(n) {
-                assert(n.tone == .Danger)
-                assert(n.detail.contains("account login required"))
-            }
         }
     }
 }
@@ -280,16 +262,14 @@ test "CLI errors, timeouts, and malformed list fail explicitly" {
             let list_res = cli_list(SAMPLE_CLI_PATH)
             assert(list_res is .Err(.BadOutput { .. }))
 
-            let desktop_res = cli_desktop(SAMPLE_CLI_PATH, SAMPLE_PEER_CARD)
-            assert(desktop_res is .Err(.TimedOut { .. }))
+            let check_res = cli_check(SAMPLE_CLI_PATH, SAMPLE_PEER_CARD)
+            assert(check_res is .Err(.TimedOut { .. }))
 
-            let pair_res = cli_pair(SAMPLE_CLI_PATH, SAMPLE_PEER_CARD)
-            assert(pair_res is .Err(.NonZero { .. }))
         }
     }
 }
 
-test "pair trust confirmation requires explicit checkbox verification and rejects self" {
+test "discovered account devices open access without confirmation" {
     let s = AppState.initial()
     let cmds = ui.Cmds.new<Msg>()
     if parse_card(SAMPLE_LOCAL_CARD) is .Ok(local) {
@@ -297,24 +277,13 @@ test "pair trust confirmation requires explicit checkbox verification and reject
     }
     s.pending = .None
 
-    // 粘贴本机卡片时阻止进入配对弹窗
-    apply_paste_pair_result(mut s, .Some(SAMPLE_LOCAL_CARD))
-    reduce(mut s, .OpenPairConfirm, mut cmds)
-    assert(s.modal is .None)
 
-    // 粘贴有效对端卡片，打开确认弹窗，未勾选时拒绝提交
-    apply_paste_pair_result(mut s, .Some(SAMPLE_PEER_CARD))
-    reduce(mut s, .OpenPairConfirm, mut cmds)
-    assert(s.modal is .ConfirmPair { .. })
-    reduce(mut s, .ConfirmPairSubmit, mut cmds)
-    assert(s.pending == .None)
-
-    // 勾选核验后再提交，生成 Pair 动作
-    reduce(mut s, .TogglePairVerified, mut cmds)
-    reduce(mut s, .ConfirmPairSubmit, mut cmds)
-    assert(s.modal is .None)
-    assert(s.pending == .Pair { card: SAMPLE_PEER_CARD })
-
+    s.account = .Some("alice")
+    finish_discovery(mut s, parse_directory("ready $SAMPLE_PEER_CARD"))
+    assert s.peers.len() == 1
+    reduce(mut s, .ConnectDevice(s.peers[0].clone()), mut cmds)
+    assert s.modal is .Access { .. }
+    s.modal = .None
     // 复制成功与失败反馈
     apply_copy_result(mut s, true)
     assert(s.copied_recently)
@@ -324,7 +293,7 @@ test "pair trust confirmation requires explicit checkbox verification and reject
     // 登录输入粘贴与多余参数拒绝
     apply_paste_login_result(mut s, .Some("https://tandem.example $SAMPLE_SERVER_PIN extra"))
     reduce(mut s, .SubmitLogin, mut cmds)
-    assert(s.pending == .Pair { card: SAMPLE_PEER_CARD })
+    assert(s.pending is .None)
 
     apply_paste_login_result(mut s, .Some("https://tandem.example $SAMPLE_SERVER_PIN"))
     reduce(mut s, .SubmitLogin, mut cmds)
@@ -356,18 +325,18 @@ test "headless UI renders cleanly in light and dark themes across modals and sta
     assert(sh.runs > 0u64)
     assert(sh.hits > 0u64)
 
-    // 深色主界面 + 确认配对弹窗
+    // 深色主界面 + 访问弹窗
     s.theme = .Dark
     if parse_card(SAMPLE_PEER_CARD) is .Ok(peer) {
-        s.modal = .ConfirmPair { card: move peer, verified: true }
+        s.modal = .Access { card: move peer }
     }
     scene.invalidate()
     let _ = scene.step_outline_with(s, mut sh, text, draw_app)
     assert(sh.presented >= 2u64)
 
-    // 确认解除配对弹窗
+    // 移出设备弹窗
     if parse_card(SAMPLE_PEER_CARD) is .Ok(peer) {
-        s.modal = .ConfirmForget { card: move peer }
+        s.modal = .ConfirmRevoke { card: move peer }
     }
     scene.invalidate()
     let _ = scene.step_outline_with(s, mut sh, text, draw_app)
@@ -382,7 +351,7 @@ test "headless UI renders cleanly in light and dark themes across modals and sta
     assert(sh.presented >= 4u64)
 }
 
-test "redesigned navigation, drawers, dialogs, inbox auto-open, and responsive viewports" {
+test "redesigned navigation, drawers, dialogs, and responsive viewports" {
     let s = AppState.initial()
     let cmds = ui.Cmds.new<Msg>()
     s.busy_label = ""
@@ -415,14 +384,11 @@ test "redesigned navigation, drawers, dialogs, inbox auto-open, and responsive v
     reduce(mut s, .CloseModal, mut cmds)
     assert(s.modal is .None)
 
-    // 2. 已登录空设备态 + 配对抽屉 + 导航切换（浅色 & 深色）
+    // 2. 已登录空设备态 + 导航切换（浅色 & 深色）
     s.account = .Some("alice@example")
     scene.invalidate()
     let _ = scene.step_outline_with(s, mut sh, text, draw_app)
 
-    reduce(mut s, .OpenPairDrawer, mut cmds)
-    assert(s.modal is .PairDrawer)
-    apply_paste_pair_result(mut s, .Some(SAMPLE_PEER_CARD))
     scene.invalidate()
     let _ = scene.step_outline_with(s, mut sh, text, draw_app)
 
@@ -461,12 +427,12 @@ test "workspace theme button and refresh shortcut work without interrupting a mo
     scene.input_with(mut s, .Key { key: .Char { ch: 'r' }, mods: ui.Mods { cmd: true } }, draw_app, workspace_input)
     assert(s.pending is .RefreshAll)
     s.pending = .None
-    s.modal = .PairDrawer
+    s.modal = .IdentityDetail
     scene.invalidate()
     let _ = scene.step_outline_with(s, mut sh, text, draw_app)
     scene.input_with(mut s, .Key { key: .Char { ch: 'r' }, mods: ui.Mods { cmd: true } }, draw_app, workspace_input)
     assert(s.pending is .None)
-    assert(s.modal is .PairDrawer)
+    assert(s.modal is .IdentityDetail)
 }
 
 test "domain headers align with data and the search field filters and clears at both widths" {

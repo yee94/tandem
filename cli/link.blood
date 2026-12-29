@@ -29,23 +29,30 @@ priv fn link_command(raw: Vec<str>) -> u8 needs { Interfaces, Screen, Windows, s
         else { args.push(arg.clone()) }
     }
     if args.len()==3 && args[1]=="serve" && !attached { return serve_links(endpoint(args[2])?,udp_enabled)? }
+    if args.len()==2 && args[1]=="up" { return host_devices(attached,udp_enabled)? }
+    let direct_desktop = args.len()==3 && args[1]=="desktop"
+    if direct_desktop { args.push(if std.os.windows() { "3389" } else { "5900" }) }
+    if args.len()==3 && args[1]=="host" { args.push("") }
     let count = args.len()
     if count < 4 || count > 5 { fail refused() }
-    let screen = screen_role(args[1])
+    let screen = if direct_desktop && std.os.macos() { screen_role("view") } else { screen_role(args[1]) }
+    let machine = direct_desktop || args[1] == "host" || args[1] == "access" || args[1] == "socks"
     if screen != 0 {
         if !std.os.macos() || count != 4 || args[3] != "5900" { fail refused() }
-    } else if !(args[1]=="share" || args[1]=="connect" || args[1]=="desktop") { fail refused() }
+    } else if !machine && !(args[1]=="share" || args[1]=="connect" || args[1]=="desktop") { fail refused() }
     let sk = Vec.filled<u8>(64, 0)
     defer Sodium.clear(mut sk)
-    let s = session_for(client_root()?,args[2],if screen != 0 { screen == 4 } else { args[1]!="share" },mut sk)?
+    let s = session_for(client_root()?,args[2],if screen != 0 { screen == 4 } else { args[1]!="share" && args[1]!="host" },mut sk)?
     s.screen = screen
-    let service = local_port(args[3])?
-    s.service = args[3].clone()
+    let any: std.sys.SocketAddr = .V4 { ip: std.sys.Ipv4Addr { addr: 0x7f000001 }, port: 0 }
+    let service = if args[1] == "host" || (args[1] == "socks" && args[3] == "0") { any } else { local_port(args[3])? }
+    s.service = if machine { "host-v1" } else { args[3].clone() }
+    if args[1] == "access" || (direct_desktop && screen == 0) { s.target_port = service.port() }
     s.auto = true
     s.udp_enabled = udp_enabled
-    s.desktop = args[1]=="desktop"
+    s.desktop = args[1]=="desktop" && screen == 0
     if s.desktop && service.port() != (if std.os.windows() { 3389u16 } else { 5900u16 }) { fail refused() }
-    let bind: std.sys.SocketAddr = if count==5 { local_port(args[4])? } else { .V4 { ip: std.sys.Ipv4Addr { addr: 0x7f000001 }, port: 0 } }
+    let bind: std.sys.SocketAddr = if args[1] == "socks" { service } else if count==5 { local_port(args[4])? } else { any }
     validate_session(s,sk)?
     let server = bind
     let fd = link_dial(s.root, mut server)?
@@ -69,13 +76,13 @@ priv fn link_command(raw: Vec<str>) -> u8 needs { Interfaces, Screen, Windows, s
     else if signal.byte(0) != 49 || !udp_enabled { fail refused() }
     let rx = Vec.filled<u8>(32,0)
     let tx = Vec.filled<u8>(32,0)
-    if (try handshake(fd,s,sk,mut rx,mut tx)).is_err() { Sodium.clear(mut rx); Sodium.clear(mut tx); fail refused() }
+    if (try handshake(fd,mut s,sk,mut rx,mut tx)).is_err() { Sodium.clear(mut rx); Sodium.clear(mut tx); fail refused() }
     let l = Link { tx: move tx, rx: move rx }
     defer Sodium.clear(mut l.tx)
     defer Sodium.clear(mut l.rx)
     defer Sodium.clear(mut l.plain)
     l.dual = server is .V6 { .. }
-    if s.sending && screen == 0 {
+    if s.sending && s.screen == 0 {
         let listener = std.sys.Net.listen(bind, std.sys.ListenOptions { backlog: 64 })?
         defer std.sys.Net.close_quiet(move listener)
         multiplex(fd,server,listener,s,sk,mut l,attached)?

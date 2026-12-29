@@ -91,10 +91,10 @@ priv fn decide(rows: Vec<str>, pin: str, request: str, now: i64) -> Option<str> 
     }
     let .Some(account) = owner(rows, f[2]) else { return .None }
     if f[3] != "login" && (scope.len() != 2 || scope[1] != account) { return .None }
-    if f[3] == "login" || scope[0] == "inbox" || scope[0] == "discover" {
+    if f[3] == "login" || scope[0] == "discover" {
         if f[4] != "-" { return .None }
     } else {
-        if scope[0] != "pair" && scope[0] != "desktop" && scope[0] != "check" && scope[0] != "relay" && scope[0] != "forget" { return .None }
+        if scope[0] != "desktop" && scope[0] != "check" && scope[0] != "relay" { return .None }
         if !valid_card(f[4]) || f[2][4..68] == f[4][4..68] { return .None }
         let .Some(peer_account) = owner(rows, f[4]) else { return .None }
         if account != peer_account { return .None }
@@ -120,8 +120,8 @@ priv fn answer(root: str, ciphertext: [u8]) -> str needs { Windows, std.sys.Fs, 
     let state = if intent.op == "join" || intent.op == "revoke" {
         account_change(root, rows, f, intent)?
         "ok"
-    } else if intent.op == "discover" { directory(root, rows, intent, now)? }
-    else { signal_state(root, rows, intent, now)? }
+    } else if intent.op == "discover" { directory(rows, intent) }
+    else if intent.op == "login" || intent.op == "check" { "ok" } else { "ready" }
     let response = signed(sk, "TA1|$account|$state|$request")?
     let fields = response.split("|")
     std.enc.hex_str(seal_for(intent.mine[4..68], "$account|$state|${fields[fields.len() - 1]}")?)

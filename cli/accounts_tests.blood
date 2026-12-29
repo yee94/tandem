@@ -18,7 +18,7 @@ test "sealed messages require the intended key and reject damage or plaintext" {
     }
 }
 
-test "discovery excludes self and other accounts, expires offers and never creates trust" {
+test "discovery excludes self and other accounts, returns active account members" {
     provide { std.sys.Host, Windows, Sodium } {
         assert Sodium.init() >= 0
         let tmp = std.r#test.TempDir.with_prefix("tdaccounts")?
@@ -33,11 +33,7 @@ test "discovery excludes self and other accounts, expires offers and never creat
         let rows: Vec<str> = ["studio $a", "studio $b", "other $c"]
         let now: i64 = 1800000000000000000
         let scan = Intent { account: "studio", mine: a.clone(), peer: "-", op: "discover", issued: now }
-        assert directory(root, rows, scan, now)? == "new $b"
-        let offer = Intent { account: "studio", mine: b.clone(), peer: a.clone(), op: "pair", issued: now }
-        assert signal_state(root, rows, offer, now)? == "offer"
-        assert directory(root, rows, scan, now)? == "received $b"
-        assert directory(root, rows, scan, now + 601000000000)? == "new $b"
+        assert directory(rows, scan) == "ready $b"
         assert (try enroll(root, rows, "other", b)).is_err()
     }
 }

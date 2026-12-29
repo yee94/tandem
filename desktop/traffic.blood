@@ -28,7 +28,7 @@ priv fn traffic_kind(kind: str) -> str {
         "pair" => "设备配对"
         "forget" => "解除配对"
         "desktop" => "桌面授权"
-        "status" => "配对核验"
+        "status" => "设备核验"
         "transfer" => "设备传输"
         _ => "未知请求"
     }

@@ -1,0 +1,139 @@
+namespace tandem
+
+priv struct HostWorker { card: str, connected: bool = false, log: str = "" }
+
+priv fn stop_host_child(move child: std.sys.IoChild) needs { std.sys.Process } {
+    child.close_stdin()
+    if std.os.macos() && (child.wait_within(1500000000) ?? .None).is_some() {
+        let _ = std.sys.IoChild.close_exit(move child) ?? .Unknown
+    } else { child.abort() }
+}
+
+priv fn active_devices(root: str) -> Vec<str> needs { Windows, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, Sodium } fails { std.sys.IoError } {
+    let lock = lock_store(root)?
+    defer std.sys.Fs.close_quiet(move lock)
+    let seed = read_seed(root)?
+    defer Sodium.clear(mut seed)
+    let pk = Vec.filled<u8>(32, 0)
+    let sk = Vec.filled<u8>(64, 0)
+    defer Sodium.clear(mut sk)
+    if Sodium.derive(mut pk, mut sk, seed) != 0 { fail refused() }
+    account_cards(authorize(root, local_card(pk)?, sk, "discover", "-")?)?
+}
+
+priv fn host_devices(attached: bool, udp_enabled: bool) -> u8 needs { Windows, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Poll, std.sys.Net, std.sys.Stdio, Sodium } fails { std.sys.IoError } {
+    let root = client_root()?
+    let cli = std.sys.Process.self_path()?
+    let login = std.sys.Fs.stat("$root/login")?
+    let port = std.sys.Env.var("TANDEM_SOCKS_PORT") ?? "17890"
+    let listener = std.sys.Net.listen(local_port(port)?, std.sys.ListenOptions { backlog: 64 })?
+    defer std.sys.Net.close_quiet(move listener)
+    let workers = Vec.new_linear<std.sys.IoChild>()
+    defer Vec.drain_with<std.sys.IoChild>(move workers, |move child: std.sys.IoChild| { child.abort() })
+    let outlets = Vec.new<Outlet>()
+    let sockets = Vec.new_linear<std.os.Fd>()
+    defer Vec.drain_with<std.os.Fd>(move sockets, |move fd: std.os.Fd| { std.sys.Net.close_quiet(move fd) })
+    let ended = Vec.new<bool>()
+    let buf = std.bytes.Bytes.with_capacity(WIRE)
+    let events = Vec.new<std.sys.PollEvent>()
+    let children = Vec.new_linear<std.sys.IoChild>()
+    defer Vec.drain_with<std.sys.IoChild>(move children, |move child: std.sys.IoChild| { stop_host_child(move child) })
+    let running = Vec.new<HostWorker>()
+    let cards = Vec.new<str>()
+    let scan: u64 = 0
+    let check: u64 = 0
+    loop {
+        if std.perf.now_ns() >= check {
+            if check == 0 { std.sys.Stdio.write_out("ready\n")? }
+            check = std.perf.now_ns()+2000000000
+            if std.sys.Fs.stat("$root/login")? != login { return 0 }
+            if std.perf.now_ns() >= scan {
+                cards = active_devices(root) ?? []
+                scan = std.perf.now_ns()+15000000000
+            }
+            let i = running.len()
+            while i > 0 {
+                i -= 1
+                let result: std.Result<std.sys.IoChild,std.NotFound> = try children.swap_remove(i)
+                let .Ok(child) = move result else { fail refused() }
+                let worker = running.swap_remove(i) catch { _ => { child.abort(); fail refused() } }
+                if cards.contains(worker.card) && (child.try_wait() ?? .Some(.Unknown)).is_none() {
+                    let chunk = std.bytes.Bytes.with_capacity(256)
+                    if (child.read_stdout_within(mut chunk, 0) ?? 0) > 0 && !worker.connected {
+                        worker.log.push(chunk.to_str() ?? "")
+                        worker.connected = worker.log.contains("connected\n") || worker.log.contains("screen\n")
+                    }
+                    children.push_linear(move child)
+                    running.push(move worker)
+                } else { stop_host_child(move child) }
+            }
+            for card in cards {
+                let waiting = false
+                let active = 0u64
+                for worker in running {
+                    if worker.card != card { continue }
+                    if worker.connected { active += 1 } else { waiting = true }
+                }
+                if waiting || active >= 4 { continue }
+                let cmd = std.sys.command(cli)
+                cmd.args = ["link", "host", card.clone(), "--attached"]
+                if !udp_enabled { cmd.args.push("--no-udp") }
+                let opts = std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Null, own_group: false, reset_sigpipe: true }
+                let result: std.Result<std.sys.IoChild,std.sys.IoError> = try std.sys.spawn_io(cmd, opts)
+                if move result is .Ok(child) {
+                    children.push_linear(move child)
+                    running.push(HostWorker { card: card.clone() })
+                }
+            }
+        }
+        let poll = std.sys.Poll.open()?
+        defer { std.sys.Poll.close(mut poll) ?? () }
+        let read = std.sys.Interest.of(.Readable)
+        if attached && !std.os.windows() { std.sys.Poll.register(mut poll, 0, std.sys.Token { raw: 1 }, read)? }
+        if ended.len() < 512 { watch(mut poll, listener, 2, read)? }
+        for j in 0..ended.len() { if !ended[j] { watch(mut poll, sockets.view_linear()[j], j+3, read)? } }
+        events.clear()
+        let _ = std.sys.Poll.wait(mut poll, mut events, .Some(2000000000))?
+        for event in events {
+            if event.token.raw == 1 { return 0 }
+            if event.token.raw == 2 {
+                let k = outlets.len()
+                while k > 0 {
+                    k -= 1
+                    let result: std.Result<std.sys.IoChild,std.NotFound> = try workers.swap_remove(k)
+                    let .Ok(child) = move result else { fail refused() }
+                    let item = outlets.swap_remove(k) catch { _ => { child.abort(); fail refused() } }
+                    if cards.contains(item.card) && (child.try_wait() ?? .Some(.Unknown)).is_none() {
+                        workers.push_linear(move child)
+                        outlets.push(move item)
+                    } else { child.abort() }
+                }
+                let app = std.sys.Net.accept_nonblocking(listener)?
+                let attempt: std.Result<std.os.Fd,std.sys.IoError> = try dispatch_socks(app, cards, cli, udp_enabled, mut workers, mut outlets)
+                if move attempt is .Ok(fd) {
+                    sockets.push_linear(move app)
+                    sockets.push_linear(move fd)
+                    ended.push(false)
+                    ended.push(false)
+                } else { std.sys.Net.close_quiet(move app) }
+                continue
+            }
+            let j = event.token.raw-3
+            let other = if j%2 == 0 { j+1 } else { j-1 }
+            if ended[j] { continue }
+            ended[j] = forward_local(sockets.view_linear()[j], sockets.view_linear()[other], mut buf) catch {
+                std.sys.IoError { .. } => { ended[other] = true; true }
+            }
+        }
+        let j = ended.len()
+        while j > 0 {
+            j -= 2
+            if ended[j] && ended[j+1] {
+                for index in [j+1,j] {
+                    close_at(mut sockets,index)
+                    let _ = ended.swap_remove(index) catch { _ => fail refused() }
+                }
+            }
+        }
+    }
+}

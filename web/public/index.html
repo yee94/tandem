@@ -38,7 +38,7 @@
         <header><h1>账号管理</h1></header>
         <form id="connection" class="panel">
           <h2>开通账号</h2>
-          <p>每位用户只需开通一次。在自己的设备上使用同一行登录信息，登录后自行确认配对。</p>
+          <p>每位用户只需开通一次。在自己的设备上使用同一行登录信息，登录后自动发现同账号设备。</p>
           <label>账号名<input id="username" required maxlength="32" pattern="[a-z0-9]+(-+[a-z0-9]+)*" autocomplete="off" list="known" placeholder="例如 studio"></label>
           <label>服务器公钥<code id="pin"></code></label>
           <label>客户端使用的 HTTPS 地址<input id="url" type="url" required maxlength="256" placeholder="https://auth.example.com/account"></label>
@@ -53,7 +53,7 @@
   <dialog id="editor"><form id="change">
     <h2 id="title"></h2>
     <label>账号名<input id="account" required maxlength="32" pattern="[a-z0-9]+(-+[a-z0-9]+)*" placeholder="例如 studio" list="known"></label><datalist id="known"></datalist>
-    <label>设备配对卡<textarea id="card" required rows="3" maxlength="160" placeholder="td1.公钥.设备名"></textarea></label>
+    <label>设备标识<textarea id="card" required rows="3" maxlength="160" placeholder="td1.公钥.设备名"></textarea></label>
     <p id="hint"></p>
     <footer><button id="cancel" type="button">取消</button><button id="confirm" class="primary"></button></footer>
   </form></dialog>

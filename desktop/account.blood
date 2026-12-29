@@ -36,41 +36,34 @@ priv fn login_device(mut s: AppState, path: str, url: str, pin: str) -> std.Resu
     private_action(path, ["login"], line)
 }
 
-pub struct AccountDevice {
-    pub card: PairCard
-    pub state: str
-}
-
-priv fn parse_directory(raw: str) -> Option<Vec<AccountDevice>> {
-    let devices = Vec.new<AccountDevice>()
+priv fn parse_directory(raw: str) -> Option<Vec<PairCard>> {
+    let devices = Vec.new<PairCard>()
     for row in raw.trim().lines() {
         let fields = row.split(" ")
         if fields.len() != 2 || devices.len() >= 256 { return .None }
         let .Ok(card) = parse_card(fields[1]) else { return .None }
         let state = fields[0]
         if state != "new" && state != "sent" && state != "received" && state != "ready" { return .None }
-        devices.push(AccountDevice { card: move card, state: state.clone() })
+        devices.push(move card)
     }
     .Some(move devices)
 }
 
-priv fn finish_discovery(mut s: AppState, result: Option<Vec<AccountDevice>>) {
+priv fn finish_discovery(mut s: AppState, result: Option<Vec<PairCard>>) {
     s.scanning = false
+    s.peers = []
     if result is .Some(list) {
-        s.directory = list.clone()
-        s.directory_ready = true
+        s.peers = list.clone()
         s.peers_error = .None
         if s.device_page * 10 >= list.len() { s.device_page = 0 }
     } else {
-        s.directory = []
-        s.directory_ready = false
         s.peers_error = .Some("暂时无法核验同账号设备，请检查登录状态并刷新。")
     }
 }
 
 // Drain the CLI pipe between frames so a slow network never blocks the device page.
 priv fn scan_devices(move job: Option<std.sys.IoChild>, mut buffer: std.bytes.Bytes, mut s: AppState) -> Option<std.sys.IoChild> from {} needs { std.sys.Process } {
-    let active = s.account.is_some() && s.nav is .Devices && s.modal is .None
+    let active = s.account.is_some() && (s.nav is .Devices || s.nav is .Domains) && s.modal is .None
     if !active || s.scan_due {
         if move job is .Some(child) { child.abort() }
         s.scanning = false

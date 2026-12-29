@@ -19,9 +19,19 @@ priv fn screen_role(mode: str) -> u32 {
     }
 }
 
+// The host chooses privacy mode locally. Both peers sign the negotiated scope
+// before the session can reach Screen.open or accept any input.
+priv fn select_screen(mut s: PeerSession, hello: Vec<str>) fails { std.sys.IoError } {
+    if hello.is_empty() || hello[0].len() != 64 { fail refused() }
+    if hello.len() == 1 { return }
+    if !std.os.macos() || !s.auto || s.sending || s.service != "host-v1" || s.screen != 0 || hello.len() != 2 || hello[1] != "screen-v1" { fail refused() }
+    s.screen = screen_role("curtain")
+}
+
 priv struct ScreenSession {
     viewer: bool = false
     started: bool = false
+    received_frame: bool = false
     inbox: transport.ScreenInbox = transport.ScreenInbox {}
     decoder: transport.Decoder = transport.Decoder {}
     request_key: bool = false
@@ -58,7 +68,10 @@ priv fn screen_receive(mut s: ScreenSession, packet: [u8]) needs { Screen } fail
             match s.decoder.receive(seq,(b[5]&1) != 0) {
                 .RequestKey => { s.request_key = true }
                 .Skip => {}
-                .Show => { if Screen.apply(b) != 1 { fail refused() } }
+                .Show => {
+                    if Screen.apply(b) != 1 { fail refused() }
+                    s.received_frame = true
+                }
             }
         } else if b[0] == 14 {
             let keyboard = transport.ScreenKeyboard {}
@@ -66,7 +79,10 @@ priv fn screen_receive(mut s: ScreenSession, packet: [u8]) needs { Screen } fail
             for chunk in keyboard.edit(text,false) {
                 if Screen.apply(chunk) != 1 { fail refused() }
             }
-        } else if Screen.apply(b) != 1 { fail refused() }
+        } else {
+            if Screen.apply(b) != 1 { fail refused() }
+            if b[0] == 1 { s.received_frame = true }
+        }
     }
     s.started = true
     s.inbox.bytes.clear()

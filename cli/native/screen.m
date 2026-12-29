@@ -1,9 +1,11 @@
 // One authenticated link per process. Only the main thread touches AppKit.
 #import "capture.m"
 #import <stdatomic.h>
+#import <sys/file.h>
 
 static uint32_t role;
 static void *capture;
+static int displayLock = -1;
 static atomic_bool ended, ready, needSync;
 static atomic_uchar codecReady;
 static BOOL streaming;
@@ -213,6 +215,11 @@ int32_t td_screen_open(uint32_t mode, const uint8_t *name, size_t len) {
         role = mode;
         if (role == 4) viewer(host);
         else {
+            // Several authenticated peers can reach this machine concurrently.
+            // Only one process may change the display topology at a time.
+            NSString *directory = [NSHomeDirectory() stringByAppendingPathComponent:@".tandem"];
+            displayLock = open(directory.fileSystemRepresentation,O_RDONLY|O_DIRECTORY|O_CLOEXEC|O_NOFOLLOW);
+            if (displayLock < 0 || flock(displayLock,LOCK_EX|LOCK_NB) != 0) return 0;
             uint8_t screen=0, input=0;
             tandem_rd_check_permissions(&screen,&input);
             if (!screen || !input) {
@@ -325,6 +332,7 @@ void td_screen_close(void) {
     @autoreleasepool {
         ended = true;
         if (capture) { tandem_rd_session_stop(capture); capture = NULL; }
+        if (displayLock >= 0) { close(displayLock); displayLock = -1; }
         if (sharing) [NSStatusBar.systemStatusBar removeStatusItem:sharing];
         [surface setSurfaceActive:NO]; [surface flushSurface]; [window close];
         [queue removeAllObjects];

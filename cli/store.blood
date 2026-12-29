@@ -67,27 +67,10 @@ priv fn read_seed(root: str) -> Vec<u8> needs { Windows, std.sys.Fs, Sodium } fa
     move seed
 }
 
-priv fn peers(root: str) -> Vec<str> needs { Windows, std.sys.Fs } fails { std.sys.IoError } {
-    let path = "$root/peers"
-    if !std.sys.Fs.exists(path)? { return [] }
-    let bytes = read_private(path, 65536)?
-    let text = std.text.from_utf8_slice(bytes) ?? "!"
-    let entries = text.lines()
-    if entries.len() > 256 { fail refused() }
-    for entry in entries {
-        if !valid_card(entry) { fail refused() }
-    }
-    move entries
-}
-
 priv fn conflicts(entries: Vec<str>, card: str) -> bool {
     for entry in entries {
         if entry == card { continue }
         if entry[4..68] == card[4..68] || std.text.lower(entry[69..entry.len()]) == std.text.lower(card[69..card.len()]) { return true }
     }
     false
-}
-
-priv fn save_peers(root: str, entries: Vec<str>) needs { std.sys.Fs } fails { std.sys.IoError } {
-    std.sys.write_text("$root/peers", std.text.join(entries, "\n"))?
 }

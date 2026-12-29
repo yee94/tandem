@@ -9,7 +9,7 @@ priv fn draw_domains(s: AppState, t: shadcn.Theme, sc: SemanticColors, mut v: ui
     let end = std.num.min<u64>(matches.len(), first + DOMAINS_PER_PAGE)
     v.col("domains", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.xy(margin, 0.0) }) { mut v =>
         v.row("toolbar", ui.Box { h: .Fixed { pt: 72.0 }, align: .Center, gap: 12.0, pad: ui.Insets { top: 6.0 } }) { mut v =>
-            shadcn.text(mut v, "title", if b.paired_only { "已配对服务" } else { "域名分配" }, t, 23.0, ui.FACE_SEMIBOLD, t.foreground)
+            shadcn.text(mut v, "title", if b.remote_only { "同账号服务" } else { "域名分配" }, t, 23.0, ui.FACE_SEMIBOLD, t.foreground)
             v.col("find", ui.Box { w: .Fill, h: .Hug, align: .End }) { mut v =>
                 if !b.rows.is_empty() {
                     let search = v.style(ui.Style {
@@ -35,7 +35,7 @@ priv fn draw_domains(s: AppState, t: shadcn.Theme, sc: SemanticColors, mut v: ui
                     }
                 }
             }
-            if b.paired_only {
+            if b.remote_only {
                 shadcn.button(mut v, "all", "全部域名", shadcn.ButtonProps { variant: .Secondary }, t, .SelectNav { tab: .Domains })
             } else {
                 shadcn.button(mut v, "add", "分配域名", shadcn.ButtonProps { icon: "plus", disabled: !b.problem.is_empty() }, t, .Domain(.New))
@@ -44,13 +44,26 @@ priv fn draw_domains(s: AppState, t: shadcn.Theme, sc: SemanticColors, mut v: ui
         v.scroll("scroll", ui.Box.fill()) { mut v =>
             v.col("body", ui.Box { w: .Fill, h: .Hug, gap: 12.0, pad: ui.Insets { top: 14.0, bottom: 22.0 } }) { mut v =>
                 draw_feedback_strip(s, t, sc, mut v)
+                if s.identity is .Some(me) {
+                    shadcn.text(mut v, "local_domain", "${me.host}.tandem  ·  本机", t, 14.0, ui.FACE_MEDIUM, t.muted_foreground)
+                }
+                for i in 0..s.peers.len() {
+                    let peer = s.peers[i]
+                    v.row_ix(i, ui.Box { h: .Hug, align: .Center, justify: .SpaceBetween }) { mut v =>
+                        shadcn.text(mut v, "machine", "${peer.host}.tandem", t, 15.0, ui.FACE_SEMIBOLD, t.foreground)
+                        v.row("actions", ui.Box { w: .Hug, h: .Hug, gap: 8.0 }) { mut v =>
+                            shadcn.button(mut v, "ports", if s.access.active && s.access.peer == peer.raw { "管理端口" } else { "端口配置" }, shadcn.ButtonProps { variant: .Outline, size: .Sm }, t, .ConfigurePorts(peer.clone()))
+                            shadcn.button(mut v, "access", "访问", shadcn.ButtonProps { size: .Sm }, t, .ConnectDevice(peer.clone()))
+                        }
+                    }
+                }
                 if !b.problem.is_empty() {
                     shadcn.para(mut v, "load_error", b.problem, t, 14.0, ui.FACE_MEDIUM, t.foreground)
                     shadcn.button(mut v, "retry", "重新加载", shadcn.ButtonProps { variant: .Secondary, icon: "arrow.clockwise" }, t, .RefreshAll)
                 } else if b.rows.is_empty() {
                     v.col("empty", ui.Box { h: .Fixed { pt: 320.0 }, align: .Center, justify: .Center, gap: 14.0 }) { mut v =>
                         shadcn.icon(mut v, "globe", "globe", 40.0, t.primary)
-                        shadcn.text(mut v, "none", if b.paired_only { "已配对设备还没有配置服务" } else { "还没有分配域名" }, t, 20.0, ui.FACE_SEMIBOLD, t.foreground)
+                        shadcn.text(mut v, "none", if b.remote_only { "同账号设备还没有配置服务" } else { "还没有自定义域名" }, t, 20.0, ui.FACE_SEMIBOLD, t.foreground)
                         shadcn.text(mut v, "start", "选择设备，填写服务地址和域名。", t, 13.0, ui.FACE_REGULAR, t.muted_foreground)
                     }
                 } else {
@@ -88,7 +101,7 @@ priv fn draw_domains(s: AppState, t: shadcn.Theme, sc: SemanticColors, mut v: ui
 priv fn draw_domain_line(b: DomainBoard, index: Option<u64>, compact: bool, t: shadcn.Theme, sc: SemanticColors, mut v: ui.View<Msg>) {
     let header = index.is_none()
     let service: ui.Sizing = .Fixed { pt: if compact { 70.0 } else { 102.0 } }
-    let device: ui.Sizing = .Fixed { pt: if compact { 92.0 } else { 114.0 } }
+    let device: ui.Sizing = .Fixed { pt: if compact { 112.0 } else { 136.0 } }
     let line = v.style(ui.Style {
         hover_bg: if header { .None } else { .Some(sc.surface_hover) }
         pad: ui.Insets.xy(if compact { 12.0 } else { 18.0 }, if header { 10.0 } else { 8.0 })
@@ -109,7 +122,10 @@ priv fn draw_domain_line(b: DomainBoard, index: Option<u64>, compact: bool, t: s
                 shadcn.button(mut v, "copy", if copied { "已复制" } else { "复制 ${r.name}" }, shadcn.ButtonProps { variant: .Ghost, size: .IconXs, icon: if copied { "checkmark" } else { "doc.on.doc" } }, t, .Domain(.Copy(ix)))
             }
             let value = v.style(ui.Style { font: t.font(13.5, ui.FACE_REGULAR), color: .Some(t.foreground) })
-            v.text_box("device", r.device.host, device, .Hug, value)
+            v.row("device", ui.Box { w: device, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                draw_device_illustration(mut v, "icon", r.device.host, if compact { 16.0 } else { 18.0 }, t.foreground, t.muted_foreground, t.primary)
+                v.text_box("host", r.device.host, .Fill, .Hug, value)
+            }
             let address = v.style(ui.Style { font: t.font(12.5, ui.FACE_REGULAR), color: .Some(t.foreground) })
             v.text_box("url", r.target.url, .Fill, .Hug, address)
             shadcn.button(mut v, "edit", "编辑 ${r.name}", shadcn.ButtonProps { variant: .Ghost, size: .IconSm, icon: "pencil" }, t, .Domain(.Edit(ix)))

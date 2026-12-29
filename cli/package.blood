@@ -2,7 +2,7 @@ Package {
     name: "tandem"
     entry: "tandem.main"
     deps: [Dep { name: "routes", caps: [] }, Dep { name: "record", caps: [] }, Dep { name: "transport", caps: [] }]
-    version: "0.2.1"
+    version: "0.2.2"
     ffi: Ffi {
         symbols: ["td_screen_open", "td_screen_pump", "td_screen_take", "td_screen_apply", "td_screen_resize", "td_screen_close",
             "sodium_init", "randombytes_buf", "sodium_memzero", "crypto_sign_seed_keypair", "crypto_sign_detached", "crypto_sign_verify_detached", "crypto_core_ed25519_is_valid_point", "crypto_generichash", "crypto_sign_ed25519_pk_to_curve25519", "crypto_sign_ed25519_sk_to_curve25519", "crypto_box_seal", "crypto_box_seal_open", "tandem_private_dir", "tandem_private_file", "GetSystemDirectoryW",

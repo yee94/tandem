@@ -1,29 +1,78 @@
 namespace tandem_ui
 
-test "native screen modes use the paired peer, respect UDP settings and never replace a live session" {
-    let empty = AppState {}
-    update_link(mut empty,.Screen("view"))
-    assert !empty.access.active
+test "quick access copies the domain and opens default HTTP without exposing port settings" {
+    let s = AppState { account: .Some("studio"), pending: .None, service_port: "39872", bind_port: "12000" }
+    let cmds = ui.Cmds.new<Msg>()
+    finish_discovery(mut s, parse_directory("ready $SAMPLE_PEER_CARD"))
+    let scene = ui.Scene.open<Msg>(1280u64,740.0,580.0)
+    let shell = ui.FakeShell {}
+    reduce(mut s,.ConnectDevice(s.peers[0].clone()),mut cmds)
+    assert s.modal is .Access { .. }
+    let _ = scene.step_outline_with(s,mut shell,ui.OutlineText {},draw_app)
+    let body = ui.key("root").child("access").child("center").child("content").child("body")
+    let heading = body.child("heading").child("title")
+    assert scene.rect_of(heading.child("title")).is_some()
+    assert scene.rect_of(heading.child("description")).is_none() && scene.rect_of(body.child("ports")).is_none()
+    let actions = body.child("actions")
+    scene.input_with(mut s,.Activate { id: actions.child("copy") },draw_app,workspace_input)
+    let .CopyDomain { name } = take_pending(mut s) else { assert false; return }
+    assert name == "studio-mini.tandem"
     if std.os.macos() {
-        let .Ok(peer) = parse_card(SAMPLE_PEER_CARD) else { assert false; return }
-        let s = AppState { account: .Some("studio"), peers: [peer.clone()], udp_enabled: false }
-        let cmds = ui.Cmds.new<Msg>()
-        reduce(mut s,.ConnectDevice(peer.clone()),mut cmds)
-        for mode in ["extend","curtain","blackout"] {
-            reduce(mut s,.Link(.Screen(mode.clone())),mut cmds)
-            assert s.sharing.args == ["link",mode.clone(),SAMPLE_PEER_CARD,"5900","--no-udp","--attached"]
-            reduce(mut s,.Link(.Screen("extend")),mut cmds)
-            assert s.sharing.args[1] == mode
-            reduce(mut s,.Link(.Stop { share: true }),mut cmds)
-        }
-        reduce(mut s,.Link(.Screen("view")),mut cmds)
-        assert s.access.args[1] == "view"
-        link_output(mut s.access,"screen\n")
-        assert s.access.status == "远程桌面已连接"
-        s.peers = []
-        reduce(mut s,.Link(.Screen("extend")),mut cmds)
-        assert !s.sharing.active
+        let _ = scene.step_outline_with(s,mut shell,ui.OutlineText {},draw_app)
+        let .Some(copy) = scene.rect_of(actions.child("copy")) else { assert false; return }
+        let .Some(http) = scene.rect_of(actions.child("http")) else { assert false; return }
+        assert copy.w > 0.0 && http.w > 0.0 && copy.x+copy.w <= http.x && http.x+http.w <= 740.0
+        scene.input_with(mut s,.Activate { id: actions.child("http") },draw_app,workspace_input)
+        let .OpenWeb { url } = take_pending(mut s) else { assert false; return }
+        assert url == "http://studio-mini.tandem/" && s.modal is .None
     }
+}
+
+test "automatic machine domain opens the selected web service without a custom route" {
+    if !std.os.macos() { return }
+    let s = AppState { account: .Some("studio"), pending: .None, nav: .Domains }
+    let cmds = ui.Cmds.new<Msg>()
+    finish_discovery(mut s, parse_directory("ready $SAMPLE_PEER_CARD"))
+    let scene = ui.Scene.open<Msg>(1280u64, 740.0, 580.0)
+    let shell = ui.FakeShell {}
+    assert s.domains.rows.is_empty() && s.peers.len() == 1
+    reduce(mut s, .ConfigurePorts(s.peers[0].clone()), mut cmds)
+    assert s.modal is .Link { .. }
+    let _ = scene.step_outline_with(s, mut shell, ui.OutlineText {}, draw_app)
+    let body = ui.key("root").child("links").child("center").child("content").child("body")
+    scene.input_with(mut s, .Focus { id: body.child("ports").child("port").child("field") }, draw_app, workspace_input)
+    scene.input_with(mut s, .Commit { text: "39872" }, draw_app, workspace_input)
+    let _ = scene.step_outline_with(s, mut shell, ui.OutlineText {}, draw_app)
+    let actions = body.child("port_actions")
+    for scheme in ["http", "https"] {
+        let button = actions.child(scheme)
+        let .Some(rect) = scene.rect_of(button) else { assert false; return }
+        assert s.service_port == "39872"
+        assert rect.y + rect.h <= 580.0
+        assert rect.h > 0.0
+        scene.input_with(mut s, .Activate { id: button }, draw_app, workspace_input)
+        if scheme == "http" { assert s.pending is .OpenWeb { .. } }
+        let .OpenWeb { url } = take_pending(mut s) else { assert false; return }
+        assert url == "$scheme://studio-mini.tandem:39872/"
+        let _ = scene.step_outline_with(s, mut shell, ui.OutlineText {}, draw_app)
+    }
+}
+
+test "one click opens the account desktop without a dialog, port or host settings" {
+    let .Ok(peer) = parse_card(SAMPLE_PEER_CARD) else { assert false; return }
+    let s = AppState { peers: [peer.clone()], udp_enabled: false, pending: .None }
+    let cmds = ui.Cmds.new<Msg>()
+    reduce(mut s,.OpenDesktop(peer.clone()),mut cmds)
+    assert !s.remote_desktop.active
+    s.account = .Some("studio")
+    reduce(mut s,.OpenDesktop(peer.clone()),mut cmds)
+    assert s.modal is .None && s.pending is .None
+    assert s.remote_desktop.args == ["link","desktop",SAMPLE_PEER_CARD,"--no-udp","--attached"]
+    link_output(mut s.remote_desktop,"waiting\nlan\nscreen\n")
+    reduce(mut s,.OpenDesktop(peer.clone()),mut cmds)
+    assert s.remote_desktop.status == "远程桌面已连接"
+    reduce(mut s,.DisconnectDesktop,mut cmds)
+    assert !s.remote_desktop.active
 }
 
 priv fn check_route_filters(rows: Vec<TrafficItem>) {
@@ -51,21 +100,21 @@ priv fn check_route_filters(rows: Vec<TrafficItem>) {
     }
 }
 
-test "paired links validate ports, preserve split output and stop independently" {
+test "account links validate ports, preserve split output and stop independently" {
     let .Ok(peer) = parse_card(SAMPLE_PEER_CARD) else { assert false; return }
     let s = AppState { pending: .None, account: .Some("studio"), peers: [peer.clone()] }
     let cmds = ui.Cmds.new<Msg>()
-    reduce(mut s, .ConnectDevice(peer.clone()), mut cmds)
+    reduce(mut s, .ConfigurePorts(peer.clone()), mut cmds)
     assert s.modal is .Link { .. }
     for bad in ["", "0", "-1", "65536", "12:34", "00080"] { assert !valid_link_port(bad) }
-    reduce(mut s, .Link(.Start { share: true, desktop: false }), mut cmds)
-    assert !s.sharing.active
+    reduce(mut s, .Link(.Start), mut cmds)
+    assert !s.access.active
     reduce(mut s, .Link(.Service("3000")), mut cmds)
     reduce(mut s, .Link(.Bind("13000")), mut cmds)
-    reduce(mut s, .Link(.Start { share: false, desktop: false }), mut cmds)
-    assert s.access.args == ["link", "connect", SAMPLE_PEER_CARD, "3000", "13000", "--attached"]
-    reduce(mut s, .Link(.Start { share: true, desktop: true }), mut cmds)
-    assert s.sharing.args == ["link", "share", SAMPLE_PEER_CARD, if std.os.windows() { "3389" } else { "5900" }, "--attached"]
+    reduce(mut s, .Link(.Start), mut cmds)
+    assert s.access.args == ["link", "access", SAMPLE_PEER_CARD, "3000", "13000", "--attached"]
+    reduce(mut s, .OpenDesktop(peer.clone()), mut cmds)
+    assert s.remote_desktop.args == ["link", "desktop", SAMPLE_PEER_CARD, "--attached"]
     link_output(mut s.access, "waiting\ndirect\nloc")
     link_output(mut s.access, "al 13000\nrelay\n")
     assert s.access.status == "127.0.0.1:13000" && s.access.route == "中继"
@@ -77,12 +126,12 @@ test "paired links validate ports, preserve split output and stop independently"
         let .Some(rect) = scene.rect_of(dialog) else { assert false; return }
         assert rect.y >= 0.0 && rect.y+rect.h <= 580.0
         scene.input_with(mut s, .Activate { id: dialog.child("body").child("in").child("stop") }, draw_app, workspace_input)
-        assert !s.access.active && s.sharing.active
-        reduce(mut s, .Link(.Start { share: false, desktop: true }), mut cmds)
-        assert s.access.args[1] == "desktop"
+        assert !s.access.active && s.remote_desktop.active
+        reduce(mut s, .Link(.Start), mut cmds)
+        assert s.access.args[1] == "access"
     }
     reduce(mut s, .CloseModal, mut cmds)
-    assert s.access.active && s.sharing.active
+    assert s.access.active && s.remote_desktop.active
 }
 
 test "UDP preference affects new jobs only and LAN remains available" {
@@ -91,12 +140,13 @@ test "UDP preference affects new jobs only and LAN remains available" {
     let cmds = ui.Cmds.new<Msg>()
     assert s.udp_enabled
     reduce(mut s, .ToggleUdp, mut cmds)
-    reduce(mut s, .ConnectDevice(peer.clone()), mut cmds)
-    reduce(mut s, .Link(.Start { share: true, desktop: true }), mut cmds)
-    assert s.sharing.args.contains("--no-udp")
-    link_output(mut s.sharing,"lan\nconnected\n")
-    assert s.sharing.route == "局域网直连"
+    reduce(mut s, .ConfigurePorts(peer.clone()), mut cmds)
+    reduce(mut s, .OpenDesktop(peer.clone()), mut cmds)
+    assert s.remote_desktop.args.contains("--no-udp")
+    link_output(mut s.remote_desktop,"lan\nscreen\n")
+    assert s.remote_desktop.route == "局域网直连"
+    reduce(mut s,.Link(.Service("3000")),mut cmds)
     reduce(mut s, .ToggleUdp, mut cmds)
-    reduce(mut s, .Link(.Start { share: false, desktop: true }), mut cmds)
-    assert s.sharing.args.contains("--no-udp") && !s.access.args.contains("--no-udp")
+    reduce(mut s, .Link(.Start), mut cmds)
+    assert s.remote_desktop.args.contains("--no-udp") && !s.access.args.contains("--no-udp")
 }

@@ -28,22 +28,21 @@ pub enum NavTab {
 @derive(Eq, Show)
 pub enum ActiveModal {
     None
+    Access { pub card: PairCard }
     Link { pub card: PairCard }
-    PairDrawer
     DomainDrawer
     RemoveDomain
     JoinHelp
     ChangeServer
     ClearTraffic
     IdentityDetail
-    ConfirmPair { pub card: PairCard, pub verified: bool }
-    ConfirmForget { pub card: PairCard }
     ConfirmRevoke { pub card: PairCard }
     ConfirmLogout
 }
 
 @derive(Eq, Show)
 pub enum PendingAction {
+    OpenWeb { pub url: str }
     CopyAgent
     Revoke { pub card: str }
     CheckUpdate
@@ -59,25 +58,19 @@ pub enum PendingAction {
     CopyDomain { pub name: str }
     CopyIdentity { pub card: str }
     PasteIntoLoginField
-    PasteIntoPairField
-    Inbox
     Login { pub url: str, pub pin: str }
     Whoami
     Logout
-    Pair { pub card: str }
     CheckPeer { pub card: str, pub host: str }
-    Forget { pub card: str }
-    OpenDesktop { pub card: str, pub host: str }
 }
 
 pub enum Msg {
     Link(LinkMsg)
     ScanDevices
     DevicesPage(u64)
-    PairDevice(PairCard)
     CheckDevice(PairCard)
     ConnectDevice(PairCard)
-    ForgetDevice(PairCard)
+    ConfigurePorts(PairCard)
     RevokeDevice(PairCard)
     ConfirmRevokeSubmit
     CopyAgent
@@ -109,32 +102,20 @@ pub enum Msg {
     RefreshWhoami
     RequestLogout
     ConfirmLogoutSubmit
-    PastePairFromClipboard
-    ReadInbox
-    ClearPairInput
-    PairInputChanged { pub change: ui.FieldChange }
-    OpenPairConfirm
-    CheckInputCard
-    TogglePairVerified
-    ConfirmPairSubmit
     CheckPeer { pub index: u64 }
-    RequestForget { pub index: u64 }
-    ConfirmForgetSubmit
     CloseModal
-    OpenDesktop { pub index: u64 }
+    OpenDesktop(PairCard)
+    DisconnectDesktop
     SelectNav { pub tab: NavTab }
-    OpenPairDrawer
     OpenIdentityDetail
 }
 
 pub struct AppState {
-    pub sharing: LinkJob = LinkJob {}
+    pub remote_desktop: LinkJob = LinkJob {}
     pub access: LinkJob = LinkJob {}
     pub service_port: str = ""
     pub bind_port: str = ""
     pub credential: str = ""
-    pub directory: Vec<AccountDevice> = []
-    pub directory_ready: bool = false
     pub device_page: u64 = 0
     pub scan_due: bool = false
     pub scanning: bool = false
@@ -158,7 +139,6 @@ pub struct AppState {
     pub domains: DomainBoard = DomainBoard {}
     pub server: ServerSettings = ServerSettings {}
     pub traffic: TrafficBoard = TrafficBoard {}
-    pub pair_input: ui.TextField = ui.TextField {}
     pub last_check_card: Option<str> = .None
     pub last_check_code: Option<str> = .None
     pub modal: ActiveModal = .None
@@ -176,8 +156,8 @@ pub fn AppState.initial() -> AppState {
     }
 }
 
-/// 判断给定卡串是否已存在于已配对清单中。
-pub fn has_paired_card(peers: [PairCard], raw: str) -> bool {
+/// 判断给定卡串是否已存在于同账号清单中。
+pub fn has_account_device(peers: [PairCard], raw: str) -> bool {
     for i in 0..peers.len() {
         if peers[i].raw == raw {
             return true
@@ -186,7 +166,7 @@ pub fn has_paired_card(peers: [PairCard], raw: str) -> bool {
     false
 }
 
-/// 判断给定卡串是否与本机公开配对卡相同。
+/// 判断给定卡串是否与本机公开设备标识相同。
 pub fn is_local_card(identity: Option<PairCard>, raw: str) -> bool {
     match identity {
         .Some(local) => local.raw == raw
@@ -224,20 +204,20 @@ pub fn reduce(mut s: AppState, move msg: Msg, mut _cmds: ui.Cmds<Msg>) {
         }
         .ScanDevices => { if !s.scanning && s.pending is .None && s.modal is .None { s.scan_due = true } }
         .DevicesPage(page) => { s.device_page = page }
-        .PairDevice(card) => {
-            if !is_local_card(s.identity, card.raw) && s.account.is_some() {
-                s.modal = .ConfirmPair { card: move card, verified: false }
-            }
-        }
         .CheckDevice(card) => { s.pending = .CheckPeer { card: card.raw, host: card.host } }
         .ConnectDevice(card) => {
-            if has_paired_card(s.peers, card.raw) && s.account.is_some() {
+            if has_account_device(s.peers, card.raw) && s.account.is_some() {
+                s.domains.copied = ""
+                s.modal = .Access { card: move card }
+            }
+        }
+        .ConfigurePorts(card) => {
+            if has_account_device(s.peers, card.raw) && s.account.is_some() {
                 s.service_port = ""
                 s.bind_port = ""
                 s.modal = .Link { card: move card }
             }
         }
-        .ForgetDevice(card) => { s.modal = .ConfirmForget { card: move card } }
         .RevokeDevice(card) => { s.modal = .ConfirmRevoke { card: move card } }
         .ConfirmRevokeSubmit => {
             if s.modal is .ConfirmRevoke { card } {
@@ -282,7 +262,7 @@ pub fn reduce(mut s: AppState, move msg: Msg, mut _cmds: ui.Cmds<Msg>) {
                 return
             }
             s.copied_recently = false
-            s.busy_label = "正在刷新本机配对卡、账号状态与已配对清单…"
+            s.busy_label = "正在刷新本机设备标识、账号状态与同账号清单…"
             s.pending = .RefreshAll
         }
         .CopyIdentity => {
@@ -291,7 +271,7 @@ pub fn reduce(mut s: AppState, move msg: Msg, mut _cmds: ui.Cmds<Msg>) {
             } else {
                 s.notice = .Some(Notice {
                     tone: .Danger
-                    title: "暂无可复制的本机配对卡"
+                    title: "暂无可复制的本机设备标识"
                     detail: "请先确认同目录 CLI 可用并成功读取本机身份。"
                 })
             }
@@ -333,78 +313,8 @@ pub fn reduce(mut s: AppState, move msg: Msg, mut _cmds: ui.Cmds<Msg>) {
         .ConfirmLogoutSubmit => {
             if s.modal is .ConfirmLogout {
                 s.modal = .None
-                s.busy_label = "正在退出登录并清理本地配对…"
+                s.busy_label = "正在退出登录并清理本地数据…"
                 s.pending = .Logout
-            }
-        }
-        .PastePairFromClipboard => {
-            s.pending = .PasteIntoPairField
-        }
-        .ReadInbox => { s.pending = .Inbox }
-        .ClearPairInput => {
-            s.pair_input.set("")
-            s.copied_recently = false
-        }
-        .PairInputChanged { change } => {
-            let _ = s.pair_input.apply_change(change)
-        }
-        .OpenPairConfirm => {
-            match parse_card(s.pair_input.value) {
-                .Ok(card) => {
-                    if is_local_card(s.identity, card.raw) {
-                        s.notice = .Some(Notice {
-                            tone: .Warn
-                            title: "无需与本机配对"
-                            detail: "输入的配对卡与本机公开配对卡相同，请粘贴对端设备的配对卡。"
-                        })
-                    } else {
-                        s.modal = .ConfirmPair { card: move card, verified: false }
-                    }
-                }
-                .Err(err) => {
-                    s.notice = .Some(Notice {
-                        tone: .Warn
-                        title: "配对卡格式未通过校验"
-                        detail: card_error_text(err)
-                    })
-                }
-            }
-        }
-        .CheckInputCard => {
-            match parse_card(s.pair_input.value) {
-                .Ok(card) => {
-                    s.busy_label = "正在在线确认 ${card.host} 同账号并生成对照短码…"
-                    s.pending = .CheckPeer { card: card.raw, host: card.host }
-                }
-                .Err(err) => {
-                    s.notice = .Some(Notice {
-                        tone: .Warn
-                        title: "配对卡格式未通过校验"
-                        detail: card_error_text(err)
-                    })
-                }
-            }
-        }
-        .TogglePairVerified => {
-            if s.modal is .ConfirmPair { card, verified } {
-                s.modal = .ConfirmPair { card: card.clone(), verified: !verified }
-            }
-        }
-        .ConfirmPairSubmit => {
-            if s.modal is .ConfirmPair { card, verified } {
-                if !verified {
-                    s.notice = .Some(Notice {
-                        tone: .Warn
-                        title: "请先勾选核验确认"
-                        detail: "请确认已通过可信渠道核对对端主机名与公钥指纹，再完成配对。"
-                    })
-                } else {
-                    let raw = card.raw.clone()
-                    let host = card.host.clone()
-                    s.modal = .None
-                    s.busy_label = "正在通过 CLI 校验同账号并导入对端配对卡（$host）…"
-                    s.pending = .Pair { card: raw }
-                }
             }
         }
         .CheckPeer { index } => {
@@ -414,45 +324,27 @@ pub fn reduce(mut s: AppState, move msg: Msg, mut _cmds: ui.Cmds<Msg>) {
                 s.pending = .CheckPeer { card: peer.raw, host: peer.host }
             }
         }
-        .RequestForget { index } => {
-            if index < s.peers.len() {
-                s.modal = .ConfirmForget { card: s.peers[index].clone() }
-            }
-        }
-        .ConfirmForgetSubmit => {
-            if s.modal is .ConfirmForget { card } {
-                let raw = card.raw.clone()
-                let host = card.host.clone()
-                s.modal = .None
-                s.busy_label = "正在解除与 $host 的本地配对…"
-                s.pending = .Forget { card: raw }
-            }
-        }
         .CloseModal => {
             if s.modal is .DomainDrawer | .RemoveDomain { s.domains.draft = DomainDraft {} }
             s.modal = .None
         }
-        .OpenDesktop { index } => {
-            if index < s.peers.len() {
-                let peer = s.peers[index].clone()
-                s.busy_label = "正在校验账号并打开 ${peer.host} 的桌面连接…"
-                s.pending = .OpenDesktop { card: peer.raw, host: peer.host }
-            }
+        .OpenDesktop(peer) => {
+            if s.account.is_none() || !has_account_device(s.peers,peer.raw) || s.remote_desktop.active { return }
+            s.notice = .None
+            s.remote_desktop = link_job(peer,["link","desktop",peer.raw.clone()],s.udp_enabled)
         }
+        .DisconnectDesktop => { s.remote_desktop = LinkJob {} }
         .SelectNav { tab } => {
             if (s.nav is .Settings) || (tab is .Settings) { s.login_input.set(""); s.credential = "" }
-            if tab is .Devices { s.scan_due = true }
+            if tab is .Devices || tab is .Domains { s.scan_due = true }
             s.nav = tab
             s.notice = .None
             if tab is .Domains {
-                s.domains.paired_only = false
+                s.domains.remote_only = false
                 s.pending = .Domains { args: ["domain", "list"] }
             }
             if tab is .Settings { s.pending = .LoadSettings }
             if tab is .Traffic { s.pending = .Traffic { clear: false } }
-        }
-        .OpenPairDrawer => {
-            s.modal = .PairDrawer
         }
         .OpenIdentityDetail => {
             s.modal = .IdentityDetail
@@ -470,7 +362,7 @@ pub fn apply_copy_result(mut s: AppState, ok: bool) {
         s.copied_recently = true
         s.notice = .Some(Notice {
             tone: .Ok
-            title: "已复制本机公开配对卡"
+            title: "已复制本机公开设备标识"
             detail: "可交给管理员在服务端绑定账号，或通过可信渠道发送给同账号对端核验。"
         })
     } else {
@@ -478,7 +370,7 @@ pub fn apply_copy_result(mut s: AppState, ok: bool) {
         s.notice = .Some(Notice {
             tone: .Danger
             title: "写入系统剪贴板失败"
-            detail: "未能将本机配对卡写入剪贴板，请稍后重试或手动选中复制。"
+            detail: "未能将本机设备标识写入剪贴板，请稍后重试或手动选中复制。"
         })
     }
 }
@@ -531,51 +423,8 @@ pub fn apply_paste_login_result(mut s: AppState, content: Option<str>) {
     }
 }
 
-/// 将剪贴板读取结果回写到配对卡输入框。
-pub fn apply_paste_pair_result(mut s: AppState, content: Option<str>) {
-    match content {
-        .Some(raw) => {
-            let trimmed = raw.trim()
-            if trimmed.is_empty() {
-                s.notice = .Some(Notice {
-                    tone: .Warn
-                    title: "剪贴板为空"
-                    detail: "未在剪贴板中读取到文本内容。"
-                })
-            } else {
-                s.pair_input.set(trimmed)
-                match parse_card(trimmed) {
-                    .Ok(card) => {
-                        s.notice = .Some(Notice {
-                            tone: .Info
-                            title: "已粘贴对端配对卡（${card.host}）"
-                            detail: "请核对下方主机名与公钥指纹，再点击「核验并配对…」。"
-                        })
-                    }
-                    .Err(err) => {
-                        s.notice = .Some(Notice {
-                            tone: .Warn
-                            title: "已粘贴内容，但格式不符合配对卡规范"
-                            detail: card_error_text(err)
-                        })
-                    }
-                }
-            }
-        }
-        .None => {
-            s.notice = .Some(Notice {
-                tone: .Warn
-                title: "未能读取系统剪贴板"
-                detail: "剪贴板当前没有可用文本，也可以直接在输入框中按 Cmd+V 粘贴。"
-            })
-        }
-    }
-}
-
-/// 刷新本机配对卡、已登录账号状态与本地已配对清单（真实调用同目录 CLI）。
+/// 刷新本机设备标识、已登录账号状态与本地同账号清单（真实调用同目录 CLI）。
 pub fn execute_refresh(mut s: AppState) needs { std.sys.Process, std.sys.Fs } {
-    s.directory = []
-    s.directory_ready = false
     s.scan_due = true
     s.busy_label = ""
     let previous = s.account.clone()
@@ -628,17 +477,22 @@ pub fn execute_refresh(mut s: AppState) needs { std.sys.Process, std.sys.Fs } {
         }
     }
 
-    match cli_list(cli_path) {
-        .Ok(list) => {
-            s.peers = move list
-            s.peers_error = .None
-        }
-        .Err(err) => {
-            let msg = cli_error_message(err)
-            s.peers = []
-            s.peers_error = .Some(msg.clone())
-            if first_err is .None {
-                first_err = .Some(msg)
+    if s.account.is_none() {
+        s.peers = []
+        s.peers_error = .None
+    } else {
+        match cli_list(cli_path) {
+            .Ok(list) => {
+                s.peers = move list
+                s.peers_error = .None
+            }
+            .Err(err) => {
+                let msg = cli_error_message(err)
+                s.peers = []
+                s.peers_error = .Some(msg.clone())
+                if first_err is .None {
+                    first_err = .Some(msg)
+                }
             }
         }
     }
@@ -674,23 +528,8 @@ pub fn execute_cli_action(mut s: AppState, move action: PendingAction) needs { s
         .LoadSettings => load_settings(mut s)
         .ApplyServer { url, pin } => apply_server(mut s, url, pin)
         .Traffic { clear } => load_traffic(mut s, clear)
-        .Revoke { .. } | .CopyAgent | .OpenDeployment | .OpenTrial | .CheckUpdate | .CopyServer | .CopyDomain { .. } | .CopyIdentity { .. } | .PasteIntoLoginField | .PasteIntoPairField => {
+        .OpenWeb { .. } | .Revoke { .. } | .CopyAgent | .OpenDeployment | .OpenTrial | .CheckUpdate | .CopyServer | .CopyDomain { .. } | .CopyIdentity { .. } | .PasteIntoLoginField => {
             s.busy_label = ""
-        }
-        .Inbox => {
-            let .Some(path) = s.cli_path else { return }
-            match run_cli_action(path, "读取邀请", ["inbox"], 10000000000) {
-                .Ok(text) => {
-                    if text.trim() == "none" {
-                        s.notice = .Some(Notice { tone: .Info, title: "暂无新邀请", detail: "对端发送的配对邀请保留十分钟。" })
-                    } else {
-                        apply_paste_pair_result(mut s, .Some(text.trim()))
-                        s.copied_recently = false
-                        s.modal = .PairDrawer
-                    }
-                }
-                .Err(e) => s.notice = .Some(Notice { tone: .Warn, title: "无法读取邀请", detail: cli_error_message(e) })
-            }
         }
         .Login { url, pin } => {
             s.busy_label = ""
@@ -720,7 +559,7 @@ pub fn execute_cli_action(mut s: AppState, move action: PendingAction) needs { s
                         s.notice = .Some(Notice {
                             tone: .Ok
                             title: "账号登录成功（$verified_acct）"
-                            detail: "已核验服务端公钥与设备归属；同一账号下的设备现可配对并交接屏幕共享。"
+                            detail: "已核验服务端公钥与设备归属；同账号设备可直接访问。"
                         })
                     } else {
                         s.notice = .Some(Notice {
@@ -805,48 +644,13 @@ pub fn execute_cli_action(mut s: AppState, move action: PendingAction) needs { s
                     s.notice = .Some(Notice {
                         tone: .Ok
                         title: "已退出登录"
-                        detail: "已清空本机配对、域名配置与流量日志。"
+                        detail: "已清空本机域名配置与流量日志。"
                     })
                 }
                 .Err(err) => {
                     s.notice = .Some(Notice {
                         tone: .Danger
                         title: "退出登录失败"
-                        detail: cli_error_message(err)
-                    })
-                }
-            }
-        }
-        .Pair { card } => {
-            s.busy_label = ""
-            let cli_path = match resolve_sibling_cli() {
-                .Ok(p) => p
-                .Err(err) => {
-                    let msg = cli_error_message(err)
-                    s.cli_path = .None
-                    s.cli_error = .Some(msg.clone())
-                    s.notice = .Some(Notice { tone: .Danger, title: "配对失败", detail: msg })
-                    return
-                }
-            }
-            s.cli_path = .Some(cli_path.clone())
-            s.cli_error = .None
-            match cli_pair(cli_path, card) {
-                .Ok(message) => {
-                    s.pair_input.set("")
-                    execute_refresh(mut s)
-                    if s.peers_error is .None {
-                        s.notice = .Some(Notice {
-                            tone: .Ok
-                            title: "设备配对"
-                            detail: message.trim()
-                        })
-                    }
-                }
-                .Err(err) => {
-                    s.notice = .Some(Notice {
-                        tone: .Danger
-                        title: "导入对端配对卡失败"
                         detail: cli_error_message(err)
                     })
                 }
@@ -885,75 +689,6 @@ pub fn execute_cli_action(mut s: AppState, move action: PendingAction) needs { s
                 }
             }
         }
-        .Forget { card } => {
-            s.busy_label = ""
-            let cli_path = match resolve_sibling_cli() {
-                .Ok(p) => p
-                .Err(err) => {
-                    let msg = cli_error_message(err)
-                    s.cli_path = .None
-                    s.cli_error = .Some(msg.clone())
-                    s.notice = .Some(Notice { tone: .Danger, title: "解除配对失败", detail: msg })
-                    return
-                }
-            }
-            s.cli_path = .Some(cli_path.clone())
-            s.cli_error = .None
-            match cli_forget(cli_path, card) {
-                .Ok(_) => {
-                    if s.last_check_card is .Some(prev) && prev == card {
-                        s.last_check_card = .None
-                        s.last_check_code = .None
-                    }
-                    execute_refresh(mut s)
-                    if s.peers_error is .None {
-                        s.notice = .Some(Notice {
-                            tone: .Ok
-                            title: "已解除配对"
-                            detail: "该设备已从本地信任清单移除。"
-                        })
-                    }
-                }
-                .Err(err) => {
-                    execute_refresh(mut s)
-                    s.notice = .Some(Notice {
-                        tone: .Danger
-                        title: "解除配对失败"
-                        detail: cli_error_message(err)
-                    })
-                }
-            }
-        }
-        .OpenDesktop { card, host } => {
-            s.busy_label = ""
-            let cli_path = match resolve_sibling_cli() {
-                .Ok(p) => p
-                .Err(err) => {
-                    let msg = cli_error_message(err)
-                    s.cli_path = .None
-                    s.cli_error = .Some(msg.clone())
-                    s.notice = .Some(Notice { tone: .Danger, title: "无法交接屏幕共享", detail: msg })
-                    return
-                }
-            }
-            s.cli_path = .Some(cli_path.clone())
-            s.cli_error = .None
-            match cli_desktop(cli_path, card) {
-                .Ok(_) => {
-                    s.notice = .Some(Notice {
-                        tone: .Ok
-                        title: if std.os.windows() { "已启动远程桌面（$host）" } else { "已交接系统屏幕共享（$host）" }
-                        detail: "请在系统窗口核对目标主机并独立完成认证。"
-                    })
-                }
-                .Err(err) => {
-                    s.notice = .Some(Notice {
-                        tone: .Danger
-                        title: "无法打开桌面连接（$host）"
-                        detail: cli_error_message(err)
-                    })
-                }
-            }
-        }
+
     }
 }

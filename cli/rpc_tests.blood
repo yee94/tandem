@@ -27,12 +27,12 @@ test "RPC restricts the method set, binds response ids and rejects invalid param
         let card = "td1.${std.enc.hex_str(Vec.filled<u8>(32, 1))}.dev"
         for (method, params, code) in [
             ("server.init", "{}", -32601i32), ("login", "{}", -32601), ("desktop", "{}", -32601),
-            ("device.list", "{\"write\":true}", -32602), ("device.pair", "{\"card\":\"$card\"}", -32602),
+            ("device.list", "{\"write\":true}", -32602), ("device.pair", "{\"card\":\"$card\"}", -32601),
             ("domain.add", "{\"card\":\"$card\",\"url\":\"3456\",\"name\":\"app\",\"service\":\"Web\",\"keep_query\":1}", -32602),
             ("domain.edit", "{\"card\":\"$card\",\"url\":\"3456\",\"name\":\"app\",\"service\":\"Web\"}", -32602),
             ("domain.remove", "{\"id\":\"short\"}", -32602),
-            ("device.forget", "{\"card\":\"bad\"}", -32602),
-            ("device.pair", "{\"card\":\"$card\",\"confirmed_code\":\"bad\"}", -32602),
+            ("device.forget", "{\"card\":\"bad\"}", -32601),
+            ("device.pair", "{\"card\":\"$card\",\"confirmed_code\":\"bad\"}", -32601),
         ] {
             let text = std.json.encode(RpcRequest { jsonrpc: "2.0", id: "\"trace-7\"", method: method.clone(), params: params.clone() })
             let .Ok(reply) = try std.json.decode<RpcReply>(rpc_dispatch(session, text)) else { assert false; return }

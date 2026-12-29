@@ -51,7 +51,7 @@ HEALTHCHECK --interval=15s --timeout=4s --start-period=4s CMD curl -qfsS --max-t
 CMD ["/bin/sh", "/opt/tandem/start.sh"]
 
 FROM runtime AS relay
-LABEL org.opencontainers.image.description="Tandem account and pairing invitation relay"
+LABEL org.opencontainers.image.description="Tandem account and device directory"
 COPY --from=build /out/authority.cgi /opt/tandem/authority.cgi
 COPY relay/httpd.conf /opt/tandem/httpd.conf
 HEALTHCHECK --interval=30s --timeout=5s --start-period=5s --retries=3 \

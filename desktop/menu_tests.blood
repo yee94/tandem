@@ -27,8 +27,8 @@ test "menu counts only new requests, including duplicates, rotation and clear" {
 test "menu services exclude local and unpaired entries" {
     let .Ok(peer) = parse_card(SAMPLE_PEER_CARD) else { assert false; return }
     let .Ok(rows) = parse_domains("0123456789abcdef0123456789abcdef\tLocal\t$SAMPLE_LOCAL_CARD\t3000\tlocal.tandem\n1123456789abcdef0123456789abcdef\tWeb\t$SAMPLE_PEER_CARD\t5173\tweb.tandem") else { assert false; return }
-    assert paired_services(rows, []).is_empty()
-    let paired = paired_services(rows, [peer])
+    assert remote_services(rows, []).is_empty()
+    let paired = remote_services(rows, [peer])
     assert paired.len() == 1 && paired[0].service == "Web"
 }
 
@@ -43,9 +43,9 @@ test "menu opens paired services on page one and the sidebar restores all domain
     }
     s.domains.search.set("old")
     s.domains.page = 3
-    open_paired_services(mut s)
-    assert s.nav is .Domains && s.domains.paired_only
+    open_remote_services(mut s)
+    assert s.nav is .Domains && s.domains.remote_only
     assert s.domains.page == 0 && s.domains.search.value.is_empty()
     reduce(mut s, .SelectNav { tab: .Domains }, mut cmds)
-    assert !s.domains.paired_only
+    assert !s.domains.remote_only
 }

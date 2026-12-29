@@ -19,7 +19,7 @@ export function directory(sql) {
     return run('SELECT name FROM accounts WHERE public=?', key)[0].name
   }
 
-  function handle({ op, account, mine, target, stamp, prove, reply }, now) {
+  function handle({ op, account, mine, target, stamp, prove, reply }) {
     const key = deviceKey(mine)
     const [device] = run('SELECT * FROM devices WHERE key=?', key)
     if (op === 'login') {
@@ -52,32 +52,15 @@ export function directory(sql) {
       return respond('ok')
     }
     requireValid(member)
-    const links = run(`SELECT * FROM links WHERE (a=? OR b=?) AND (ready OR created>=?) ORDER BY created`, mine, mine, now - 600000)
-    const other = link => link.a === mine ? link.b : link.a
-    const states = new Map(links.map(link => [other(link), link.ready ? 'ready' : link.sender === mine ? 'sent' : 'received']))
-    if (op === 'discover' || op === 'inbox') {
+    if (op === 'discover') {
       requireValid(target === '-')
-      if (op === 'inbox') return respond(links.find(link => !link.ready && link.sender !== mine)?.sender ?? 'none')
       const peers = run('SELECT card FROM devices WHERE name=? AND card<>?', account, mine)
-      return respond(peers.map(({ card }) => `${states.get(card) ?? 'new'} ${card}`).join('\n'))
+      return respond(peers.map(({ card }) => `ready ${card}`).join('\n'))
     }
     requireValid(target !== mine && run('SELECT 1 FROM devices WHERE name=? AND card=?', account, target).length)
     if (op === 'check') return respond('ok')
-    const state = states.get(target)
-    if (op === 'desktop' || op === 'relay') {
-      requireValid(state === 'ready')
-      return respond('ready')
-    }
-    requireValid(op === 'pair' || op === 'forget')
-    advance()
-    const [a, b] = [mine, target].sort()
-    if (op === 'forget') {
-      run('DELETE FROM links WHERE a=? AND b=?', a, b)
-      return respond('off')
-    }
-    const ready = state === 'received' || state === 'ready'
-    run('INSERT OR REPLACE INTO links VALUES (?,?,?,?,?)', a, b, mine, Number(ready), now)
-    return respond(ready ? 'ready' : 'offer')
+    requireValid(op === 'desktop' || op === 'relay')
+    return respond('ready')
   }
   return { register, handle }
 }

@@ -1,0 +1,60 @@
+namespace tandem
+
+priv struct Outlet { card: str, port: str }
+
+// The port comes from the authenticated channel worker, never from a network peer.
+priv fn outlet(cli: str, card: str, udp: bool, mut workers: Vec<std.sys.IoChild>, mut outlets: Vec<Outlet>) -> str needs { std.sys.Process } fails { std.sys.IoError } {
+    for item in outlets { if item.card == card { return item.port.clone() } }
+    let cmd = std.sys.command(cli)
+    cmd.args = ["link", "socks", card.clone(), "0", "--attached"]
+    if !udp { cmd.args.push("--no-udp") }
+    let opts = std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Null, own_group: false, reset_sigpipe: true }
+    let child = std.sys.spawn_io(cmd, opts)?
+    errdefer child.abort()
+    let log = std.bytes.Bytes.with_capacity(256)
+    let until = std.perf.now_ns()+12000000000
+    while log.len() < 256 {
+        let now = std.perf.now_ns()
+        if now >= until || child.read_stdout_within(mut log, until-now)? == 0 { fail refused() }
+        let text = log.to_str() ?? ""
+        if !text.ends_with("\n") { continue }
+        for line in text.lines() {
+            if !line.starts_with("local ") { continue }
+            let port = line[6..line.len()].clone()
+            let _ = local_port(port)?
+            outlets.push(Outlet { card: card.clone(), port: port.clone() })
+            workers.push_linear(move child)
+            return move port
+        }
+    }
+    fail refused()
+}
+
+priv fn dispatch_socks(app: std.os.Fd, cards: Vec<str>, cli: str, udp: bool, mut workers: Vec<std.sys.IoChild>, mut outlets: Vec<Outlet>) -> std.os.Fd from {} needs { std.sys.Process, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    let request = std.bytes.Bytes.with_capacity(260)
+    let domain = socks_request(app, mut request)?
+    let card = ""
+    for peer in cards { if machine_domain(peer) == domain { card = peer.clone(); break } }
+    if card.is_empty() { socks_reply(app, 2)?; fail refused() }
+    errdefer { socks_reply(app, 4) ?? () }
+    let port = outlet(cli, card, udp, mut workers, mut outlets)?
+    let fd = dial(local_port(port)?)?
+    errdefer std.sys.Net.close_quiet(move fd)
+    let until = std.perf.now_ns()+1000000000
+    write_all(fd, [5u8,1,0], until)?
+    let hello = std.bytes.Bytes.with_capacity(2)
+    read_exact(fd, mut hello, 2, until)?
+    if !std.bytes.eq(hello, [5u8,0]) { fail refused() }
+    write_all(fd, request, until)?
+    move fd
+}
+
+priv fn forward_local(src: std.os.Fd, dst: std.os.Fd, mut buf: std.bytes.Bytes) -> bool needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    buf.clear()
+    if std.sys.Net.recv_upto(src, mut buf, WIRE)? == 0 {
+        std.sys.Net.shutdown_write(dst)?
+        return true
+    }
+    write_all(dst, buf, std.perf.now_ns()+HELLO_LIMIT)?
+    false
+}

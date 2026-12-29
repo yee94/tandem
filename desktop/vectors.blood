@@ -34,30 +34,40 @@ priv fn draw_rounded_box(
     c.quad_bezier(spt(x0, y0 + r, scale), spt(x0, y0, scale), spt(x0 + r, y0, scale), st)
 }
 
-priv fn ascii_lower_contains(haystack: str, needle: str) -> bool {
-    let hlen = haystack.len()
-    let nlen = needle.len()
-    if nlen == 0u64 || nlen > hlen {
-        return false
-    }
-    for i in 0..(hlen - nlen + 1u64) {
-        let matched = for j in 0..nlen {
-            let hb = haystack.byte(i + j)
-            let h_low = if hb >= 65u8 && hb <= 90u8 { hb + 32u8 } else { hb }
-            if h_low != needle.byte(j) {
-                break false
-            }
-        } else {
-            true
-        }
-        if matched {
-            return true
-        }
-    }
-    false
+@derive(Copy, Eq)
+pub enum DeviceIcon {
+    Terminal
+    Windows
+    Mini
+    Studio
+    Display
+    Laptop
 }
 
-/// 根据主机名形态绘制对应的设备矢量微插画（MacBook / Mac mini / Mac Studio / Display）。
+priv fn device_icon(host: str) -> DeviceIcon {
+    let name = std.text.lower(host)
+    for part in name.split("-") {
+        if part.contains("linux") || part.starts_with("ubuntu") || part.starts_with("debian") || part.starts_with("fedora") || part.starts_with("centos") { return .Terminal }
+        if part.starts_with("windows") || part == "win" || part.starts_with("win10") || part.starts_with("win11") { return .Windows }
+    }
+    if name.contains("mini") || name.contains("nuc") || name.contains("box") { return .Mini }
+    if name.contains("studio") || name.contains("server") || name.contains("tower") { return .Studio }
+    if name.contains("imac") || name.contains("display") || name.contains("desktop") { return .Display }
+    .Laptop
+}
+
+test "device icons distinguish platform hints and Mac form factors" {
+    assert device_icon("Dev-Linux") is .Terminal
+    assert device_icon("Ubuntu-server") is .Terminal
+    assert device_icon("desktop-WIN11") is .Windows
+    assert device_icon("Studio-mini") is .Mini
+    assert device_icon("Mac-Studio") is .Studio
+    assert device_icon("iMac") is .Display
+    assert device_icon("MacBook-Air") is .Laptop
+    assert device_icon("darwin") is .Laptop
+}
+
+/// 根据主机名中的系统或机型信息绘制设备矢量微插画。
 pub fn draw_device_illustration(
     mut v: ui.View<Msg>,
     key: str,
@@ -67,9 +77,7 @@ pub fn draw_device_illustration(
     muted: ui.Color,
     accent: ui.Color,
 ) {
-    let is_mini = ascii_lower_contains(host, "mini") || ascii_lower_contains(host, "nuc") || ascii_lower_contains(host, "box")
-    let is_studio = ascii_lower_contains(host, "studio") || ascii_lower_contains(host, "server") || ascii_lower_contains(host, "tower")
-    let is_display = ascii_lower_contains(host, "imac") || ascii_lower_contains(host, "display") || ascii_lower_contains(host, "desktop")
+    let icon = device_icon(host)
     let scale = size / 24.0
     let sw = std.num.max<f32>(1.4, 1.65 * scale)
     let thin = std.num.max<f32>(1.1, 1.25 * scale)
@@ -79,7 +87,12 @@ pub fn draw_device_illustration(
         let sub = round_stroke(muted, thin)
         let acc = round_stroke(accent, sw)
 
-        if is_mini {
+        if icon is .Terminal {
+            draw_rounded_box(mut c, 2.5, 4.0, 19.0, 16.0, 2.5, scale, st)
+            c.line(spt(7.0, 9.0, scale), spt(10.0, 12.0, scale), acc)
+            c.line(spt(10.0, 12.0, scale), spt(7.0, 15.0, scale), acc)
+            c.line(spt(13.0, 15.0, scale), spt(17.0, 15.0, scale), acc)
+        } else if icon is .Mini {
             // Mac mini 极简圆角小主机
             draw_rounded_box(mut c, 3.0, 8.5, 18.0, 8.0, 2.4, scale, st)
             // 顶部高光线
@@ -89,20 +102,25 @@ pub fn draw_device_illustration(
             c.line(spt(10.0, 14.0, scale), spt(12.0, 14.0, scale), sub)
             // 右侧状态指示点
             c.arc(spt(17.5, 14.0, scale), 0.9 * scale, 0.0, 6.283185, acc)
-        } else if is_studio {
+        } else if icon is .Studio {
             // Mac Studio 立体主机轮廓
             draw_rounded_box(mut c, 4.5, 4.5, 15.0, 14.5, 2.6, scale, st)
             c.line(spt(4.8, 9.0, scale), spt(19.2, 9.0, scale), sub)
             c.line(spt(7.5, 14.8, scale), spt(11.5, 14.8, scale), sub)
             c.line(spt(13.2, 14.8, scale), spt(14.6, 14.8, scale), sub)
             c.arc(spt(17.0, 14.8, scale), 0.9 * scale, 0.0, 6.283185, acc)
-        } else if is_display {
+        } else if icon is .Display || icon is .Windows {
             // iMac / 显示器轮廓
             draw_rounded_box(mut c, 2.5, 3.5, 19.0, 13.0, 2.0, scale, st)
             c.line(spt(9.5, 16.5, scale), spt(8.5, 20.5, scale), st)
             c.line(spt(14.5, 16.5, scale), spt(15.5, 20.5, scale), st)
             c.line(spt(7.0, 20.5, scale), spt(17.0, 20.5, scale), st)
-            c.quad_bezier(spt(6.0, 12.2, scale), spt(10.5, 8.2, scale), spt(17.5, 11.4, scale), acc)
+            if icon is .Windows {
+                c.line(spt(12.0, 4.0, scale), spt(12.0, 16.0, scale), acc)
+                c.line(spt(3.0, 10.0, scale), spt(21.0, 10.0, scale), acc)
+            } else {
+                c.quad_bezier(spt(6.0, 12.2, scale), spt(10.5, 8.2, scale), spt(17.5, 11.4, scale), acc)
+            }
         } else {
             // MacBook 笔记本极简线稿
             draw_rounded_box(mut c, 4.0, 4.5, 16.0, 11.2, 1.8, scale, st)

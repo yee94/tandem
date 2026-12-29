@@ -35,6 +35,7 @@ pub fn valid(b: [u8]) -> bool {
     let n = b.len - HEADER
     let id = std.bytes.load_u32_le(b, 5)
     if kind == DATA { return id != 0 && n > 0 }
+    if kind == OPEN && n == 2 { return id != 0 && (b[9] != 0 || b[10] != 0) }
     if kind >= OPEN && kind <= RESET { return id != 0 && n == 0 }
     if id != 0 { return false }
     if kind == PROBE || kind == ECHO { return n == 16 }

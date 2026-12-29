@@ -70,7 +70,7 @@ void tandem_menu_rate(uint64_t up, uint64_t down) {
     @autoreleasepool {
         NSString *send = rate(up), *receive = rate(down);
         item.button.image = menuImage(send, receive);
-        NSString *label = [NSString stringWithFormat:@"Tandem · 上传 %@ · 下载 %@ · 查看已配对服务", send, receive];
+        NSString *label = [NSString stringWithFormat:@"Tandem · 上传 %@ · 下载 %@ · 查看同账号服务", send, receive];
         item.button.toolTip = label;
         item.button.accessibilityLabel = label;
     }

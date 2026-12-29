@@ -1,7 +1,7 @@
 namespace tandem
 
 priv fn domain_help() -> str {
-    "本机域名配置  tandem domain list | add NAME CARD URL DOMAIN | edit ID NAME CARD URL DOMAIN | remove ID | preview DOMAIN PATH\n添加和编辑支持  [--rewrite FROM TO] [--drop-query]"
+    "设备域名  tandem domain machines\n本机域名配置  tandem domain list | add NAME CARD URL DOMAIN | edit ID NAME CARD URL DOMAIN | remove ID | preview DOMAIN PATH\n添加和编辑支持  [--rewrite FROM TO] [--drop-query]"
 }
 
 // Local HTTP names are configuration only. No DNS changes, listeners or forwarding.
@@ -112,14 +112,20 @@ priv fn change_domains(rows: Vec<str>, args: Vec<str>) -> std.Result<Vec<str>, s
     .Ok(move next)
 }
 
-priv fn domain_command(args: Vec<str>, root: str, mine: str, sk: [u8], entries: Vec<str>) -> u8 needs { Windows, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock, Sodium } fails { std.sys.IoError } {
-    match domain_result(args, root, mine, sk, entries)? {
+priv fn domain_command(args: Vec<str>, root: str, mine: str, sk: [u8]) -> u8 needs { Windows, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock, Sodium } fails { std.sys.IoError } {
+    if args.len() == 2 && args[1] == "machines" {
+        let devices = account_cards(authorize(root, mine, sk, "discover", "-")?)?
+        let _ = print_line("${machine_domain(mine)} $mine")?
+        for device in devices { let _ = print_line("${machine_domain(device)} $device")? }
+        return 0
+    }
+    match domain_result(args, root, mine, sk)? {
         .Err(msg) => error(msg)
         .Ok(text) => if text.is_empty() { 0 } else { print_line(text)? }
     }
 }
 
-priv fn domain_result(args: Vec<str>, root: str, mine: str, sk: [u8], entries: Vec<str>) -> std.Result<str, str> needs { Windows, std.sys.Fs, std.sys.Process, std.sys.Clock, Sodium } fails { std.sys.IoError } {
+priv fn domain_result(args: Vec<str>, root: str, mine: str, sk: [u8]) -> std.Result<str, str> needs { Windows, std.sys.Fs, std.sys.Process, std.sys.Clock, Sodium } fails { std.sys.IoError } {
     let op = args.get_cloned(1) ?? ""
     let listing = op == "list" && args.len() == 2
     let preview = op == "preview" && args.len() == 4
@@ -131,10 +137,16 @@ priv fn domain_result(args: Vec<str>, root: str, mine: str, sk: [u8], entries: V
         }
     }
     let target = if op == "add" { args[3].clone() } else if op == "edit" { args[4].clone() } else { mine.clone() }
+    if op == "add" || op == "edit" {
+        let domain = canonical_domain(args[if op == "add" { 5u64 } else { 6u64 }])
+        if domain == machine_domain(mine) || (try resolve_machine(authorize(root, mine, sk, "discover", "-")?, domain)).is_ok() {
+            return .Err("该域名已自动分配给设备，请使用其他服务域名。")
+        }
+    }
     if target == mine {
         if (try authorize(root, mine, sk, "login", "-")).is_err() { return .Err("账号核验失败，请刷新后重试。") }
-    } else if !entries.contains(target) || (authorize(root, mine, sk, "relay", target) ?? "") != "ready" {
-        return .Err("无法确认双方配对，请检查设备与账号服务。")
+    } else if (authorize(root, mine, sk, "relay", target) ?? "") != "ready" {
+        return .Err("无法确认设备归属，请检查设备与账号服务。")
     }
     if preview {
         let name = canonical_domain(args[2])

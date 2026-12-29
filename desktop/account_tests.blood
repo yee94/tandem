@@ -11,15 +11,18 @@ test "login credentials stay outside displayed and saved server information" {
     assert s.credential.is_empty() && s.login_input.value.is_empty()
 }
 
-test "discovery presents invites without granting desktop trust" {
+test "discovery refreshes access and removes missing devices" {
     let s = AppState { pending: .None, account: .Some("studio") }
     let cmds = ui.Cmds.new<Msg>()
-    finish_discovery(mut s, parse_directory("received $SAMPLE_PEER_CARD\n"))
-    assert s.directory.len() == 1 && s.peers.is_empty()
-    reduce(mut s, .ConnectDevice(s.directory[0].card.clone()), mut cmds)
+    finish_discovery(mut s, parse_directory("ready $SAMPLE_PEER_CARD\n"))
+    assert s.peers.len() == 1
+    reduce(mut s, .ConnectDevice(s.peers[0].clone()), mut cmds)
     assert s.pending is .None
-    reduce(mut s, .PairDevice(s.directory[0].card.clone()), mut cmds)
-    assert s.modal is .ConfirmPair { verified: false, .. }
+    assert s.modal is .Access { .. }
+    finish_discovery(mut s, parse_directory(""))
+    assert s.peers.is_empty()
+    reduce(mut s, .Link(.Web(false)), mut cmds)
+    assert s.pending is .None
     assert parse_directory("broken $SAMPLE_PEER_CARD").is_none()
     assert parse_directory("\n").is_some()
 }

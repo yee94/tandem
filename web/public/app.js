@@ -68,7 +68,7 @@ function edit(device) {
   el('account').value = device ? device.account : el('accounts').value
   el('card').value = device?.card || ''
   el('title').textContent = device ? `撤销 ${device.name} 的登记？` : '登记设备'
-  el('hint').textContent = device ? '这台设备将无法登录，与它相关的配对也会失效。' : '请与设备持有人核对主机名和公钥。填写新账号名即可首次登记。'
+  el('hint').textContent = device ? '这台设备将无法登录，设备访问权限也会失效。' : '请与设备持有人核对主机名和公钥。填写新账号名即可首次登记。'
   el('confirm').textContent = device ? '确认撤销' : '登记设备'
   el('confirm').classList.toggle('danger', !!device)
   el('editor').showModal()
@@ -97,7 +97,7 @@ function render() {
   for (const d of results) {
     const row = node('div',''), actions = node('div','')
     row.className = 'row'
-    const card = node('button','复制配对卡'), revoke = node('button','撤销')
+    const card = node('button','复制设备标识'), revoke = node('button','撤销')
     card.onclick = () => copy(d.card)
     revoke.className = 'remove'
     revoke.onclick = () => edit(d)

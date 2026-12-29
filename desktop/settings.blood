@@ -92,7 +92,7 @@ priv fn draw_settings(s: AppState, t: shadcn.Theme, sc: SemanticColors, mut v: u
                     v.row("menu", ui.Box { h: .Hug, style: group, align: .Center, gap: 12.0 }) { mut v =>
                         v.col("info", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
                             shadcn.text(mut v, "title", "在菜单栏显示 Tandem 速率", t, 14.0, ui.FACE_MEDIUM, t.foreground)
-                            shadcn.para(mut v, "detail", "统计账号请求与设备传输。点击菜单栏图标查看已配对服务。", t, 12.5, ui.FACE_REGULAR, t.muted_foreground)
+                            shadcn.para(mut v, "detail", "统计账号请求与设备传输。点击菜单栏图标查看同账号服务。", t, 12.5, ui.FACE_REGULAR, t.muted_foreground)
                         }
                         settings_switch(mut v, s.menu_enabled, t, "在菜单栏显示 Tandem 速率", .ToggleMenu)
                     }
@@ -104,7 +104,7 @@ priv fn draw_settings(s: AppState, t: shadcn.Theme, sc: SemanticColors, mut v: u
                 v.col("server", ui.Box { h: .Hug, gap: 14.0, style: group }) { mut v =>
                     v.row("head", ui.Box { h: .Hug, gap: 9.0, align: .Center }) { mut v =>
                         shadcn.icon(mut v, "icon", "server.rack", 18.0, t.primary)
-                        shadcn.para(mut v, "label", "账号认证与邀请中转", t, 16.0, ui.FACE_SEMIBOLD, t.foreground)
+                        shadcn.para(mut v, "label", "账号认证与设备发现", t, 16.0, ui.FACE_SEMIBOLD, t.foreground)
                         shadcn.button(mut v, "copy", if s.server.copied { "已复制" } else { "复制服务器信息" }, shadcn.ButtonProps { variant: .Ghost, size: .Sm, icon: "doc.on.doc", disabled: items.len() != 2 }, t, .CopyServer)
                     }
                     if items.len() == 2 {
@@ -183,7 +183,7 @@ priv fn draw_exchange(s: AppState, t: shadcn.Theme, sc: SemanticColors, mut v: u
 
 priv fn join_action(first: bool, t: shadcn.Theme, mut v: ui.View<Msg>) {
     let title = if first { "申请试用账号或联系管理员开户" } else { "在自己的设备上使用同一行登录信息" }
-    let hint = if first { "登录信息含密钥，请妥善保存，不要转发。" } else { "设备会自动加入，配对需双方确认。" }
+    let hint = if first { "登录信息含密钥，请妥善保存，不要转发。" } else { "同账号设备可通过主机名.tandem 访问本机 TCP 服务。" }
     v.row(if first { "send" } else { "receive" }, ui.Box { h: .Hug, align: .Center, gap: 10.0 }) { mut v =>
         shadcn.icon(mut v, "number", if first { "1.circle.fill" } else { "2.circle.fill" }, 21.0, t.primary)
         v.col("instructions", ui.Box { w: .Fill, h: .Hug, gap: 5.0 }) { mut v =>
@@ -196,7 +196,7 @@ priv fn join_action(first: bool, t: shadcn.Theme, mut v: ui.View<Msg>) {
 
 priv fn draw_server_modals(s: AppState, t: shadcn.Theme, sc: SemanticColors, mut v: ui.View<Msg>) {
     shadcn.alert_dialog(mut v, "change_server", s.modal is .ChangeServer, t, .CloseModal) { mut v =>
-        shadcn.dialog_header(mut v, "title", "切换账号服务器？", "新服务器验证通过后，将清空本机配对、域名配置和流量日志。请先核对服务器地址及公钥指纹。", t)
+        shadcn.dialog_header(mut v, "title", "切换账号服务器？", "新服务器验证通过后，将清空本机域名配置和流量日志。请先核对服务器地址及公钥指纹。", t)
         if parse_login_input(s.login_input.value) is .Ok(next) {
             shadcn.para(mut v, "destination", "${next.url}\n${short_fingerprint(next.pin)}", t, 13.5, ui.FACE_MEDIUM, t.primary)
         }

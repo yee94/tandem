@@ -57,13 +57,8 @@ for host in a b; do
 done
 a=$(client a identity)
 b=$(client b identity)
-test "$(client a discover)" = "new $b"
-test "$(client b discover)" = "new $a"
-client a pair "$b" >/dev/null
-test "$(client a discover)" = "sent $b"
-test "$(client b discover)" = "received $a"
-test "$(client b inbox)" = "$a"
-client b pair "$a" >/dev/null
+test "$(client a discover)" = "ready $b"
+test "$(client b discover)" = "ready $a"
 test "$(client a status "$b")" = ready
 docker rm -f "$name" >/dev/null
 start
@@ -134,13 +129,10 @@ done
 wait
 for i in 1 2 3 4; do test "$(cat "$tmp/http-$i")" = 403; done
 echo 'Automatic discovery and four multiplexed HTTP requests passed.'
-client b forget "$a" >/dev/null
-if client a send "$b" 127.0.0.1:38742 127.0.0.1:38741 </dev/null; then exit 1; fi
-test "$(client a discover)" = "new $b"
 new=$(admin rotate studio https://relay.example.org/account | sed "s|https://relay.example.org/account|$url|")
 if printf '%s\n' "$line" | client a revoke "$b" >/dev/null 2>&1; then exit 1; fi
 printf '%s\n' "$new" | client a revoke "$b" >/dev/null
 test -z "$(client a discover)"
 if printf '%s\n' "$new" | client b login >/dev/null 2>&1; then exit 1; fi
 if client b login "$url" "$pin" >/dev/null 2>&1; then exit 1; fi
-echo 'Relay registration, pairing, persistence and revocation passed.'
+echo 'Relay registration, automatic access, persistence and revocation passed.'

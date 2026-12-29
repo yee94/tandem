@@ -41,4 +41,6 @@ test "agent access starts disabled and only the signed-in settings page can requ
     let prompt = agent_prompt("/Apps/Alice's Tandem.app/Contents/MacOS/tandem")
     assert prompt.contains("'/Apps/Alice'\\''s Tandem.app/Contents/MacOS/tandem' rpc call rpc.info")
     assert prompt.contains("skills/tandem/SKILL.md")
+    assert prompt.contains("result.devices[].domain") && prompt.contains("socks5h://127.0.0.1:17890")
+    assert prompt.contains("domain.preview") && prompt.contains("只预览")
 }

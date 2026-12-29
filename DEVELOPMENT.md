@@ -6,17 +6,34 @@
 
 - `desktop/` 产出 `build/tandem-ui`，从同目录直接启动 `tandem` 命令行程序，使用参数数组和绝对路径。
 - `updater/` 产出 macOS 更新助手。它通过系统 curl 匿名读取 `releases/latest/download/macos.tsv`（版本号和 ZIP 的 `sha256:` 摘要，以制表符分隔），用 Blood `semver` 比较版本。用户确认后，助手从对应版本标签下载 ZIP，核对 SHA-256，在应用所在目录临时解压，验证 Developer ID 团队、应用标识、Gatekeeper 和版本，再原子交换目录。
-- `cli/` 产出客户端与管理端 `build/tandem` 和服务端 `build/authority.cgi`。卡格式固定为 `td1.<小写64位十六进制公钥>.<主机名>`，主机名只接受 1–63 个 ASCII 字母、数字、连字符，不能以连字符开头或结尾。仅允许短主机名。`pair` 双向确认前为待处理邀请，`list` 返回本机卡片记录，`inbox` 返回最早的有效待确认邀请或 `none`。`desktop` 在 macOS 上交给屏幕共享，在 Windows 上交给系统远程桌面。`demo` 运行本地合成帧实验。
+- `cli/` 产出客户端与管理端 `build/tandem` 和服务端 `build/authority.cgi`。卡格式固定为 `td1.<小写64位十六进制公钥>.<主机名>`，主机名只接受 1–63 个 ASCII 字母、数字、连字符，不能以连字符开头或结尾。仅允许短主机名。`list` 返回当前同账号设备标识。`desktop` 在 macOS 上交给屏幕共享，在 Windows 上交给系统远程桌面。`demo` 运行本地合成帧实验。
 - `lab/frames/` 包名 `frames`，实现独立的合成桌面帧编解码和基准测试。提供 `pub fn sample(index: u64) -> Vec<u8>` 固定 320×180 RGBA 合成桌面，`pub fn encode(previous: [u8], current: [u8]) -> Vec<u8>` 与 `pub fn decode(previous: [u8], packet: [u8]) -> Option<Vec<u8>>`，previous 为相同尺寸的 RGBA 缓冲，首帧全零。没有屏幕采集、键鼠注入或系统操作。
 - `lab/` 用于本地可重复的隔离测试，只处理生成的合成帧。没有任意数据转发、远程命令、隐蔽执行或修改系统安全设置的能力。
 
 项目仅在自有且授权的环境中使用。敏感数据不可进入版本库、测试夹具、输出或诊断。性能数据必须注明测量边界。
 
+## 设备发现与服务访问
+
+`discover` 返回同账号下的其他设备。`ready` 表示账号授权有效。`cli/devices.blood` 从设备标识生成小写的 `主机名.tandem`，按完整域名匹配。`tandem domain machines` 包含本机，RPC `device.list` 将本机放在 `local`，其他设备放在 `devices[]`。自定义别名不得占用设备域名。
+
+桌面端登录后启动 `tandem link up --attached`。无桌面环境使用 `tandem link up`。`cli/host.blood` 维护同账号目录和连接进程，`cli/gateway.blood` 根据 SOCKS5 请求选择设备，`cli/link_mux.blood` 在同一条加密通道中按流选择端口。详见 [TDP2](transport/README.md#设备域名与端口)。
+
+默认入口是 `127.0.0.1:17890`。Mac 的 HTTP 和 HTTPS 窗口使用独立的 WebKit 数据存储与代理配置。桌面应用不会修改系统代理、路由、全局 DNS 或 `hosts`。`domain.preview` 仅验证自定义 URL 重写。设备域名转发独立于 RPC 开关和自定义规则。
+
+`sh scripts/test.sh` 包含 `python3 relay/access.py`。测试使用临时账号和不同主机名，检查跨端口访问、错误主机、未监听端口、并行映射以及撤销后断开活动流。macOS 图形会话还可验证内置网页窗口收到指定页面。
+
+```sh
+clang -fmodules -framework AppKit -framework WebKit -framework Network scripts/web-test.m -o build/web-test
+TANDEM_WEB_TEST=1 python3 relay/access.py
+```
+
+修改设备目录、RPC 或域名访问流程时，同步检查 [Tandem Skill](skills/tandem/SKILL.md)、`desktop/agent.blood` 的复制提示、`cli/rpc.blood` 的 `rpc.info` 和两份 README。账号协议变更还需覆盖 `web/trial/directory.test.js` 和 `relay/test.sh`。
+
 ## 内置远程桌面（macOS）
 
-两台已配对的 Mac 在设备列表打开「连接」。共享方选择「扩展屏」「隐私遮罩」或「黑屏」，允许指定设备查看和控制本机。控制方选择「连接桌面」。首次共享需要在系统设置中允许屏幕录制和辅助功能。共享方可从菜单栏停止共享，接管模式还支持连续按两次 Esc。黑屏不可用时回退到隐私遮罩。虚拟屏创建失败时终止共享。
+两台 Mac 登录同一账号并运行 Tandem 后，在设备列表点击目标设备的「连接桌面」。被控端自动使用隐私遮罩，无需手动开启共享。首次使用需要在被控端允许屏幕录制和辅助功能。本机可以点击遮罩上的断开按钮或连续按两次 Esc 收回控制权。虚拟屏或遮罩创建失败时终止连接。
 
-`tandem link extend CARD 5900`、`curtain`、`blackout` 对应三种共享方式，`tandem link view CARD 5900` 连接。5900 只用于协调服务匹配。双方握手签名绑定 `screen-v1`，不连接 VNC 或开启本地端口。原「屏幕共享」按钮和 `tandem desktop CARD` 保留系统客户端登录流程。
+`tandem link desktop HOST.tandem` 通过设备访问服务连接。两端签名验证 `screen-v1` 并核验桌面权限后才启动内置桌面，不连接 VNC 或开启本地端口。Windows 使用设备通道访问 RDP。`tandem desktop CARD` 保留旧版系统客户端登录流程。
 
 `transport/screen*.blood` 实现消息校验、屏幕尺寸、旋转、键盘输入与视频序号管理。`cli/screen.blood` 连接 TDP2 与原生接口。`cli/native/capture.m` 和 `screen.m` 依赖 macOS 的显示、采集、输入、编解码和窗口 API，其中虚拟显示器及物理屏停用使用动态查找的非公开接口。手机和平板目前只有共用的 Blood 逻辑，没有独立客户端。
 
@@ -27,7 +44,7 @@ clang -fmodules -fobjc-arc -Wno-c23-extensions scripts/screen-test.m -o build/sc
 build/screen-test
 ```
 
-双机验收需分别检查三种显示模式、扩展屏与主屏隔离、遮罩不进入视频、失焦释放按键、全屏切换与工具栏收起、断网和撤销配对后的物理屏恢复。黑屏模式测试前确认本地退出手段可用。
+双机验收需分别检查三种显示模式、扩展屏与主屏隔离、遮罩不进入视频、失焦释放按键、全屏切换与工具栏收起、断网和撤销设备后的物理屏恢复。黑屏模式测试前确认本地退出手段可用。
 
 ## 构建与发布
 
@@ -54,17 +71,15 @@ Windows CI 使用固定版本的官方 PowerShell 安装脚本，按 workspace �
 
 公共试用节点位于 `web/trial/`。在该目录执行 `npm ci`、`node --test directory.test.js`，使用已授权的 Cloudflare 账号执行 `npx wrangler@4 deploy`。仅 `public/` 服务于公网，原自部署 Web 管理端单独运行。`POST /apply` 验证浏览器生成的账号公钥和签名，`POST /account` 兼容原客户端的加密协议。`GET /node` 返回服务器公钥，可在部署前后比对。
 
-`Directory` 的 `tandem-v1` 实例以 SQLite 持久保存节点身份、账号公钥、设备和配对。升级时保留该实例、绑定和迁移历史。删除实例将使已有登录信息失效。按 IP 在各边缘节点限流，申请每分钟 5 次，设备请求每分钟 180 次。
+`Directory` 的 `tandem-v1` 实例以 SQLite 持久保存节点身份、账号公钥、设备。升级时保留该实例、绑定和迁移历史。删除实例将使已有登录信息失效。按 IP 在各边缘节点限流，申请每分钟 5 次，设备请求每分钟 180 次。
 
-`server create` 生成随机账号密钥，仅持久化公钥。`login` 从标准输入读取登录行，使用账号签名证明新设备归属；撤销其他设备同样需要账号签名。已登记设备用自身密钥登录。`discover` 只返回同账号下的其他设备，发现和配对分开；`list` 仍为本地记录。`logout` 清理本地配置，保留设备身份。
+`server create` 生成随机账号密钥，仅持久化公钥。`login` 从标准输入读取登录行，使用账号签名证明新设备归属；撤销其他设备同样需要账号签名。已登记设备用自身密钥登录。`discover` 只返回同账号下的其他设备，`list` 从同一目录获取设备标识。`logout` 清理本地配置，保留设备身份。
 
-公网使用 HTTPS。客户端将签名请求用 libsodium sealed box 封给预先核对的服务器公钥，CGI 解密验签后把绑定该请求的签名回复加密给设备公钥。请求为二进制，回复使用十六进制。代理与 CGI 之间仍是密文。仅隔离测试可用字面回环地址 HTTP，消息加密不变。旧版明文协议不再接收。Relay 可读账号、设备和配对状态，系统桌面会话独立协商安全性。
+公网使用 HTTPS。客户端将签名请求用 libsodium sealed box 封给预先核对的服务器公钥，CGI 解密验签后把绑定该请求的签名回复加密给设备公钥。请求为二进制，回复使用十六进制。代理与 CGI 之间仍是密文。仅隔离测试可用字面回环地址 HTTP，消息加密不变。旧版明文协议不再接收。Relay 可读账号和设备状态，系统桌面会话独立协商安全性。
 
 ## 后续产品设计输入
 
 以下为产品方向，未纳入当前版本验收。
 
-- 「我的设备」按待我确认、等待对方确认、双方已确认、暂时无法核验分别提供操作。配对、在线、通道和系统交接各自报告。以配对后再次打开桌面所需的操作次数衡量体验。
 - 常用入口关联服务器、账号、设备和服务的稳定身份。改名、改端口和暂停保留位置，迁移需要确认。切换账号或撤权后旧入口失效，同名站点隔离浏览器登录态。
-- Web 服务只共享用户主动选择的应用。提供者可以暂停。考虑 `http://preview.tandem` 或自定义后缀，地址仅在当前设备有效且不含凭据。默认保留 Clash、FlClash、VPN、系统代理、路由与全局 DNS 的原设置。
-- Web 入口首期仅考虑 HTTP，不引入根证书管理。两端本机 HTTP 为明文，不能依据请求来自本机就自动登录。账号安全要求不变，只有验证两端通信组件间完成认证与加密后才显示跨机段加密。
+- 自定义服务路径转发需保留业务认证。两端的本机 HTTP 仍为明文，跨设备传输使用 TDP2 加密。

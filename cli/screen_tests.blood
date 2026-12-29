@@ -1,5 +1,27 @@
 namespace tandem
 
+test "automatic desktop is curtain only and ordinary host traffic never starts capture" {
+    let s = PeerSession { root: "", mine: "", peer: "", pin: "", account: "", sending: false, auto: true, service: "host-v1" }
+    let key = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    select_screen(mut s,[key.clone()])?
+    assert s.screen == 0
+    for mode in ["extend","blackout","curtain",""] {
+        assert (try select_screen(mut s,[key.clone(),mode.clone()])).is_err()
+    }
+    let request: Vec<str> = [key.clone(),"screen-v1"]
+    s.sending = true
+    assert (try select_screen(mut s,request)).is_err()
+    s.sending = false
+    s.service = "5900"
+    assert (try select_screen(mut s,request)).is_err()
+    s.service = "host-v1"
+    assert s.screen == 0
+    if std.os.macos() {
+        select_screen(mut s,request)?
+        assert s.screen == 1
+    } else { assert (try select_screen(mut s,request)).is_err() }
+}
+
 test "a screen frame remains intact across encrypted UDP and TCP fragments" {
     provide { Sodium } {
         assert Sodium.init() >= 0

@@ -1,0 +1,13 @@
+namespace tandem
+
+priv struct Intent { account: str, mine: str, peer: str, op: str, issued: i64 }
+
+priv fn accept_once(root: str, intent: Intent) needs { Windows, std.sys.Fs } fails { std.sys.IoError } {
+    let stamp = "$root/last-${intent.mine[4..68]}"
+    if std.sys.Fs.exists(stamp)? {
+        let bytes = read_private(stamp, 24)?
+        let last = std.num.parse_i64(std.text.from_utf8_slice(bytes) ?? "") ?? 0
+        if last <= 0 || intent.issued <= last { fail refused() }
+    }
+    std.sys.write_text(stamp, "${intent.issued}")?
+}

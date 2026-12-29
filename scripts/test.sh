@@ -8,6 +8,7 @@ if [ "$(uname -s)" = Darwin ]; then set -- "$@" desktop updater; fi
 blood check "$@"
 blood lint "$@"
 blood test --release "$@"
+python3 relay/access.py
 (
     cd lab
     blood check

@@ -143,17 +143,6 @@ priv fn extract_error_detail(out: std.sys.Output) -> str {
     ""
 }
 
-priv fn run_client(cmd: std.sys.Command) -> std.sys.Output needs { std.sys.Process } fails { std.sys.IoError } {
-    // Blood 0.0.26 的限时 run_status 会关闭整个 Windows Job。让 mstsc 在 CLI 返回后独立运行。
-    if std.os.windows() && cmd.args.get_cloned(0) == .Some("desktop") && std.sys.allows_native_spawn() {
-        let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions {
-            stdin: .Null, stdout: .Capture, stderr: .Capture, own_group: false, reset_sigpipe: false, detached: true
-        })?
-        return child.close()?
-    }
-    std.sys.Process.run_status(cmd)?
-}
-
 /// 执行固定参数的 CLI 命令，非 0 退出码、超时或 IO 错误均显式失败。
 pub fn run_cli_action(
     cli_path: str,
@@ -165,7 +154,7 @@ pub fn run_cli_action(
         .Ok(c) => move c
         .Err(e) => return .Err(move e)
     }
-    let out = run_client(cmd) catch {
+    let out = std.sys.Process.run_status(cmd) catch {
         std.sys.IoError { kind, .. } => {
             if kind is .TimedOut {
                 return .Err(.TimedOut { action: action.clone() })
@@ -207,17 +196,17 @@ pub fn run_cli_action(
     }
 }
 
-/// 调用 `tandem identity` 读取本机公开配对卡（可离线获取）。
+/// 调用 `tandem identity` 读取本机公开设备标识（可离线获取）。
 pub fn cli_identity(cli_path: str) -> std.Result<PairCard, CliError> needs { std.sys.Process } {
     let args: Vec<str> = ["identity"]
-    let stdout = match run_cli_action(cli_path, "读取本机配对卡", move args, CLI_TIMEOUT_NS) {
+    let stdout = match run_cli_action(cli_path, "读取本机设备标识", move args, CLI_TIMEOUT_NS) {
         .Ok(s) => s
         .Err(e) => return .Err(move e)
     }
     match parse_card(stdout) {
         .Ok(card) => .Ok(move card)
         .Err(err) => .Err(.BadOutput {
-            action: "读取本机配对卡"
+            action: "读取本机设备标识"
             detail: card_error_text(err)
         })
     }
@@ -255,39 +244,26 @@ pub fn cli_whoami(cli_path: str) -> std.Result<str, CliError> needs { std.sys.Pr
     }
 }
 
-/// 调用 `tandem logout` 移除本地登录配置并清空本地已配对清单。
+/// 调用 `tandem logout` 移除本地登录配置并清空本地同账号清单。
 pub fn cli_logout(cli_path: str) -> std.Result<str, CliError> needs { std.sys.Process } {
     let args: Vec<str> = ["logout"]
     run_cli_action(cli_path, "退出登录", move args, CLI_TIMEOUT_NS)
 }
 
-/// 调用 `tandem list` 读取本地已配对设备清单（不承诺对端在线）。
+/// 调用 `tandem list` 读取本地同账号设备清单（不承诺对端在线）。
 pub fn cli_list(cli_path: str) -> std.Result<Vec<PairCard>, CliError> needs { std.sys.Process } {
     let args: Vec<str> = ["list"]
-    let stdout = match run_cli_action(cli_path, "读取已配对清单", move args, CLI_TIMEOUT_NS) {
+    let stdout = match run_cli_action(cli_path, "读取同账号清单", move args, CLI_TIMEOUT_NS) {
         .Ok(s) => s
         .Err(e) => return .Err(move e)
     }
     match parse_card_list(stdout) {
         .Ok(list) => .Ok(move list)
         .Err(detail) => .Err(.BadOutput {
-            action: "读取已配对清单"
+            action: "读取同账号清单"
             detail
         })
     }
-}
-
-/// 调用 `tandem pair <card>` 强校验同账号归属并导入已核验的对端配对卡。
-pub fn cli_pair(cli_path: str, card: str) -> std.Result<str, CliError> needs { std.sys.Process } {
-    let validated = match parse_card(card) {
-        .Ok(c) => c.raw
-        .Err(err) => return .Err(.BadOutput {
-            action: "导入对端配对卡"
-            detail: card_error_text(err)
-        })
-    }
-    let args: Vec<str> = ["pair", validated]
-    run_cli_action(cli_path, "导入对端配对卡", move args, CLI_TIMEOUT_NS)
 }
 
 /// 调用 `tandem check <card>` 在线确认同账号并返回双方可对照的短码。
@@ -311,30 +287,4 @@ pub fn cli_check(cli_path: str, card: str) -> std.Result<str, CliError> needs { 
             detail
         })
     }
-}
-
-/// 调用 `tandem forget <card>` 解除对端配对。
-pub fn cli_forget(cli_path: str, card: str) -> std.Result<str, CliError> needs { std.sys.Process } {
-    let validated = match parse_card(card) {
-        .Ok(c) => c.raw
-        .Err(err) => return .Err(.BadOutput {
-            action: "解除配对"
-            detail: card_error_text(err)
-        })
-    }
-    let args: Vec<str> = ["forget", validated]
-    run_cli_action(cli_path, "解除配对", move args, CLI_TIMEOUT_NS)
-}
-
-/// 调用 `tandem desktop <card>` 强校验账号后交接至系统桌面客户端（由系统独立认证）。
-pub fn cli_desktop(cli_path: str, card: str) -> std.Result<str, CliError> needs { std.sys.Process } {
-    let validated = match parse_card(card) {
-        .Ok(c) => c.raw
-        .Err(err) => return .Err(.BadOutput {
-            action: "交接系统屏幕共享"
-            detail: card_error_text(err)
-        })
-    }
-    let args: Vec<str> = ["desktop", validated]
-    run_cli_action(cli_path, "交接系统屏幕共享", move args, CLI_TIMEOUT_NS)
 }

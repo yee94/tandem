@@ -1,0 +1,34 @@
+namespace tandem
+
+priv fn socks_reply(fd: std.os.Fd, status: u8) needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    write_all(fd, [5, status, 0, 1, 0, 0, 0, 0, 0, 0], std.perf.now_ns()+1000000000)?
+}
+
+// Only SOCKS5 CONNECT with a domain is accepted. Never resolve an external name.
+priv fn socks_request(fd: std.os.Fd, mut b: std.bytes.Bytes) -> str needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    let until = std.perf.now_ns()+1000000000
+    read_exact(fd, mut b, 2, until)?
+    if b.byte(0) != 5 { fail refused() }
+    let count = b.byte(1).to_u64()
+    read_exact(fd, mut b, 2+count, until)?
+    let allowed = false
+    for i in 0..count { if b.byte(i+2) == 0 { allowed = true } }
+    if !allowed { write_all(fd, [5u8,255], until)?; fail refused() }
+    write_all(fd, [5u8,0], until)?
+    b.clear()
+    read_exact(fd, mut b, 5, until)?
+    if !std.bytes.eq(b.view_of()[0..4], [5u8,1,0,3]) { socks_reply(fd, 8)?; fail refused() }
+    let n = b.byte(4).to_u64()
+    if n == 0 || n > 70 { fail refused() }
+    read_exact(fd, mut b, n+7, until)?
+    let host = std.text.from_utf8_slice(b.view_of()[5..5+n]) ?? ""
+    let port = b.byte(n+5).to_u64()*256 + b.byte(n+6).to_u64()
+    if !std.text.lower(host).ends_with(".tandem") || port == 0 { socks_reply(fd, 2)?; fail refused() }
+    std.text.lower(host)
+}
+
+priv fn socks_port(fd: std.os.Fd, expected: str) -> u64 needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    let b = std.bytes.Bytes.with_capacity(260)
+    if socks_request(fd, mut b)? != expected { socks_reply(fd, 2)?; fail refused() }
+    b.byte(b.len()-2).to_u64()*256 + b.byte(b.len()-1).to_u64()
+}

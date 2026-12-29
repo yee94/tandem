@@ -1,11 +1,12 @@
 namespace tandem_ui
 
 pub enum LinkMsg {
+    Copy
     Service(str)
     Bind(str)
-    Screen(str)
-    Start { pub share: bool, pub desktop: bool }
-    Stop { pub share: bool }
+    Web(bool)
+    Start
+    Stop
 }
 
 pub struct LinkJob {
@@ -24,35 +25,44 @@ priv fn valid_link_port(value: str) -> bool {
 }
 
 priv fn update_link(mut s: AppState, move event: LinkMsg) {
+    if s.modal is .Access { card } {
+        if s.account.is_none() || !has_account_device(s.peers, card.raw) { return }
+        let domain = "${std.text.lower(card.host)}.tandem"
+        if event is .Copy { s.pending = .CopyDomain { name: domain } }
+        else if event is .Web(false) && std.os.macos() {
+            s.pending = .OpenWeb { url: "http://$domain/" }
+            s.modal = .None
+        }
+        return
+    }
     let .Link { card } = s.modal else { return }
     match move event {
+        .Copy => {}
+        .Web(secure) => {
+            if std.os.macos() && s.account.is_some() && has_account_device(s.peers, card.raw) && valid_link_port(s.service_port) {
+                let scheme = if secure { "https" } else { "http" }
+                s.pending = .OpenWeb { url: "$scheme://${card.host}.tandem:${s.service_port}/" }
+            }
+        }
         .Service(value) => { if value.len() <= 5 { s.service_port = move value } }
         .Bind(value) => { if value.len() <= 5 { s.bind_port = move value } }
-        .Screen(mode) => {
-            if !std.os.macos() || !(mode == "extend" || mode == "curtain" || mode == "blackout" || mode == "view") { return }
-            let share = mode != "view"
-            if (share && s.sharing.active) || (!share && s.access.active) { return }
-            update_link(mut s, .Start { share, desktop: true })
-            if share && s.sharing.active { s.sharing.args[1] = mode.clone() }
-            if !share && s.access.active { s.access.args[1] = mode.clone() }
-        }
-        .Stop { share } => { if share { s.sharing = LinkJob {} } else { s.access = LinkJob {} } }
-        .Start { share, desktop } => {
-            if s.account.is_none() || !has_paired_card(s.peers, card.raw) || (share && s.sharing.active) || (!share && s.access.active) { return }
-            let port = if desktop { if std.os.windows() { "3389" } else { "5900" } } else { s.service_port.clone() }
-            if !valid_link_port(port) { return }
-            let mode = if share { "share" } else if desktop { "desktop" } else { "connect" }
-            let args: Vec<str> = ["link", mode, card.raw.clone(), port.clone()]
-            if !share && !desktop && !s.bind_port.is_empty() {
+        .Stop => { s.access = LinkJob {} }
+        .Start => {
+            if s.account.is_none() || !has_account_device(s.peers, card.raw) || s.access.active || !valid_link_port(s.service_port) { return }
+            let args: Vec<str> = ["link", "access", card.raw.clone(), s.service_port.clone()]
+            if !s.bind_port.is_empty() {
                 if !valid_link_port(s.bind_port) { return }
                 args.push(s.bind_port.clone())
             }
-            if !s.udp_enabled { args.push("--no-udp") }
-            args.push("--attached")
-            let job = LinkJob { active: true, peer: card.raw.clone(), host: card.host.clone(), args: move args, status: "正在核验配对…" }
-            if share { s.sharing = move job } else { s.access = move job }
+            s.access = link_job(card,move args,s.udp_enabled)
         }
     }
+}
+
+priv fn link_job(card: PairCard, move args: Vec<str>, udp: bool) -> LinkJob {
+    if !udp { args.push("--no-udp") }
+    args.push("--attached")
+    LinkJob { active: true, peer: card.raw.clone(), host: card.host.clone(), args: move args, status: "正在核验账号…" }
 }
 
 priv fn link_output(mut job: LinkJob, chunk: str) {
@@ -60,11 +70,12 @@ priv fn link_output(mut job: LinkJob, chunk: str) {
     let lines = job.tail.split("\n")
     for i in 0..(lines.len()-1) {
         let line = lines[i].trim()
-        if line == "lan" || line == "ipv6" || line == "udp" || line == "relay" { job.route = route_title(line) }
+        if line == "ready" { job.status = "ready" }
+        else if line == "lan" || line == "ipv6" || line == "udp" || line == "relay" { job.route = route_title(line) }
         else if line == "direct" { job.route = route_title("udp") }
-        else if line == "screen" { job.status = "远程桌面已连接" }
-        else if line == "waiting" { job.status = if job.args[1] == "share" { "等待对方访问 ${job.args[3]}…" } else if job.args[1] == "view" { "等待对方共享桌面…" } else if job.args[1] == "extend" || job.args[1] == "curtain" || job.args[1] == "blackout" { "等待对方连接桌面…" } else { "等待对方共享 ${job.args[3]}…" } }
-        else if line == "connected" { job.status = "已共享本机端口 ${job.args[3]}" }
+        else if line == "screen" || (line.starts_with("local ") && job.args.get_cloned(1) == .Some("desktop")) { job.status = "远程桌面已连接" }
+        else if line == "waiting" && job.args[1] == "access" { job.status = "正在连接 ${job.host}.tandem:${job.args[3]}…" }
+        else if line == "waiting" { job.status = "正在连接桌面…" }
         else if line == "unavailable" { job.status = "本机服务未响应，请检查端口" }
         else if line.starts_with("local ") && valid_link_port(line[6..line.len()]) { job.status = "127.0.0.1:${line[6..line.len()]}" }
     }
@@ -99,52 +110,50 @@ priv fn sync_link(move current: Option<std.sys.IoChild>, mut job: LinkJob, cli: 
     }
     job.active = false
     job.route = ""
-    job.status = if job.status == "远程桌面已连接" { "远程桌面已断开" } else { "连接已结束，请确认双方选择了相同的连接方式。" }
+    job.status = if job.status == "远程桌面已连接" { "远程桌面已断开" } else { "连接已结束，请检查对方设备是否在线。" }
     .None
 }
 
-priv fn link_row(job: LinkJob, share: bool, t: shadcn.Theme, mut v: ui.View<Msg>) {
+priv fn link_row(job: LinkJob, t: shadcn.Theme, mut v: ui.View<Msg>) {
     if job.status.is_empty() { return }
-    v.row(if share { "out" } else { "in" }, ui.Box { h: .Hug, align: .Center, gap: 8.0 }) { mut v =>
-        let label = if share { "共享给" } else { "访问" }
-        shadcn.para(mut v, "state", "$label ${job.host}  ·  ${job.status}", t, 13.0, ui.FACE_MEDIUM, t.foreground)
+    v.row("in", ui.Box { h: .Hug, align: .Center, gap: 8.0 }) { mut v =>
+        shadcn.para(mut v, "state", "访问 ${job.host}  ·  ${job.status}", t, 13.0, ui.FACE_MEDIUM, t.foreground)
         if !job.route.is_empty() { shadcn.badge(mut v, "route", job.route, .Secondary, t) }
-        if job.active { shadcn.button(mut v, "stop", "停止", shadcn.ButtonProps { size: .Sm, variant: .Outline }, t, .Link(.Stop { share })) }
+        if job.active { shadcn.button(mut v, "stop", "停止", shadcn.ButtonProps { size: .Sm, variant: .Outline }, t, .Link(.Stop)) }
     }
 }
 
 priv fn draw_links(s: AppState, t: shadcn.Theme, mut v: ui.View<Msg>) {
+    shadcn.dialog(mut v, "access", s.modal is .Access { .. }, 388.0, t, .CloseModal) { mut v =>
+        if s.modal is .Access { card } {
+            let domain = "${std.text.lower(card.host)}.tandem"
+            let copied = s.domains.copied == domain
+            v.col("heading", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { right: 24.0 } }) { mut v =>
+                shadcn.dialog_header(mut v, "title", domain, "", t)
+            }
+            v.row("actions", ui.Box { w: .Fill, h: .Hug, gap: 10.0 }) { mut v =>
+                shadcn.button(mut v, "copy", if copied { "已复制" } else { "复制域名" }, shadcn.ButtonProps { full: true, variant: .Outline, icon: if copied { "checkmark" } else { "doc.on.doc" } }, t, .Link(.Copy))
+                if std.os.macos() {
+                    shadcn.button(mut v, "http", "打开 HTTP", shadcn.ButtonProps { full: true, icon: "globe" }, t, .Link(.Web(false)))
+                }
+            }
+        }
+    }
     shadcn.dialog(mut v, "links", s.modal is .Link { .. }, 478.0, t, .CloseModal) { mut v =>
         if s.modal is .Link { card } {
-            shadcn.dialog_header(mut v, "title", "连接 ${card.host}", "先在提供服务的设备上共享，再从另一台设备访问。关闭此窗口后连接会保留。", t)
-            link_row(s.sharing, true, t, mut v)
-            link_row(s.access, false, t, mut v)
-            if std.os.macos() {
-                v.row("native_screen", ui.Box { h: .Hug, gap: 6.0 }) { mut v =>
-                    let props = shadcn.ButtonProps { variant: .Outline, size: .Sm, disabled: s.sharing.active }
-                    shadcn.button(mut v, "extend", "扩展屏", props, t, .Link(.Screen("extend")))
-                    shadcn.button(mut v, "curtain", "隐私遮罩", props, t, .Link(.Screen("curtain")))
-                    shadcn.button(mut v, "blackout", "黑屏", props, t, .Link(.Screen("blackout")))
-                    shadcn.button(mut v, "view", "连接桌面", shadcn.ButtonProps { size: .Sm, disabled: s.access.active }, t, .Link(.Screen("view")))
-                }
-                shadcn.para(mut v, "screen_hint", "选择前三种模式之一，允许对方查看并控制本机。黑屏不可用时改用遮罩。", t, 12.5, ui.FACE_REGULAR, t.muted_foreground)
-            }
-            let remote = if std.os.windows() { "远程桌面" } else { "屏幕共享" }
-            shadcn.text(mut v, "desktop", remote, t, 14.0, ui.FACE_SEMIBOLD, t.foreground)
-            v.row("desktop_actions", ui.Box { h: .Hug, gap: 8.0 }) { mut v =>
-                shadcn.button(mut v, "offer", "共享本机桌面", shadcn.ButtonProps { variant: .Outline, disabled: s.sharing.active }, t, .Link(.Start { share: true, desktop: true }))
-                shadcn.button(mut v, "open", "打开对方桌面", shadcn.ButtonProps { disabled: s.access.active }, t, .Link(.Start { share: false, desktop: true }))
-            }
-            shadcn.para(mut v, "hint", "需先在系统设置中启用$remote。连接后仍需通过系统登录验证。", t, 12.5, ui.FACE_REGULAR, t.muted_foreground)
-            shadcn.text(mut v, "service", "TCP 服务", t, 14.0, ui.FACE_SEMIBOLD, t.foreground)
+            shadcn.dialog_header(mut v, "title", "${card.host}.tandem", "", t)
+            link_row(s.access, t, mut v)
             v.row("ports", ui.Box { h: .Hug, gap: 8.0 }) { mut v =>
                 shadcn.input(mut v, "port", "服务端口", s.service_port, shadcn.InputProps { placeholder: "服务端口，如 3000" }, t, |move value| Msg.Link(.Service(move value)))
                 shadcn.input(mut v, "bind", "本地访问端口", s.bind_port, shadcn.InputProps { placeholder: "本地访问端口，默认自动" }, t, |move value| Msg.Link(.Bind(move value)))
             }
             let invalid = !valid_link_port(s.service_port)
             v.row("port_actions", ui.Box { h: .Hug, gap: 8.0 }) { mut v =>
-                shadcn.button(mut v, "share", "共享本机服务", shadcn.ButtonProps { variant: .Outline, disabled: invalid || s.sharing.active }, t, .Link(.Start { share: true, desktop: false }))
-                shadcn.button(mut v, "connect", "访问对方服务", shadcn.ButtonProps { disabled: invalid || s.access.active || (!s.bind_port.is_empty() && !valid_link_port(s.bind_port)) }, t, .Link(.Start { share: false, desktop: false }))
+                if std.os.macos() {
+                    shadcn.button(mut v, "http", "打开 HTTP", shadcn.ButtonProps { variant: .Outline, disabled: invalid }, t, .Link(.Web(false)))
+                    shadcn.button(mut v, "https", "打开 HTTPS", shadcn.ButtonProps { variant: .Outline, disabled: invalid }, t, .Link(.Web(true)))
+                }
+                shadcn.button(mut v, "connect", "访问对方服务", shadcn.ButtonProps { disabled: invalid || s.access.active || (!s.bind_port.is_empty() && !valid_link_port(s.bind_port)) }, t, .Link(.Start))
             }
         }
     }

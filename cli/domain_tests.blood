@@ -1,5 +1,16 @@
 namespace tandem
 
+test "machine names match whole account hosts and reject ambiguous or external names" {
+    let a = "td1.${std.enc.hex_str(Vec.filled<u8>(32, 1))}.Mac"
+    let b = "td1.${std.enc.hex_str(Vec.filled<u8>(32, 2))}.mac"
+    assert machine_domain(a) == "mac.tandem"
+    assert resolve_machine("ready $a", "MAC.Tandem")? == a
+    assert (try resolve_machine("ready $a\nready $b", "mac.tandem")).is_err()
+    for name in ["mac", "mac.tandem.example", "other.tandem", "127.0.0.1", "mac.tandem:80"] {
+        assert (try resolve_machine("ready $a", name)).is_err()
+    }
+}
+
 test "domain names and service endpoints are unambiguous" {
     assert canonical_domain(" Preview ") == "preview.tandem"
     assert canonical_domain("DocS.Study.test") == "docs.study.test"

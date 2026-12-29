@@ -1,4 +1,4 @@
-/// Tandem 配对卡与登录参数校验、解析与展示格式化。
+/// Tandem 设备标识与登录参数校验、解析与展示格式化。
 /// 卡格式固定为 `td1.<64位小写十六进制公钥>.<短主机名>`。
 /// 登录参数固定为两个空格分隔字段：`<https_url> <64位小写十六进制服务端公钥>`。
 namespace tandem_ui
@@ -144,7 +144,7 @@ pub fn login_error_text(err: LoginInputError) -> str {
     }
 }
 
-/// 严格校验并解析单张配对卡。
+/// 严格校验并解析单张设备标识。
 pub fn parse_card(input: str) -> std.Result<PairCard, CardError> {
     let trimmed = input.trim()
     if trimmed.is_empty() {
@@ -198,11 +198,11 @@ pub fn parse_card(input: str) -> std.Result<PairCard, CardError> {
     })
 }
 
-/// 将配对卡校验错误转换为清晰的中文提示。
+/// 将设备标识校验错误转换为清晰的中文提示。
 pub fn card_error_text(err: CardError) -> str {
     match err {
-        .Empty => "请输入或粘贴对端配对卡（格式：td1.<64位小写十六进制公钥>.<短主机名>）"
-        .BadPrefix => "配对卡必须以 td1. 开头"
+        .Empty => "请输入或粘贴对端设备标识（格式：td1.<64位小写十六进制公钥>.<短主机名>）"
+        .BadPrefix => "设备标识必须以 td1. 开头"
         .BadKeyLength => "公钥段必须为固定 64 位小写十六进制字符"
         .BadKeyChar => "公钥段仅允许小写十六进制字符（0–9、a–f）"
         .MissingHost => "缺少主机名段，格式应为 td1.<公钥>.<短主机名>"
@@ -254,7 +254,7 @@ pub fn parse_card_list(stdout: str) -> std.Result<Vec<PairCard>, str> {
             .Err(err) => {
                 let reason = card_error_text(err)
                 let line_no = i + 1u64
-                return .Err("已配对清单第 $line_no 行格式无效（$reason）")
+                return .Err("同账号清单第 $line_no 行格式无效（$reason）")
             }
         }
     }

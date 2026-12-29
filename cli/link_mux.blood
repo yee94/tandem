@@ -6,6 +6,7 @@ priv struct ChannelState {
     sent_fin: bool = false
     got_fin: bool = false
     closed: bool = false
+    negotiating: bool = false
 }
 
 priv fn find_channel(rows: Vec<ChannelState>, id: u32) -> Option<u64> {
@@ -18,12 +19,32 @@ priv fn deliver(mut l: Link, fd: std.os.Fd, udp: Option<std.os.Fd>, lan: Vec<std
     let kind = body[4]
     let index = find_channel(rows, id)
     if kind == transport.OPEN {
+        if s.sending && s.service == "host-v1" && body.len == 9 {
+            let .Some(i) = index else { return }
+            if rows[i].negotiating {
+                rows[i].negotiating = false
+                if (try socks_reply(apps.view_linear()[i], 0)).is_err() {
+                    rows[i].closed = true
+                    emit(mut l, fd, udp, lan, transport.RESET, id, "")?
+                }
+            }
+            return
+        }
         if s.sending || index.is_some() { fail refused() }
+        let target = if s.service == "host-v1" {
+            if body.len != 11 { fail refused() }
+            let port = body[9].to_u64() + 256 * body[10].to_u64()
+            local_port("$port")?
+        } else {
+            if body.len != 9 { fail refused() }
+            local_port(s.service)?
+        }
         if rows.len() < transport.STREAMS {
-            let attempt: std.Result<std.os.Fd,std.sys.IoError> = try dial(local_port(s.service)?)
+            let attempt: std.Result<std.os.Fd,std.sys.IoError> = try dial(target)
             if move attempt is .Ok(app) {
                 apps.push_linear(move app)
                 rows.push(ChannelState { id })
+                if s.service == "host-v1" { emit(mut l, fd, udp, lan, transport.OPEN, id, "")? }
                 return
             }
         }
@@ -31,7 +52,11 @@ priv fn deliver(mut l: Link, fd: std.os.Fd, udp: Option<std.os.Fd>, lan: Vec<std
         return emit(mut l, fd, udp, lan, transport.RESET, id, "")?
     }
     let .Some(i) = index else { return }
-    if kind == transport.RESET { rows[i].closed = true; return }
+    if kind == transport.RESET {
+        if rows[i].negotiating { socks_reply(apps.view_linear()[i], 5) ?? () }
+        rows[i].closed = true
+        return
+    }
     if rows[i].got_fin { fail refused() }
     if kind == transport.FIN {
         rows[i].got_fin = true
@@ -135,7 +160,9 @@ priv fn multiplex(fd: std.os.Fd, server: std.sys.SocketAddr, listener: std.os.Fd
         if !ready && (l.lan_active || l.direct.is_some() || now >= start+if s.udp_enabled { 700000000u64 } else { 350000000u64 }) {
             ready = true
             if !l.lan_active && l.direct.is_none() { std.sys.Stdio.write_out("relay\n")? }
-            if s.screen != 0 { std.sys.Stdio.write_out("screen\n")? }
+            if s.screen != 0 {
+                if !s.sending { std.sys.Stdio.write_out("screen\n")? }
+            }
             else if s.sending {
                 let port = std.sys.Net.local_port(listener)?
                 std.sys.Stdio.write_out("local $port\n")?
@@ -156,7 +183,7 @@ priv fn multiplex(fd: std.os.Fd, server: std.sys.SocketAddr, listener: std.os.Fd
         if ready && l.window.pending.len() < l.window.limit {
             if s.screen == 0 && s.sending && rows.len() < transport.STREAMS { watch(mut poll, listener, 4, read)? }
             for i in 0..rows.len() {
-                if !rows[i].sent_fin { watch(mut poll, apps.view_linear()[i], i+5, read)? }
+                if !rows[i].sent_fin && !rows[i].negotiating { watch(mut poll, apps.view_linear()[i], i+5, read)? }
             }
         }
         events.clear()
@@ -183,7 +210,9 @@ priv fn multiplex(fd: std.os.Fd, server: std.sys.SocketAddr, listener: std.os.Fd
                 loop {
                     let .Some(item) = l.window.take() else { break }
                     if s.screen != 0 {
+                        let first = !screen.received_frame
                         screen_receive(mut screen, item.body)?
+                        if first && screen.received_frame { std.sys.Stdio.write_out("screen\n")? }
                         l.measure.down += item.body.len()-9
                     } else { deliver(mut l, fd, udp, lan, s, mut rows, mut apps, item.body)? }
                 }
@@ -198,9 +227,22 @@ priv fn multiplex(fd: std.os.Fd, server: std.sys.SocketAddr, listener: std.os.Fd
             if l.window.pending.len() >= l.window.limit { continue }
             if token == 4 {
                 let app = std.sys.Net.accept_nonblocking(listener)?
+                let payload = std.bytes.Bytes.with_capacity(2)
+                let negotiating = s.service == "host-v1" && s.target_port == 0
+                if s.service == "host-v1" {
+                    let port = s.target_port.to_u64()
+                    if negotiating {
+                        let .Ok(request) = try socks_port(app, machine_domain(s.peer)) else {
+                            std.sys.Net.close_quiet(move app)
+                            continue
+                        }
+                        port = request
+                    }
+                    payload.push_bytes([(port % 256).to_u8(), (port / 256).to_u8()])
+                }
                 apps.push_linear(move app)
-                rows.push(ChannelState { id: next })
-                emit(mut l, fd, udp, lan, transport.OPEN, next, "")?
+                rows.push(ChannelState { id: next, negotiating })
+                emit(mut l, fd, udp, lan, transport.OPEN, next, payload)?
                 next += 1
                 continue
             }

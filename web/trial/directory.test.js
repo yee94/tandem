@@ -21,7 +21,7 @@ test('registration requires proof and retries return the same account', () => {
   db.close()
 })
 
-test('account isolation, bilateral consent, expiration, replay and revocation', () => {
+test('account isolation, automatic access, replay and revocation', () => {
   const db = new DatabaseSync(':memory:')
   const registry = directory({ exec: (sql, ...args) => db.prepare(sql).all(...args) })
   const card = id => `td1.${id.repeat(64)}.host-${id}`
@@ -39,20 +39,14 @@ test('account isolation, bilateral consent, expiration, replay and revocation', 
   send(c, 'join', '-', 'two')
   assert.throws(() => send(c, 'join'))
   assert.throws(() => send(c, 'discover'))
-  assert.throws(() => send(a, 'pair', c))
-  assert.equal(send(a, 'discover'), `new ${b}`)
-  assert.equal(send(a, 'pair', b), 'offer')
-  assert.equal(send(b, 'inbox'), a)
-  assert.throws(() => send(a, 'desktop', b))
-  now += 600001
-  assert.equal(send(b, 'inbox'), 'none')
-  assert.equal(send(b, 'pair', a), 'offer')
-  assert.equal(send(a, 'pair', b), 'ready')
-  const accepted = stamp
-  assert.equal(send(a, 'relay', b), 'ready')
-  assert.equal(send(b, 'forget', a), 'off')
-  assert.throws(() => send(a, 'pair', b, 'one', accepted))
+  assert.throws(() => send(a, 'relay', c))
+  assert.throws(() => send(a, 'pair', b))
+  assert.equal(send(a, 'discover'), `ready ${b}`)
+  assert.equal(send(a, 'desktop', b), 'ready')
+  assert.equal(send(b, 'relay', a), 'ready')
+  assert.throws(() => send(a, 'revoke', b, 'one', 1n))
   send(a, 'revoke', b)
+  assert.throws(() => send(a, 'relay', b))
   assert.throws(() => send(b, 'join'))
   assert.throws(() => send(b, 'login'))
   assert.equal(send(a, 'discover'), '')
