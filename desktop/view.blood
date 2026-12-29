@@ -18,29 +18,29 @@ priv fn tandem_theme(theme: ui.tokens.Theme) -> shadcn.Theme {
     let dark = theme is .Dark
     let base = shadcn.theme(.Zinc, dark)
     if dark {
-        let primary = ui.Color.from_rgb(0x58baffu32, 1.0)
+        let primary = ui.Color.from_rgb(0x49a7ffu32, 1.0)
         shadcn.Theme {
             radius: 22.0
-            background: ui.Color.from_rgb(0x0b1929u32, 1.0)
-            foreground: ui.Color.from_rgb(0xf5faffu32, 1.0)
-            card: ui.Color.from_rgb(0x182e44u32, 1.0)
-            card_foreground: ui.Color.from_rgb(0xf5faffu32, 1.0)
-            popover: ui.Color.from_rgb(0x15293cu32, 0.88)
-            popover_foreground: ui.Color.from_rgb(0xf5faffu32, 1.0)
+            background: ui.Color.from_rgb(0x010203u32, 1.0)
+            foreground: ui.Color.from_rgb(0xeff2f6u32, 1.0)
+            card: ui.Color.from_rgb(0x16181cu32, 1.0)
+            card_foreground: ui.Color.from_rgb(0xeff2f6u32, 1.0)
+            popover: ui.Color.from_rgb(0x14161au32, 0.95)
+            popover_foreground: ui.Color.from_rgb(0xeff2f6u32, 1.0)
             primary
             primary_foreground: ui.Color.from_rgb(0x021c35u32, 1.0)
-            secondary: ui.Color.from_rgb(0x263f58u32, 1.0)
-            secondary_foreground: ui.Color.from_rgb(0xe5f4ffu32, 1.0)
-            muted: ui.Color.from_rgb(0x182e44u32, 1.0)
-            muted_foreground: ui.Color.from_rgb(0xbed1e4u32, 1.0)
-            accent: ui.Color.from_rgb(0x456789u32, 1.0)
-            accent_foreground: ui.Color.from_rgb(0xf5faffu32, 1.0)
+            secondary: ui.Color.from_rgb(0x24272cu32, 1.0)
+            secondary_foreground: ui.Color.from_rgb(0xdde3ebu32, 1.0)
+            muted: ui.Color.from_rgb(0x16181cu32, 1.0)
+            muted_foreground: ui.Color.from_rgb(0xa2acb9u32, 1.0)
+            accent: ui.Color.from_rgb(0x30363eu32, 1.0)
+            accent_foreground: ui.Color.from_rgb(0xeff2f6u32, 1.0)
             border: ui.Color.srgb(255u8, 255u8, 255u8, 0.065)
             input: ui.Color.srgb(255u8, 255u8, 255u8, 0.09)
-            sidebar: ui.Color.from_rgb(0x324f6au32, 0.36)
-            sidebar_foreground: ui.Color.from_rgb(0xe5f4ffu32, 1.0)
-            sidebar_accent: ui.Color.from_rgb(0x267dcdu32, 0.32)
-            sidebar_accent_foreground: ui.Color.from_rgb(0xbbe4ffu32, 1.0)
+            sidebar: ui.Color.from_rgb(0x16181cu32, 0.75)
+            sidebar_foreground: ui.Color.from_rgb(0xdde3ebu32, 1.0)
+            sidebar_accent: ui.Color.from_rgb(0x1a65aeu32, 0.23)
+            sidebar_accent_foreground: ui.Color.from_rgb(0x94ccffu32, 1.0)
             sidebar_border: ui.Color.srgb(255u8, 255u8, 255u8, 0.05)
             sidebar_primary: primary
             sidebar_primary_foreground: ui.Color.from_rgb(0x021c35u32, 1.0)
@@ -85,8 +85,8 @@ priv fn semantic_colors(t: shadcn.Theme) -> SemanticColors {
         SemanticColors {
             surface_soft: t.card.scale_alpha(0.84)
             surface_hover: t.secondary
-            input_fill: ui.Color.from_rgb(0x223f5au32, 0.76)
-            accent_soft: t.primary.scale_alpha(0.16)
+            input_fill: ui.Color.from_rgb(0x1a1d22u32, 0.88)
+            accent_soft: t.primary.scale_alpha(0.10)
             teal
             teal_soft: teal.scale_alpha(0.14)
             warn
@@ -116,8 +116,8 @@ priv fn control_glass(t: shadcn.Theme, fill: ui.Color) -> ui.Style {
         bg: .Some(fill)
         glass: .Pill
         corners: .Capsule
-        glass_rim: .Some(ui.GlassRim { width: 1.0, glow: if t.dark { 0.035 } else { 0.07 }, wash: 0.02 })
-        border: .Some(ui.Color.from_rgb(0xffffffu32, if t.dark { 0.22 } else { 0.86 }))
+        glass_rim: .Some(ui.GlassRim { width: 1.0, glow: if t.dark { 0.008 } else { 0.07 }, wash: if t.dark { 0.005 } else { 0.02 } })
+        border: .Some(ui.Color.from_rgb(0xffffffu32, if t.dark { 0.105 } else { 0.86 }))
     }
 }
 
@@ -488,7 +488,7 @@ priv fn draw_workspace_sidebar(s: AppState, t: shadcn.Theme, sc: SemanticColors,
         color: .Some(t.sidebar_foreground)
         glass: .Surface
         radius: 16.0
-        border: .Some(ui.Color.from_rgb(0xffffffu32, if t.dark { 0.16 } else { 0.74 }))
+        border: .Some(ui.Color.from_rgb(0xffffffu32, if t.dark { 0.075 } else { 0.74 }))
         clip_children: true
     })
     v.row("ws_sidebar_wrap", ui.Box { w: .Hug, h: .Fill, pad: ui.Insets { left: 4.0, top: 4.0, bottom: 4.0 } }) { mut v =>
@@ -1180,9 +1180,9 @@ priv fn draw_modals(s: AppState, t: shadcn.Theme, sc: SemanticColors, mut v: ui.
 pub fn draw_app(s: AppState, mut v: ui.View<Msg>) {
     let t = tandem_theme(s.theme)
     let sc = semantic_colors(t)
-    let sky = if t.dark { ui.Color.from_rgb(0x073e6cu32, 0.78) } else { ui.Color.from_rgb(0x92c9f2u32, 0.86) }
+    let sky = if t.dark { ui.Color.from_rgb(0x080c12u32, 0.98) } else { ui.Color.from_rgb(0x92c9f2u32, 0.86) }
     let root_st = v.style(ui.Style {
-        gradient: .Some(ui.Gradient { from: sky, to: t.background.scale_alpha(0.94), vertical: true })
+        gradient: .Some(ui.Gradient { from: sky, to: if t.dark { t.background } else { t.background.scale_alpha(0.94) }, vertical: true })
     })
     v.stack("root", ui.Box { w: .Fill, h: .Fill, style: root_st }) { mut v =>
         if s.account.is_some() {

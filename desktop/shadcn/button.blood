@@ -165,7 +165,7 @@ pub fn button_style(t: Theme, props: ButtonProps, p: ButtonPaint, pad_x: f32) ->
     let glass = props.variant is .Default | .Secondary
     ui.Style {
         glass: if glass { .Pill } else { .Flat }
-        glass_rim: if glass { .Some(ui.GlassRim { width: 0.7, glow: 0.035, wash: 0.026 }) } else { .None }
+        glass_rim: if glass { .Some(ui.GlassRim { width: 0.7, glow: if t.dark { 0.009 } else { 0.035 }, wash: if t.dark { 0.006 } else { 0.026 } }) } else { .None }
         bg: .Some(p.bg)
         hover_bg: .Some(p.hover_bg)
         pressed_bg: .Some(p.pressed_bg)

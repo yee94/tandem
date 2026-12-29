@@ -27,7 +27,7 @@ priv fn declare_window(s: AppState, mut sh: ui.app.Shell<ui.app.Main, Msg>) {
 priv fn apply_glass(mut r: ui.app.Runner<ui.app.Main, Msg>, theme: ui.tokens.Theme) needs { ui.WindowHost } {
     let knobs = ui.GlassKnobs {
         appearance: if theme is .Dark { .Dark } else { .Light }
-        tint_rgb: 0x0077ccu32
+        tint_rgb: if theme is .Dark { 0x05080du32 } else { 0x0077ccu32 }
         tint_alpha: 0.12
         ..ui.GlassKnobs.glass(.Regular, 0.0)
     }

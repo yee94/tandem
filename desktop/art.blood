@@ -29,7 +29,12 @@ priv fn raster(dir: str, name: str, dark: bool) -> Option<svg.Surface> needs { s
     let source = data.replace("currentColor", icon_tint)
     if name == "pair" {
         if dark {
-            source = source.replace("#102c47", "#779fbe").replace("#147be5", "#64c6ff")
+            // 夜间将设备外壳调为深空灰，保留屏幕和连接线的蓝色。
+            source = source.replace("#102c47", "#222a34").replace("#147be5", "#379eff")
+            source = source.replace("#a9e7ff", "#0e2645").replace("#5bc7ff", "#215896").replace("#1698f3", "#1376c8")
+            source = source.replace("#e0effa", "#586473").replace("#94b5cf", "#343e4b").replace("#203f60", "#080e16")
+            source = source.replace("#bad5e8", "#8995a4").replace("#b7cddb", "#6f849a").replace("#e1eef7", "#8c9bac")
+            source = source.replace("#7e9bb4", "#394155").replace("#9bb3c9", "#485666").replace("#b0cbdf", "#697a8d")
         }
         return try svg.render(source, 1000, 400)
     }
