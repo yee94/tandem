@@ -4,7 +4,7 @@ Tandem 让同一台账号服务器上的同一账号设备互相发出配对邀�
 
 <img src="assets/svg/pair.svg" width="440" alt="两台设备配对">
 
-**第一次使用**　已有服务器时，点登录框下的「如何获取登录信息」，把本机配对卡发给管理员。收到一行登录信息后粘贴并核对。需要自建时，打开 [GitHub 部署指南 · For AI](SELF_HOSTING.md)，可直接复制部署指令给 AI 助手。
+**第一次使用**　已有服务器时，点登录框下的「如何获取登录信息」，把本机配对卡发给管理员。收到一行登录信息后粘贴并核对。自建账号和配对中转服务可用 [Docker Compose 部署 Tandem Relay](SELF_HOSTING.md#docker-compose-部署)，也可把[部署指令](SELF_HOSTING.md#for-ai--复制给你的-ai-助手)交给 AI 助手。
 
 桌面端使用 [bloodcn](https://github.com/dazacode/bloodcn) 的原生 shadcn 组件。窄化后的组件源码与许可在 `desktop/shadcn/`。应用标识与设备插画源文件为 `assets/app-icon.svg` 和 `assets/svg/pair.svg`，其余小图标来自 [Lucide](https://github.com/lucide-icons/lucide/tree/89204a69c8cfa63369fdf300cd89540144ec69be/icons)，许可见 `assets/svg/LICENSE`。窗口按主题加载随包 SVG，不依赖在线图片服务。
 
@@ -19,7 +19,7 @@ Tandem 让同一台账号服务器上的同一账号设备互相发出配对邀�
 | Windows 远程桌面 | 核验账号、本机记录和双向配对后，以卡片中的短主机名启动系统远程桌面。目标须能解析、可达并允许 RDP。请核对目标及证书后登录。 |
 | 桌面帧实验 | 独立开发命令仅测本机合成帧的编码、加密、进程间回传、解密、解码和逐字节校验。Mac 应用不包含实验程序和基准入口。 |
 
-当前没有跨网桌面数据中继、自研真实屏幕采集与输入控制、任意端口转发或公网部署。设备信任只控制 Tandem 发起的操作，无法接管系统已建立的会话。账号认证、设备在线和实际连通是三个不同的结果。
+当前没有跨网桌面数据中继、自研真实屏幕采集与输入控制或任意端口转发。设备信任只控制 Tandem 发起的操作，无法接管系统已建立的会话。账号认证、设备在线和实际连通是三个不同的结果。
 
 ## Windows x64（实验性）
 
