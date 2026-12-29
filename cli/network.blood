@@ -112,6 +112,7 @@ priv fn confirm_transfer(channel: std.os.Fd, mut pending: Vec<std.os.Fd>) needs 
 }
 
 priv fn release_addresses(owned: Vec<u32>) needs { Interfaces } {
+    if std.os.macos() { let _=Interfaces.proxy_sync("") }
     let _=Interfaces.dns("",0)
     if std.os.macos() { for ip in owned { let _=Interfaces.loopback(ip,0) } }
 }
@@ -198,6 +199,8 @@ priv fn network_session(control: std.os.Fd) needs { Interfaces,std.sys.Net,std.s
                 records=move next
                 last=if complete { text.clone() } else { "" }
             }
+            // A proxy can replace its exceptions even when the DNS snapshot is unchanged.
+            if std.os.macos() { let _=Interfaces.proxy_sync(records.names) }
             write_all(control,if complete { [1u8] } else { [2u8] },std.perf.now_ns()+HELLO_LIMIT)?
             break
         }
@@ -217,12 +220,17 @@ pub fn serve_network(args: Vec<str>) -> u8 needs { Interfaces,std.sys.Net,std.sy
     defer { std.sys.Poll.close(mut poll) ?? () }
     watch(mut poll,server,1,std.sys.Interest.of(.Readable))?
     let events=Vec.new<std.sys.PollEvent>()
+    let cleanup=std.os.macos()
     while Interfaces.stopping()==0 {
+        if cleanup { cleanup=Interfaces.proxy_sync("")!=1 }
         events.clear()
         if std.sys.Poll.wait(mut poll,mut events,.Some(1000000000))?==0 { continue }
         let control=std.sys.Unix.accept(server)?
         defer std.sys.Net.close_quiet(move control)
-        if Interfaces.trusted(control.borrow().raw_fd(),uid.to_u32())==1 { network_session(control) ?? () }
+        if Interfaces.trusted(control.borrow().raw_fd(),uid.to_u32())==1 {
+            network_session(control) ?? ()
+            cleanup=std.os.macos()
+        }
     }
     0
 }

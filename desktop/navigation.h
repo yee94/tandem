@@ -2,6 +2,14 @@
 
 static const CGFloat navHeight = 44;
 
+API_AVAILABLE(macos(26.0))
+@interface TandemSelectionGlass : NSGlassEffectView
+@end
+
+@implementation TandemSelectionGlass
+- (NSView *)hitTest:(NSPoint)point { return nil; }
+@end
+
 @interface TandemNavigationRow : NSTableRowView
 @property(nonatomic) BOOL hovered;
 @end
@@ -38,6 +46,8 @@ static const CGFloat navHeight = 44;
 @property(nonatomic) BOOL syncing;
 @property(nonatomic) NSSize viewport;
 @property(nonatomic,strong) NSView *indicator;
+@property(nonatomic) CGFloat pressY;
+@property(nonatomic) BOOL draggingSelection;
 @property(nonatomic) BOOL trackingSelection;
 @property(nonatomic) CGFloat grabOffset;
 @end
@@ -69,10 +79,22 @@ static const CGFloat navHeight = 44;
 - (CGFloat)tableView:(NSTableView *)table heightOfRow:(NSInteger)row {
     return row == 4 ? MAX(1,self.viewport.height-5*navHeight) : navHeight;
 }
+- (void)setGlassPressed:(BOOL)pressed {
+    if (@available(macOS 26, *)) {
+        NSGlassEffectView *glass = (id)self.indicator;
+        // Blend the native lens with the sharp labels underneath it.
+        glass.alphaValue = pressed ? (self.draggingSelection ? 0.65 : 0.5) : 1.0;
+        if ((self.superview.subviews.lastObject == glass) == pressed) return;
+        glass.style = pressed ? NSGlassEffectViewStyleClear : NSGlassEffectViewStyleRegular;
+        [self.superview addSubview:glass positioned:pressed ? NSWindowAbove : NSWindowBelow relativeTo:self];
+    }
+}
 - (void)placeIndicator:(BOOL)animated {
     if (!self.indicator || self.trackingSelection || self.selectedRow < 0) return;
+    self.draggingSelection = NO;
+    [self setGlassPressed:NO];
     NSRect frame = NSInsetRect([self rectOfRow:self.selectedRow], 0, 3);
-    if (NSEqualRects(frame,self.indicator.frame)) return;
+    if (animated && NSEqualRects(frame,self.indicator.frame)) return;
     if (!animated || NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion) {
         self.indicator.frame = frame;
         return;
@@ -89,14 +111,23 @@ static const CGFloat navHeight = 44;
     if (!self.enabled || row < 0 || row == 4) return;
     [self.window makeFirstResponder:self];
     self.trackingSelection = YES;
+    self.pressY = point.y;
     self.grabOffset = point.y - NSMidY([self rectOfRow:row]);
-    if (row == self.selectedRow) [self mouseDragged:event];
+    if (row == self.selectedRow) {
+        [self setGlassPressed:YES];
+        self.indicator.frame = NSInsetRect([self rectOfRow:row], -1, 2);
+    }
 }
 - (void)mouseDragged:(NSEvent *)event {
     if (!self.trackingSelection) return;
     NSPoint point = [self convertPoint:event.locationInWindow fromView:nil];
+    if (!self.draggingSelection) {
+        if (fabs(point.y - self.pressY) < 4) return;
+        self.draggingSelection = YES;
+        [self setGlassPressed:YES];
+    }
     CGFloat center = MAX(22,MIN(self.viewport.height-22,point.y-self.grabOffset));
-    self.indicator.frame = NSMakeRect(-2,center-21,self.viewport.width+4,42);
+    self.indicator.frame = NSMakeRect(-1,center-20,self.viewport.width+2,40);
 }
 - (void)mouseUp:(NSEvent *)event {
     if (!self.indicator) { [super mouseUp:event]; return; }
@@ -122,10 +153,10 @@ static const CGFloat navHeight = 44;
     [self reloadData];
     if (row >= 0) [self selectRowIndexes:[NSIndexSet indexSetWithIndex:row] byExtendingSelection:NO];
     self.syncing = NO;
-    // Keep the glass behind the transparent table so text stays sharp and the table owns hit testing.
+    // The resting selection stays behind the labels at full opacity.
     if (@available(macOS 26, *)) {
         if (!self.indicator) {
-            NSGlassEffectView *glass = [NSGlassEffectView new];
+            NSGlassEffectView *glass = [TandemSelectionGlass new];
             glass.cornerRadius = 21;
             glass.style = NSGlassEffectViewStyleRegular;
             if (@available(macOS 27, *)) [glass setValue:@YES forKey:@"effectIsInteractive"];

@@ -13,6 +13,7 @@ priv fn native_value(s: AppState, m: Msg) -> str {
         .Domain(.ReplacePath(_)) => s.domains.draft.replace_path.value.clone()
         .Domain(.Request(_)) => s.domains.draft.request.value.clone()
         .Domain(.Search(_)) => s.domains.search.value.clone()
+        .SearchTraffic(_) => s.traffic.search.value.clone()
         _ => ""
     }
 }
@@ -42,6 +43,7 @@ priv fn widget_action(s: AppState, m: Msg, move text: str) -> Msg {
         .Domain(.ReplacePath(_)) => .Domain(.ReplacePath(move change))
         .Domain(.Request(_)) => .Domain(.Request(move change))
         .Domain(.Search(_)) => .Domain(.Search(move change))
+        .SearchTraffic(_) => .SearchTraffic(move change)
         _ => m.clone()
     }
 }

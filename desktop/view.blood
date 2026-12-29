@@ -706,6 +706,9 @@ priv fn draw_devices_view(s: AppState, t: shadcn.Theme, sc: SemanticColors, mut 
                         .Off => shadcn.button(mut v, "authorize", "授权系统解析", shadcn.ButtonProps { variant: .Secondary, disabled: !can_act }, t, .AuthorizeDomains)
                         .Ready => {}
                     }
+                    if std.os.macos() && s.proxy_conflict {
+                        shadcn.button(mut v, "repair_proxy", "修复本机代理冲突", shadcn.ButtonProps { variant: .Secondary, disabled: !can_act }, t, .AuthorizeDomains)
+                    }
                 }
             }
             v.row("actions", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 10.0 }) { mut v =>

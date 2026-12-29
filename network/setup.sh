@@ -56,6 +56,6 @@ esac
 exec /usr/bin/osascript - "$command" "$source" <<'APPLESCRIPT'
 on run argv
     set action to "/bin/sh -c " & quoted form of (item 1 of argv) & " tandem " & quoted form of (item 2 of argv)
-    do shell script action with administrator privileges with prompt "Tandem 需要一次管理员授权来配置本机设备域名解析和 TCP 转发。"
+    do shell script action with administrator privileges with prompt "Tandem 需要管理员授权来配置域名解析和 TCP 转发。使用本机代理时，Tandem 会将已发布的设备和服务域名加入系统代理例外，退出时移除。"
 end run
 APPLESCRIPT

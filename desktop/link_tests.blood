@@ -123,7 +123,7 @@ priv fn check_route_filters(rows: Vec<TrafficItem>) {
         for route in ["lan", "ipv6", "udp", "relay"] {
             scene.input_with(mut s, .Activate { id: routes.child(route) }, draw_app, workspace_input)
             let _ = scene.step_outline_with(s, mut shell, ui.OutlineText {}, draw_app)
-            let filtered = traffic_matches(s.traffic)
+            let filtered = traffic_matches(s)
             assert scene.rect_of(routes.child(route).child("thumb")).is_some()
             assert scene.rect_of(routes.child("all").child("thumb")).is_none()
             assert filtered.len() == 1 && filtered[0].route == route

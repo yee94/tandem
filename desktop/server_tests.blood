@@ -115,13 +115,69 @@ test "traffic has honest empty filters, timestamps, rates and explicit clear con
     let s = AppState { pending: .None, nav: .Traffic, account: .Some("studio"), traffic: TrafficBoard { rows: move rows } }
     let cmds = ui.Cmds.new<Msg>()
     reduce(mut s, .FilterTraffic("relay"), mut cmds)
-    assert traffic_matches(s.traffic).is_empty()
+    assert traffic_matches(s).is_empty()
     reduce(mut s, .FilterTraffic("failed"), mut cmds)
-    assert traffic_matches(s.traffic).len() == 1
+    assert traffic_matches(s).len() == 1
     reduce(mut s, .ClearTraffic, mut cmds)
     assert s.modal is .ClearTraffic && s.pending is .None
     reduce(mut s, .ConfirmClearTraffic, mut cmds)
     assert s.pending == .Traffic { clear: true }
+}
+
+test "native toolbar search aligns with both actions on domains and traffic" {
+    let root = ui.key("root").child("ws_root").child("ws_main")
+    let .Ok(peer) = parse_card(SAMPLE_PEER_CARD) else { assert false; return }
+    for width in [740.0f32, 980.0f32] {
+        for tab in [NavTab.Domains, NavTab.Traffic] {
+            let s = AppState { account: .Some("studio"), nav: tab, native_controls: true, pending: .None }
+            s.domains.rows.push(DomainRow { id: "0123456789abcdef0123456789abcdef", name: "preview.tandem", service: "预览", target: routes.Target { url: "http://127.0.0.1:3456" }, device: peer.clone() })
+            let scene = ui.Scene.open<Msg>(1280u64, width, 580.0)
+            let shell = ui.FakeShell {}
+            let _ = scene.step_outline_with(s, mut shell, ui.OutlineText {}, draw_app)
+            let bar = root.child(if tab is .Traffic { "traffic" } else { "domains" }).child("toolbar")
+            let .Some(search) = scene.rect_of(bar.child("find").child("search").child("query")) else { assert false; return }
+            let .Some(first) = scene.rect_of(bar.child(if tab is .Traffic { "clear" } else { "edit_root" })) else { assert false; return }
+            let .Some(last) = scene.rect_of(bar.child(if tab is .Traffic { "refresh" } else { "add" })) else { assert false; return }
+            assert search.y == first.y && first.y == last.y && search.h == first.h && first.h == last.h
+            assert search.w > 0.0 && search.x + search.w < first.x && first.x + first.w < last.x && last.x + last.w <= width
+        }
+    }
+}
+
+test "traffic search combines native edits with route filters and keeps the latest snapshot while reading history" {
+    let .Ok(peer) = parse_card(SAMPLE_PEER_CARD) else { assert false; return }
+    let s = AppState { account: .Some("studio"), nav: .Traffic, pending: .None, peers: [move peer] }
+    let cmds = ui.Cmds.new<Msg>()
+    let binding = Msg.SearchTraffic(ui.FieldChange { operation: .Select, selection: s.traffic.search.selection })
+    provide { TrafficClock } {
+        apply_traffic(mut s, .Ok("123 transfer relay 1 2 100 ok mac.tandem 192.0.2.1:8082 @fedcba987654\n124 transfer udp 2 3 100 failed"), false)
+    }
+    for query in ["STUDIO-mini", " mac.TANDEM ", "192.0.2.1", "中继", "FEDCBA", "成功"] {
+        let event = widget_action(s, binding, query.clone())
+        reduce(mut s, move event, mut cmds)
+        assert traffic_matches(s).len() == 1 && traffic_matches(s)[0].up == 1
+    }
+    reduce(mut s, .FilterTraffic("udp"), mut cmds)
+    assert traffic_matches(s).is_empty()
+    let clear = widget_action(s, binding, "")
+    reduce(mut s, move clear, mut cmds)
+    assert traffic_matches(s).len() == 1
+    reduce(mut s, .FilterTraffic("all"), mut cmds)
+    for i in 0..10u64 { s.traffic.rows.push(s.traffic.rows[0].clone()) }
+    let scene = ui.Scene.open<Msg>(1800u64, 980.0, 480.0)
+    let sh = ui.FakeShell {}
+    let _ = scene.step_outline_with(s, mut sh, ui.OutlineText {}, draw_app)
+    scene.input_with(mut s, .Wheel { x: 500.0, y: 350.0, dy: 120.0 }, draw_app, workspace_input)
+    assert update_traffic_scroll(scene, mut s.traffic) && s.traffic.scrolled
+    provide { TrafficClock } {
+        apply_traffic(mut s, .Ok("125 login direct 3 0 100 ok"), false)
+        apply_traffic(mut s, .Ok("126 login direct 4 0 100 ok"), false)
+    }
+    assert s.traffic.rows.len() == 12 && s.traffic.rows[0].up == 1
+    let _ = scene.step_outline_with(s, mut sh, ui.OutlineText {}, draw_app)
+    scene.input_with(mut s, .Wheel { x: 500.0, y: 350.0, dy: -600.0 }, draw_app, workspace_input)
+    assert update_traffic_scroll(scene, mut s.traffic) && !s.traffic.scrolled
+    assert s.traffic.rows.len() == 1 && s.traffic.rows[0].up == 4
 }
 
 test "control logs identify a machine without treating the account server as a peer" {

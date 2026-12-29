@@ -6,6 +6,8 @@ pub extern service Interfaces {
     fn send_fd(control: i32, fd: i32, data: [u8]) -> i32 = "td_send_fd"
     fn take_fd(control: i32, mut data: [u8]) -> i32 = "td_take_fd"
     fn dns(names: [u8], port: u16) -> i32 = "td_dns"
+    fn proxy_sync(names: [u8]) -> i32 = "td_proxy_sync"
+    fn proxy_conflict(names: [u8]) -> i32 = "td_proxy_conflict"
     fn loopback(ip: u32, add: i32) -> i32 = "td_loopback"
     fn trusted(fd: i32, uid: u32) -> i32 = "td_trusted"
     fn setup(uid: u32) -> i32 = "td_setup"

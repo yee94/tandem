@@ -2,13 +2,13 @@
 
 [中文](README.md) | **English**
 
-**Tandem** is a lightweight Tailscale built with Blood that connects machines across different networks into directly reachable nodes: **open remote desktops and reach local ports or services with `hostname.tandem`**, without changing system networking or interfering with Clash, FlClash, or existing VPNs. Package sizes: macOS **3.53 MiB**, Windows **2.42 MiB**, Linux x86_64 **994 KiB**.
+**Tandem** is a lightweight Tailscale built with Blood that connects machines across different networks. **Open remote desktops and reach local ports or services with `hostname.tandem`** while regular traffic continues to use your existing proxy or VPN. Package sizes: macOS **3.53 MiB**, Windows **2.42 MiB**, Linux x86_64 **994 KiB**.
 
 ![Multiple devices sharing the same custom domains, routing ai.tandem, lab.tandem, and logs.tandem to services on different machines](assets/tandem-routing.webp)
 
 - **Configure names once, sync everywhere**: Devices under the same account automatically get `hostname.tandem`; aliases and the root suffix sync end-to-end encrypted across every device.
 - **Custom TDP2 encrypted transport**: Direct IPv4 TCP → IPv6 TCP → optional UDP direct → encrypted TCP relay fallback; multiplexes 64 concurrent streams per session without dropping connections on route change.
-- **Zero network takeover**: No TUN interface, system proxy edits, default route changes, global DNS hijack, or `hosts` edits.
+- **Keep existing network settings**: No TUN interface or changes to the default route, global DNS, `hosts`, or proxy server address.
 - **Zero runtime dependencies**: Compiled natively with Blood 0.0.26 — no Electron, Node.js, or Go runtime; includes local AI RPC and macOS menu bar rates.
 
 ---
@@ -31,7 +31,7 @@
 
 ## Network Strategy & TDP2 Protocol
 
-Regular traffic keeps using your existing proxy or VPN. Tandem handles only its own requests, so both paths stay separate.
+With system resolution enabled on macOS, Tandem adds the exact names of published devices and services to the system bypass list for local proxies such as Clash and FlClash. It removes its own entries when names change or the session ends. Clash configuration stays untouched. If an older helper detects a conflict, use the repair button on the Devices page and approve the system prompt. Automatic repair excludes PAC, remote proxies and browser-specific proxy settings.
 
 ```text
 Existing network
@@ -54,7 +54,7 @@ Custom application-layer transport protocol **TDP2** (open source, full spec in 
 | UDP Toggle | Enabled by default on macOS / Windows; off by default on Linux clients and coordinators (pass `--udp` to enable). Pass `--no-udp` on any side to skip UDP |
 | Multiplexing & Window | Up to **64** concurrent TCP streams per session; **128-record** receive window with cumulative ACKs; UDP ≤ 1,200 B, TCP records ≤ 64 KiB |
 | Seamless Fallback | On timeout or drop, unacknowledged ciphertext is resent in order over TCP relay without breaking open local connections |
-| Revocation & Isolation | Leaves TUN / proxy / routes / global DNS / `hosts` untouched; re-verifies account membership every 15 s and drops revoked devices |
+| Revocation & Isolation | Limits local proxy exceptions to published names, re-verifies account membership every 15 s and drops revoked devices |
 
 ---
 

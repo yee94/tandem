@@ -112,6 +112,7 @@ priv fn serve_devices(root: str, attached: bool, udp_enabled: bool, requests: st
     let scan: u64 = 0
     let check: u64 = 0
     let published: Option<u8> = .None
+    let proxy_conflict = false
     let helper = Vec.new_linear<std.os.Fd>()
     let confirm=false
     defer Vec.drain_with<std.os.Fd>(move helper, |move f: std.os.Fd| { std.sys.Net.close_quiet(move f) })
@@ -187,6 +188,7 @@ priv fn serve_devices(root: str, attached: bool, udp_enabled: bool, requests: st
                     running.push(HostWorker { card: card.clone(), catalog: subscribe })
                 }
             }
+            let conflict = false
             let status = if system {
                 let config=domain_config(root)?
                 let text=bindings(config,mine,cards,running)
@@ -200,7 +202,14 @@ priv fn serve_devices(root: str, attached: bool, udp_enabled: bool, requests: st
                 }
                 if std.os.windows() {
                     publish_windows(mut helper,mut listeners,mut active_bindings,mut records,text) ?? 0u8
-                } else { publish_names(mut helper,text,mut confirm) ?? 0u8 }
+                } else {
+                    let result=publish_names(mut helper,text,mut confirm) ?? 0u8
+                    // Check the effective proxy even with an older installed helper.
+                    if std.os.macos() && (result==1 || result==2) {
+                        conflict=Interfaces.proxy_conflict(system_names(config,mine,cards))==1
+                    }
+                    result
+                }
             } else { 0u8 }
             if status == 0 && helper.len_linear()>0 {
                 if std.os.windows() {
@@ -212,6 +221,10 @@ priv fn serve_devices(root: str, attached: bool, udp_enabled: bool, requests: st
                 while helper.len_linear()>0 { close_at(mut helper,0) }
             }
             let visible=if status==3 { 0u8 } else { status }
+            if conflict!=proxy_conflict {
+                proxy_conflict=conflict
+                std.sys.Stdio.write_out(if conflict { "proxy-conflict\n" } else { "proxy-clear\n" })?
+            }
             if published != .Some(visible) {
                 published = .Some(visible)
                 std.sys.Stdio.write_out(if visible == 1 { "system-ready\n" } else if visible == 2 { "system-partial\n" } else { "system-off\n" })?
