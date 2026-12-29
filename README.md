@@ -19,7 +19,7 @@ macOS 使用 [bloodcn](https://github.com/dazacode/bloodcn) 的原生 shadcn 组
 
 ## 构建
 
-安装 [Blood 0.0.26](https://github.com/anomalyco/blood/releases/tag/v0.0.26)、Clang、libsodium 和系统 curl。macOS 构建使用 Apple Silicon、Xcode 命令行工具和 Homebrew 的 `/opt/homebrew/lib/libsodium.a`。Linux 需要 libsodium 开发包和 Clang 16 或更新版本，运行时需要 `libsodium` 动态库和 `/usr/bin/curl`。
+安装 [Blood 0.0.26](https://github.com/anomalyco/blood/releases/tag/v0.0.26)、Clang、libsodium 和系统 curl。macOS 构建使用 Apple Silicon、Xcode 命令行工具和 Homebrew 的 `/opt/homebrew/lib/libsodium.a`。Linux 构建需要 libsodium 开发包和 Clang 16 或更新版本。客户端运行时需要 `/usr/bin/curl`，动态链接的构建还需要 `libsodium` 动态库。
 
 ```sh
 sh scripts/test.sh
@@ -27,7 +27,7 @@ build/tandem demo
 build/tandem-lab --bench
 ```
 
-`sh scripts/build.sh` 只构建并在 macOS 上打包。`build/Tandem.app` 为本地临时签名版本。本次 macOS 依赖按 27.0 编译，安装包仅面向 macOS 27 及以上的 Apple Silicon。Linux 本次验证范围为 ARM64 Debian 12。
+`sh scripts/build.sh` 只构建并在 macOS 上打包。`build/Tandem.app` 为本地临时签名版本。本次 macOS 依赖按 27.0 编译，安装包仅面向 macOS 27 及以上的 Apple Silicon。Linux 已在 Debian 12 ARM64 容器和 Linux x86_64 开发机上验证。x86_64 测试包静态链接了 libsodium 1.0.23，仍需 glibc，实测版本为 2.38。使用解压后的 Linux 包时，将下文的 `build/tandem` 和 `build/authority.cgi` 分别换成 `./tandem` 和 `./authority.cgi`。
 
 ## 账号与配对
 
