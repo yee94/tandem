@@ -122,10 +122,13 @@ jobs:
   mobile:
     needs: publish
     if: github.ref_type == 'tag' && inputs.skip_mobile != true
+    permissions:
+      contents: write
+      actions: read
     uses: ./.github/workflows/mobile-release.yml
     with:
       version: ${{ needs.publish.outputs.release_version }}
-      build: ${{ github.run_number }}
+      build: ${{ format('{0}', github.run_number) }}
       release_tag: ${{ github.ref_name }}
       channel: ${{ needs.publish.outputs.is_prerelease == 'true' && 'beta' || 'stable' }}
       ios_distribution: ${{ needs.publish.outputs.ios_distribution }}
