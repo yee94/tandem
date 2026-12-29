@@ -1,0 +1,66 @@
+# Tandem
+
+Tandem 让同一台账号服务器上的同一账号设备互相发出配对邀请。双方确认一次后，Tandem 默认信任这对设备。macOS 有原生界面，Linux 使用命令行。项目独立运行，产品代码使用 Blood 0.0.26。
+
+<img src="assets/svg/pair.svg" width="440" alt="两台设备配对">
+
+macOS 使用 [bloodcn](https://github.com/dazacode/bloodcn) 的原生 shadcn 组件。窄化后的组件源码与许可在 `desktop/shadcn/`。应用标识与设备插画源文件为 `assets/app-icon.svg` 和 `assets/svg/pair.svg`，其余小图标来自 [Lucide](https://github.com/lucide-icons/lucide/tree/89204a69c8cfa63369fdf300cd89540144ec69be/icons)，许可见 `assets/svg/LICENSE`。窗口按主题加载随包 SVG，不依赖在线图片服务。
+
+## 当前版本能做什么
+
+| 功能 | 当前边界 |
+| --- | --- |
+| 账号 | 服务器管理员登记设备公钥并指定账号。设备签名证明身份，用户不需要为每项服务申请权限。 |
+| 邀请 | 服务器中转配对邀请，接收方核验并确认。单向邀请十分钟后失效。双方或管理员都能撤销。 |
+| Mac 屏幕共享 | 核验账号、双向配对和本机记录后，把局域网目标交给 macOS「屏幕共享」。目标 Mac 须已允许系统屏幕共享。请在系统窗口独立核实目标并认证，关闭现有会话也由系统完成。 |
+| 桌面帧实验 | 在本机编码合成帧、加密、经独立子进程回传、解密、逐字节比较。只测本地内存和管道。 |
+
+当前没有跨网桌面数据中继、自研真实屏幕采集与输入控制、任意端口转发或公网部署。设备信任只控制 Tandem 发起的操作，无法接管系统已建立的会话。账号认证、设备在线和实际连通是三个不同的结果。
+
+## 构建
+
+安装 [Blood 0.0.26](https://github.com/anomalyco/blood/releases/tag/v0.0.26)、Clang、libsodium 和系统 curl。macOS 构建使用 Apple Silicon、Xcode 命令行工具和 Homebrew 的 `/opt/homebrew/lib/libsodium.a`。Linux 需要 libsodium 开发包和 Clang 16 或更新版本，运行时需要 `libsodium` 动态库和 `/usr/bin/curl`。
+
+```sh
+sh scripts/test.sh
+build/tandem demo
+build/tandem-lab --bench
+```
+
+`sh scripts/build.sh` 只构建并在 macOS 上打包。`build/Tandem.app` 为本地临时签名版本。本次 macOS 依赖按 27.0 编译，安装包仅面向 macOS 27 及以上的 Apple Silicon。Linux 本次验证范围为 ARM64 Debian 12。
+
+## 账号与配对
+
+在各设备上运行 `build/tandem identity` 或从桌面应用复制公开配对卡。使用可信渠道核对设备名与公钥。管理员在独立的服务器账户下执行以下操作，`CARD_A` 和 `CARD_B` 是两台设备的公开配对卡。
+
+```sh
+export TANDEM_SERVER_DIR="$HOME/.tandem-server"
+build/tandem server init
+build/tandem server add studio "$CARD_A"
+build/tandem server add studio "$CARD_B"
+build/tandem server list
+```
+
+首次登记创建账号归属。`server init` 的输出是服务器公开密钥。用现有 HTTPS 服务仅托管 `build/authority.cgi`，为该 CGI 配置独立绝对路径 `TANDEM_SERVER_DIR`，与管理员命令指向同一个私有目录。禁止 Web 访问该目录或管理命令。网关只接受 POST，正文上限 768 字节，需由前端网关处理限流、请求超时与 TLS。仅本机测试允许显式回环地址。用受信渠道向用户分发 HTTPS 地址和服务器公钥。
+
+两台设备都登录并核对 `whoami`，界面中可以将地址和公钥用一个空格分开粘贴。A 先执行 `check` 和 `pair`，B 运行 `inbox` 获取邀请卡，对照短码后再执行自己的 `pair`。以下命令中的环境变量只包含公开信息。
+
+```sh
+build/tandem login "$URL" "$SERVER_PUBLIC_KEY"
+build/tandem whoami
+build/tandem check "$OTHER_CARD"
+build/tandem pair "$OTHER_CARD"
+build/tandem inbox
+build/tandem list
+build/tandem status "$OTHER_CARD"
+```
+
+`list` 只列出本机记录，包含已发出的邀请。`status` 的 `ready` 表示服务端确认双方配对。`desktop CARD` 只在 Mac 上交给系统。「解除配对」或 `forget CARD` 清理本机记录并请求服务器撤销。离线时只清理本机并报告未完成。如果某设备丢失，管理员须运行 `build/tandem server remove studio "$CARD_A"`。`logout` 只清除当前客户端的登录配置和本机配对清单，保留设备身份。
+
+## 安全边界
+
+设备身份种子以本地私有文件保存，目录要求 `0700`，文件要求 `0600`。这不能抵御已控制本地用户或管理员账户的程序。设备和服务端使用 libsodium 的 Ed25519 签名，响应绑定原请求和随机挑战。服务器核对时间、身份、账号归属和双方意愿，变更请求还记录每个设备的最新签发时间。请保持系统时间同步。服务端不可达时拒绝新的跨机操作。
+
+服务端知道设备名、公开密钥、账号和配对关系。Mac 交接使用短主机名，系统连接未绑定到 Tandem 公钥，必须在系统内再次确认目标。测试帧使用 libsodium 的 XChaCha20-Poly1305，每轮使用新的本地临时密钥。此结果不能证明真实跨机桌面实现了端到端加密。项目使用早期 Blood 工具链，尚未经过独立安全审计。
+
+[构建结构与设计边界](DEVELOPMENT.md) · [实测与复现](benchmarks/README.md)

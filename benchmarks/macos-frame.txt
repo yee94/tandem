@@ -1,0 +1,5 @@
+tandem_lab_bench os=macos frame=320x180x4 frame_bytes=230400 warmup=64 frames=1000 max_count=8192 boundary=local_synthetic_no_network
+mode=memory scope=no_gen frames=1000 raw_bytes=230400000 delta_bytes=463438 wire_bytes=519438 total_ns=17043912 p50_ns=16666 p95_ns=19417 p99_ns=22625 fps=58672.0 raw_mb_s=13518.0 wire_mb_s=30.5
+mode=memory scope=with_gen frames=1000 raw_bytes=230400000 delta_bytes=463438 wire_bytes=519438 total_ns=51130963 p50_ns=50666 p95_ns=53667 p99_ns=60417 fps=19557.6 raw_mb_s=4506.1 wire_mb_s=10.2
+mode=relay scope=no_gen frames=1000 raw_bytes=230400000 delta_bytes=463438 wire_bytes=519438 total_ns=28430329 p50_ns=28042 p95_ns=34125 p99_ns=39041 fps=35173.7 raw_mb_s=8104.0 wire_mb_s=18.3
+mode=relay scope=with_gen frames=1000 raw_bytes=230400000 delta_bytes=463438 wire_bytes=519438 total_ns=63043150 p50_ns=62750 p95_ns=69833 p99_ns=76083 fps=15862.2 raw_mb_s=3654.6 wire_mb_s=8.2

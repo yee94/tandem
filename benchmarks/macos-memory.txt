@@ -1,0 +1,6 @@
+        0.13 real         0.11 user         0.01 sys
+             4767744  maximum resident set size
+                  48  page faults
+                1065  voluntary context switches
+                1146  involuntary context switches
+             3785064  peak memory footprint

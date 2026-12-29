@@ -1,0 +1,6 @@
+Package {
+    name: "relay"
+    entry: "relay.main"
+    deps: [Dep { name: "record", caps: [] }]
+    caps: [.Stdio]
+}

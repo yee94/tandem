@@ -1,0 +1,199 @@
+/// Dialog, AlertDialog, Sheet and Drawer: ports of `dialog.tsx`, `alert-dialog.tsx`,
+/// `sheet.tsx` and `drawer.tsx`.
+///
+/// Like a React portal, a modal covers its parent: draw it as the last child of your root
+/// `v.stack` so it covers the window.
+namespace shadcn
+
+/// The `fixed inset-0 bg-black/50` scrim. Clicking it sends `on_close` when `dismissable`.
+pub fn overlay<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, key: str, dismissable: bool, on_close: Msg, body: |mut ui.View<Msg>| -> ()) {
+    let st = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(ui.Color.srgb(0u8, 0u8, 0u8, 0.5)), fade_enter: true, fade_exit: true })
+    v.stack(key, ui.Box { style: st, w: .Fill, h: .Fill }) { mut v =>
+        let bd = v.style(ui.Style { bg: .Some(ui.Color.clear()) })
+        v.rect("backdrop", ui.Box { style: bd, w: .Fill, h: .Fill })
+        if dismissable { v.on_click(on_close.clone()) }
+        v.decorative()
+        body(mut v)
+    }
+}
+
+/// `<DialogContent>`: centered, `max-w-lg rounded-lg border bg-background p-6 shadow-lg gap-4`,
+/// with the close (X) button in the corner. Escape and the scrim send `on_close`.
+pub fn dialog<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, key: str, open: bool, width: f32, t: Theme, on_close: Msg, body: |mut ui.View<Msg>| -> ()) {
+    if !open { return }
+    modal(mut v, key, width, true, true, t, on_close, body)
+}
+
+/// `<AlertDialogContent>`: like [[dialog]] but the scrim does not dismiss and there is no X:
+/// the user must pick an action from [[alert_dialog_footer]].
+pub fn alert_dialog<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, key: str, open: bool, t: Theme, on_cancel: Msg, body: |mut ui.View<Msg>| -> ()) {
+    if !open { return }
+    modal(mut v, key, 512.0, false, false, t, on_cancel, body)
+}
+
+priv fn modal<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, key: str, width: f32, dismissable: bool, close_x: bool, t: Theme, on_close: Msg, body: |mut ui.View<Msg>| -> ()) {
+    // `w-full max-w-[calc(100%-2rem)] sm:max-w-lg`
+    let width = fit_window(v, width, 32.0)
+    overlay(mut v, key, dismissable, on_close) { mut v =>
+        v.col("center", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            let st = v.style(ui.Style {
+                overlay: true
+                blocks_input: true
+                bg: .Some(t.background)
+                color: .Some(t.foreground)
+                border_w: 1.0
+                border: .Some(t.border)
+                radius: t.radius_lg()
+                corners: .Rounded
+                pad: ui.Insets.all(24.0)
+                shadow_blur: 24.0
+                shadow_dy: 8.0
+                shadow_alpha: if t.dark { 0.5 } else { 0.15 }
+                fade_enter: true
+                fade_exit: true
+                scale: 1.0
+            })
+            v.stack("content", ui.Box { style: st, w: .Fixed { pt: width }, h: .Hug }) { mut v =>
+                v.describe_dialog()
+                v.key(.Escape, ui.Mods {}, on_close.clone())
+                v.col("body", ui.Box { gap: 16.0 }) { mut v => body(mut v) }
+                if close_x {
+                    v.row("x_row", ui.Box { h: .Hug, justify: .End }) { mut v =>
+                        let xs = v.style(ui.Style { opacity: 0.7, hover_opacity: .Some(1.0), radius: 2.0, corners: .Rounded })
+                        v.row("close", ui.Box { style: xs, w: .Fixed { pt: 16.0 }, h: .Fixed { pt: 16.0 }, align: .Center, justify: .Center }) { mut v =>
+                            v.on_click(on_close.clone())
+                            v.describe(0u8, "Close")
+                            icon(mut v, "x", "xmark", 14.0, t.foreground)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// `<DialogHeader>`: `<DialogTitle>` (`text-lg font-semibold`) and `<DialogDescription>`,
+/// `text-center sm:text-left`.
+pub fn dialog_header<Msg>(mut v: ui.View<Msg>, key: str, title: str, description: str, t: Theme) {
+    let align: Option<ui.TextAlign> = if below(v, SM) { .Some(.Center) } else { .None }
+    v.col(key, ui.Box { gap: 8.0 }) { mut v =>
+        let tst = v.style(ui.Style { font: t.font(18.0, ui.FACE_SEMIBOLD), color: .Some(t.foreground), text_align: align })
+        v.text_box("title", title, .Fill, .Hug, tst)
+        v.describe_heading()
+        if description != "" {
+            let dst = v.style(ui.Style { font: t.font(14.0, ui.FACE_REGULAR), color: .Some(t.muted_foreground), text_align: align })
+            v.text_box("description", description, .Fill, .Hug, dst)
+        }
+    }
+}
+
+/// `<DialogFooter>`: `flex-col-reverse gap-2 sm:flex-row sm:justify-end`. Layout can't reverse
+/// what `body` draws, so below `sm` draw the main action first, with `full: true`.
+pub fn dialog_footer<Msg>(mut v: ui.View<Msg>, key: str, body: (mut ui.View<Msg>) -> ()) {
+    if below(v, SM) {
+        v.col(key, ui.Box { gap: 8.0 }) { mut v => body(mut v) }
+    } else {
+        v.row(key, ui.Box { gap: 8.0, justify: .End, align: .Center }) { mut v => body(mut v) }
+    }
+}
+
+/// `<AlertDialogFooter>` with `<AlertDialogCancel>` (outline) and `<AlertDialogAction>`.
+pub fn alert_dialog_footer<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, key: str, cancel: str, action: str, destructive: bool, t: Theme, on_cancel: Msg, on_action: Msg) {
+    let stacked = below(v, SM)
+    dialog_footer(mut v, key) { mut v =>
+        if !stacked { button(mut v, "cancel", cancel, ButtonProps { variant: .Outline }, t, on_cancel.clone()) }
+        button(mut v, "action", action, ButtonProps { variant: if destructive { .Destructive } else { .Default }, full: stacked }, t, on_action.clone())
+        if stacked { button(mut v, "cancel", cancel, ButtonProps { variant: .Outline, full: true }, t, on_cancel.clone()) }
+    }
+}
+
+/// `<SheetContent side>`: a full-height (or full-width) panel against one window edge.
+pub fn sheet<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, key: str, open: bool, side: Side, size: f32, t: Theme, on_close: Msg, body: |mut ui.View<Msg>| -> ()) {
+    if !open { return }
+    overlay(mut v, key, true, on_close) { mut v =>
+        match side {
+            Side.Right => v.row("edge", ui.Box { w: .Fill, h: .Fill, justify: .End }) { mut v => sheet_panel(mut v, side, size, t, on_close, body) }
+            Side.Left => v.row("edge", ui.Box { w: .Fill, h: .Fill, justify: .Start }) { mut v => sheet_panel(mut v, side, size, t, on_close, body) }
+            Side.Top => v.col("edge", ui.Box { w: .Fill, h: .Fill, justify: .Start }) { mut v => sheet_panel(mut v, side, size, t, on_close, body) }
+            Side.Bottom => v.col("edge", ui.Box { w: .Fill, h: .Fill, justify: .End }) { mut v => sheet_panel(mut v, side, size, t, on_close, body) }
+        }
+    }
+}
+
+priv fn sheet_panel<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, side: Side, size: f32, t: Theme, on_close: Msg, body: |mut ui.View<Msg>| -> ()) {
+    let vertical = side is .Left | .Right
+    // `w-3/4 sm:max-w-sm`
+    let size = std.num.min(size, v.vp().w * 0.75)
+    let st = v.style(ui.Style {
+        overlay: true
+        blocks_input: true
+        bg: .Some(t.background)
+        color: .Some(t.foreground)
+        border_w: 1.0
+        border: .Some(t.border)
+        shadow_blur: 24.0
+        shadow_alpha: if t.dark { 0.5 } else { 0.15 }
+        fade_enter: true
+        fade_exit: true
+        enter_dy: if side is .Bottom { 24.0 } else if side is .Top { -24.0 } else { 0.0 }
+    })
+    v.stack("content", ui.Box { style: st, w: if vertical { .Fixed { pt: size } } else { .Fill }, h: if vertical { .Fill } else { .Hug } }) { mut v =>
+        v.describe_dialog()
+        v.key(.Escape, ui.Mods {}, on_close.clone())
+        v.col("body", ui.Box { h: if vertical { .Fill } else { .Hug }, gap: 16.0 }) { mut v => body(mut v) }
+        v.row("x_row", ui.Box { h: .Hug, justify: .End, pad: ui.Insets.all(16.0) }) { mut v =>
+            let xs = v.style(ui.Style { opacity: 0.7, hover_opacity: .Some(1.0) })
+            v.row("close", ui.Box { style: xs, w: .Fixed { pt: 16.0 }, h: .Fixed { pt: 16.0 }, align: .Center, justify: .Center }) { mut v =>
+                v.on_click(on_close.clone())
+                v.describe(0u8, "Close")
+                icon(mut v, "x", "xmark", 14.0, t.foreground)
+            }
+        }
+    }
+}
+
+/// `<SheetHeader>` / `<DrawerHeader>`: title and description, `p-4 gap-1.5`.
+pub fn sheet_header<Msg>(mut v: ui.View<Msg>, key: str, title: str, description: str, t: Theme) {
+    let pad = v.style(ui.Style { pad: ui.Insets.all(16.0) })
+    v.col(key, ui.Box { style: pad, gap: 6.0 }) { mut v =>
+        text(mut v, "title", title, t, 16.0, ui.FACE_SEMIBOLD, t.foreground)
+        if description != "" { para(mut v, "description", description, t, 14.0, ui.FACE_REGULAR, t.muted_foreground) }
+    }
+}
+
+/// `<SheetFooter>` / `<DrawerFooter>`: `mt-auto flex flex-col gap-2 p-4`.
+pub fn sheet_footer<Msg>(mut v: ui.View<Msg>, key: str, body: (mut ui.View<Msg>) -> ()) {
+    let pad = v.style(ui.Style { pad: ui.Insets.all(16.0) })
+    v.col(key, ui.Box { style: pad, gap: 8.0 }) { mut v => body(mut v) }
+}
+
+/// `<Drawer>` (vaul): a bottom sheet with rounded top corners and a grab handle.
+pub fn drawer<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, key: str, open: bool, t: Theme, on_close: Msg, body: |mut ui.View<Msg>| -> ()) {
+    if !open { return }
+    overlay(mut v, key, true, on_close) { mut v =>
+        v.col("edge", ui.Box { w: .Fill, h: .Fill, justify: .End }) { mut v =>
+            let st = v.style(ui.Style {
+                overlay: true
+                blocks_input: true
+                bg: .Some(t.background)
+                border_w: 1.0
+                border: .Some(t.border)
+                radii: .Some(ui.CornerRadii.new(t.radius_lg(), t.radius_lg(), 0.0, 0.0))
+                corners: .Rounded
+                fade_enter: true
+                fade_exit: true
+                enter_dy: 32.0
+            })
+            v.col("content", ui.Box { style: st, max_h: 640.0, align: .Center }) { mut v =>
+                v.describe_dialog()
+                v.key(.Escape, ui.Mods {}, on_close.clone())
+                let hst = v.style(ui.Style { bg: .Some(t.muted), corners: .Capsule })
+                v.col("handle_pad", ui.Box { w: .Hug, pad: ui.Insets { left: 0.0, top: 16.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+                    v.rect("handle", ui.Box { style: hst, w: .Fixed { pt: 100.0 }, h: .Fixed { pt: 8.0 } })
+                    v.decorative()
+                }
+                v.col("body", ui.Box { max_w: 384.0 }) { mut v => body(mut v) }
+            }
+        }
+    }
+}

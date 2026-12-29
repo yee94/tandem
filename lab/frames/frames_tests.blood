@@ -1,0 +1,505 @@
+namespace frames
+
+priv fn zero_frame() -> Vec<u8> {
+    Vec.filled(FRAME_BYTES, 0u8)
+}
+
+priv fn finalize_with_crc(move body: std.bytes.Bytes) -> Vec<u8> {
+    let crc = std.hash.crc32c(body.view_of())
+    body.push_u32_le(crc)
+    body.into_vec()
+}
+
+priv fn packet_header(magic: [u8; 4], w: u16, h: u16, tile_count: u16) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.with_capacity(64)
+    b.push_bytes(magic)
+    b.push_u16_le(w)
+    b.push_u16_le(h)
+    b.push_u16_le(tile_count)
+    b
+}
+
+priv fn make_noisy_frame(seed: u64) -> Vec<u8> {
+    let out = std.bytes.Bytes.zeroed(FRAME_BYTES)
+    let dst = out.slice_mut(0, FRAME_BYTES)
+    let state: u64 = seed ^ 0x9E37_79B9_7F4A_7C15
+    let off: u64 = 0
+    while off < FRAME_BYTES {
+        state = state.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407)
+        let w = (state >> 32).to_u32()
+        std.bytes.store_u32_le_slice(mut dst, off, w)
+        off += 4
+    }
+    out.into_vec()
+}
+
+@budget(max_heap_allocs: 0)
+priv fn check_decode_none_zero_alloc(previous: [u8], packet: [u8]) -> bool {
+    decode(previous, packet).is_none()
+}
+
+test "sample produces deterministic 320x180 RGBA frames" {
+    let f0 = sample(0)
+    let f0_again = sample(0)
+    let f1 = sample(1)
+    let f_max = sample(std.u64.MAX)
+
+    assert f0.len() == FRAME_BYTES
+    assert f1.len() == FRAME_BYTES
+    assert f_max.len() == FRAME_BYTES
+    assert std.bytes.eq(f0, f0_again)
+    assert !std.bytes.eq(f0, f1)
+
+    // Verify all pixels are opaque RGBA (alpha == 255).
+    let i: u64 = 3
+    while i < FRAME_BYTES {
+        assert f0[i] == 255
+        assert f_max[i] == 255
+        i += 4
+    }
+}
+
+test "first frame from zeros and sequential stream roundtrip bit-for-bit" {
+    let prev = zero_frame()
+    let f0 = sample(0)
+    let p0 = encode(prev, f0)
+    assert p0.len() >= MIN_PACKET_BYTES
+    assert p0.len() < FRAME_BYTES / 10
+    let .Some(d0) = decode(prev, p0) else {
+        assert false
+        return
+    }
+    assert d0.len() == FRAME_BYTES
+    assert std.bytes.eq(d0, f0)
+
+    let cur_prev = d0
+    for i in 1..32 {
+        let cur = sample(i)
+        let pkt = encode(cur_prev, cur)
+        assert pkt.len() >= MIN_PACKET_BYTES
+        assert pkt.len() < 4096
+        let .Some(dec) = decode(cur_prev, pkt) else {
+            assert false
+            return
+        }
+        assert dec.len() == FRAME_BYTES
+        assert std.bytes.eq(dec, cur)
+        cur_prev = dec
+    }
+}
+
+test "identical frames encode to minimal header-only packet" {
+    let f = sample(7)
+    let pkt = encode(f, f)
+    assert pkt.len() == MIN_PACKET_BYTES
+    let .Some(dec) = decode(f, pkt) else {
+        assert false
+        return
+    }
+    assert std.bytes.eq(dec, f)
+}
+
+test "solid, RLE, exact-191-run RLE, and RAW tile modes all roundtrip" {
+    let prev = zero_frame()
+
+    // 1. All-SOLID frame: every tile is one uniform RGBA color.
+    let solid_buf = std.bytes.Bytes.zeroed(FRAME_BYTES)
+    let solid_dst = solid_buf.slice_mut(0, FRAME_BYTES)
+    fill_rect(mut solid_dst, 0, 0, WIDTH, HEIGHT, 11, 22, 33, 255)
+    let solid = solid_buf.into_vec()
+    let p_solid = encode(prev, solid)
+    assert p_solid.len() == HEADER_BYTES + TILE_COUNT * 7 + TRAILER_BYTES
+    let .Some(d_solid) = decode(prev, p_solid) else {
+        assert false
+        return
+    }
+    assert std.bytes.eq(d_solid, solid)
+
+    // 2. Single tile with exactly MAX_RLE_RUNS (191) runs -> uses MODE_RLE.
+    let rle_buf = std.bytes.Bytes.zeroed(FRAME_BYTES)
+    let rle_dst = rle_buf.slice_mut(0, FRAME_BYTES)
+    let px_idx: u64 = 0
+    for ry in 0..TILE_HEIGHT {
+        for rx in 0..TILE_WIDTH {
+            let off = ry * ROW_BYTES + rx * CHANNELS
+            let v: u8 = if px_idx < 190 { (px_idx % 2 + 1).to_u8() } else { 3 }
+            rle_dst[off] = v
+            rle_dst[off + 1] = 10
+            rle_dst[off + 2] = 20
+            rle_dst[off + 3] = 255
+            px_idx += 1
+        }
+    }
+    let rle_frame = rle_buf.into_vec()
+    let p_rle = encode(prev, rle_frame)
+    // Header(10) + idx(2) + mode(1) + run_count(1) + 191*5(955) + crc(4) = 973.
+    assert p_rle.len() == HEADER_BYTES + 2 + 1 + 1 + MAX_RLE_RUNS * 5 + TRAILER_BYTES
+    assert p_rle[HEADER_BYTES + 2] == MODE_RLE
+    let .Some(d_rle) = decode(prev, p_rle) else {
+        assert false
+        return
+    }
+    assert std.bytes.eq(d_rle, rle_frame)
+
+    // 3. Single tile with 192 runs -> falls back to MODE_RAW.
+    let raw_buf = std.bytes.Bytes.zeroed(FRAME_BYTES)
+    let raw_dst = raw_buf.slice_mut(0, FRAME_BYTES)
+    let px_idx2: u64 = 0
+    for ry in 0..TILE_HEIGHT {
+        for rx in 0..TILE_WIDTH {
+            let off = ry * ROW_BYTES + rx * CHANNELS
+            let v: u8 = if px_idx2 < 191 { (px_idx2 % 2 + 1).to_u8() } else { 3 }
+            raw_dst[off] = v
+            raw_dst[off + 1] = 10
+            raw_dst[off + 2] = 20
+            raw_dst[off + 3] = 255
+            px_idx2 += 1
+        }
+    }
+    let raw_tile_frame = raw_buf.into_vec()
+    let p_raw_tile = encode(prev, raw_tile_frame)
+    assert p_raw_tile.len() == HEADER_BYTES + MAX_TILE_RECORD_BYTES + TRAILER_BYTES
+    assert p_raw_tile[HEADER_BYTES + 2] == MODE_RAW
+    let .Some(d_raw_tile) = decode(prev, p_raw_tile) else {
+        assert false
+        return
+    }
+    assert std.bytes.eq(d_raw_tile, raw_tile_frame)
+
+    // 4. Full-frame random noise: every tile RAW -> exact MAX_PACKET_BYTES.
+    let noise = make_noisy_frame(42)
+    let p_noise = encode(prev, noise)
+    assert p_noise.len() == MAX_PACKET_BYTES
+    let .Some(d_noise) = decode(prev, p_noise) else {
+        assert false
+        return
+    }
+    assert std.bytes.eq(d_noise, noise)
+}
+
+test "single-pixel edits on frame corners and tile boundaries roundtrip" {
+    let base = sample(5)
+    let coords: [(u64, u64); 6] = [
+        (0, 0),
+        (319, 0),
+        (0, 179),
+        (319, 179),
+        (15, 14),
+        (16, 15),
+    ]
+    for pt in coords {
+        let copy_buf = std.bytes.Bytes.with_capacity(FRAME_BYTES)
+        copy_buf.push_bytes(base)
+        let dst = copy_buf.slice_mut(0, FRAME_BYTES)
+        let off = pt.1 * ROW_BYTES + pt.0 * CHANNELS
+        dst[off] = dst[off] ^ 0xFF
+        dst[off + 1] = dst[off + 1] ^ 0x55
+        let edited = copy_buf.into_vec()
+
+        let pkt = encode(base, edited)
+        assert std.bytes.load_u16_le(pkt, 8) == 1
+        let .Some(dec) = decode(base, pkt) else {
+            assert false
+            return
+        }
+        assert std.bytes.eq(dec, edited)
+    }
+}
+
+test "encode and decode reject mismatched frame buffer lengths safely" {
+    let ok = sample(0)
+    let short: Vec<u8> = Vec.filled(FRAME_BYTES - 1, 0u8)
+    let long: Vec<u8> = Vec.filled(FRAME_BYTES + 1, 0u8)
+    let empty: Vec<u8> = []
+
+    assert encode(short, ok).is_empty()
+    assert encode(ok, short).is_empty()
+    assert encode(long, ok).is_empty()
+    assert encode(ok, long).is_empty()
+    assert encode(empty, ok).is_empty()
+
+    let pkt = encode(ok, sample(1))
+    assert check_decode_none_zero_alloc(short, pkt)
+    assert check_decode_none_zero_alloc(long, pkt)
+    assert check_decode_none_zero_alloc(empty, pkt)
+}
+
+test "decode rejects every truncation and single-byte flip with zero allocations" {
+    let f0 = sample(0)
+    let f1 = sample(1)
+    let pkt = encode(f0, f1)
+
+    // Every strict prefix truncation must return .None without allocating.
+    for len in 0..pkt.len() {
+        assert check_decode_none_zero_alloc(f0, pkt[0..len])
+    }
+
+    // Flipping any byte in the packet must fail CRC/validation with zero allocs.
+    let scratch = std.bytes.Bytes.with_capacity(pkt.len())
+    scratch.push_bytes(pkt)
+    let buf = scratch.slice_mut(0, pkt.len())
+    for i in 0..pkt.len() {
+        buf[i] = buf[i] ^ 0x01
+        assert check_decode_none_zero_alloc(f0, buf)
+        buf[i] = buf[i] ^ 0x01
+    }
+}
+
+test "decode rejects crafted structural errors even with valid CRC and zero allocations" {
+    let prev = sample(0)
+
+    // 1. Bad magic.
+    let p_magic = finalize_with_crc(move packet_header(b"TDF0", 320, 180, 0))
+    assert check_decode_none_zero_alloc(prev, p_magic)
+
+    // 2. Wrong width and wrong height.
+    let p_w = finalize_with_crc(move packet_header(MAGIC, 321, 180, 0))
+    let p_h = finalize_with_crc(move packet_header(MAGIC, 320, 179, 0))
+    assert check_decode_none_zero_alloc(prev, p_w)
+    assert check_decode_none_zero_alloc(prev, p_h)
+
+    // 3. tile_count > TILE_COUNT (241 and 65535).
+    let p_tc1 = finalize_with_crc(move packet_header(MAGIC, 320, 180, 241))
+    let p_tc2 = finalize_with_crc(move packet_header(MAGIC, 320, 180, 65535))
+    assert check_decode_none_zero_alloc(prev, p_tc1)
+    assert check_decode_none_zero_alloc(prev, p_tc2)
+
+    // 4. Out-of-bounds tile_index (240 and 65535).
+    let b_oob1 = packet_header(MAGIC, 320, 180, 1)
+    b_oob1.push_u16_le(240)
+    b_oob1.push_byte(MODE_SOLID)
+    b_oob1.push_u32_le(0xFF00_0000)
+    assert check_decode_none_zero_alloc(prev, finalize_with_crc(move b_oob1))
+
+    let b_oob2 = packet_header(MAGIC, 320, 180, 1)
+    b_oob2.push_u16_le(65535)
+    b_oob2.push_byte(MODE_SOLID)
+    b_oob2.push_u32_le(0xFF00_0000)
+    assert check_decode_none_zero_alloc(prev, finalize_with_crc(move b_oob2))
+
+    // 5. Duplicate tile_index ([5, 5] and [0, 0]).
+    let b_dup = packet_header(MAGIC, 320, 180, 2)
+    b_dup.push_u16_le(5)
+    b_dup.push_byte(MODE_SOLID)
+    b_dup.push_u32_le(0xFF11_2233)
+    b_dup.push_u16_le(5)
+    b_dup.push_byte(MODE_SOLID)
+    b_dup.push_u32_le(0xFF44_5566)
+    assert check_decode_none_zero_alloc(prev, finalize_with_crc(move b_dup))
+
+    let b_dup0 = packet_header(MAGIC, 320, 180, 2)
+    b_dup0.push_u16_le(0)
+    b_dup0.push_byte(MODE_SOLID)
+    b_dup0.push_u32_le(0xFF00_0000)
+    b_dup0.push_u16_le(0)
+    b_dup0.push_byte(MODE_SOLID)
+    b_dup0.push_u32_le(0xFF00_0000)
+    assert check_decode_none_zero_alloc(prev, finalize_with_crc(move b_dup0))
+
+    // 6. Out-of-order tile_index ([10, 4]).
+    let b_ooo = packet_header(MAGIC, 320, 180, 2)
+    b_ooo.push_u16_le(10)
+    b_ooo.push_byte(MODE_SOLID)
+    b_ooo.push_u32_le(0xFF11_2233)
+    b_ooo.push_u16_le(4)
+    b_ooo.push_byte(MODE_SOLID)
+    b_ooo.push_u32_le(0xFF44_5566)
+    assert check_decode_none_zero_alloc(prev, finalize_with_crc(move b_ooo))
+
+    // 7. Unknown tile mode (3 and 255).
+    let b_mode = packet_header(MAGIC, 320, 180, 1)
+    b_mode.push_u16_le(0)
+    b_mode.push_byte(3)
+    b_mode.push_u32_le(0)
+    assert check_decode_none_zero_alloc(prev, finalize_with_crc(move b_mode))
+
+    // 8. Truncated SOLID and RAW payloads (with valid CRC over truncated body).
+    let b_short_solid = packet_header(MAGIC, 320, 180, 1)
+    b_short_solid.push_u16_le(0)
+    b_short_solid.push_byte(MODE_SOLID)
+    b_short_solid.push_byte(1)
+    b_short_solid.push_byte(2)
+    b_short_solid.push_byte(3)
+    assert check_decode_none_zero_alloc(prev, finalize_with_crc(move b_short_solid))
+
+    let b_short_raw = packet_header(MAGIC, 320, 180, 1)
+    b_short_raw.push_u16_le(0)
+    b_short_raw.push_byte(MODE_RAW)
+    b_short_raw.resize(b_short_raw.len() + TILE_BYTES - 1, 0)
+    assert check_decode_none_zero_alloc(prev, finalize_with_crc(move b_short_raw))
+
+    // 9. Invalid RLE: run_count == 0, run_count == 192, zero run_len, underflow (239), overflow (241 & 400).
+    let b_rle0 = packet_header(MAGIC, 320, 180, 1)
+    b_rle0.push_u16_le(0)
+    b_rle0.push_byte(MODE_RLE)
+    b_rle0.push_byte(0)
+    assert check_decode_none_zero_alloc(prev, finalize_with_crc(move b_rle0))
+
+    let b_rle192 = packet_header(MAGIC, 320, 180, 1)
+    b_rle192.push_u16_le(0)
+    b_rle192.push_byte(MODE_RLE)
+    b_rle192.push_byte(192)
+    for _ in 0..192 {
+        b_rle192.push_byte(1)
+        b_rle192.push_u32_le(0xFF00_0000)
+    }
+    assert check_decode_none_zero_alloc(prev, finalize_with_crc(move b_rle192))
+
+    let b_rle_zero = packet_header(MAGIC, 320, 180, 1)
+    b_rle_zero.push_u16_le(0)
+    b_rle_zero.push_byte(MODE_RLE)
+    b_rle_zero.push_byte(2)
+    b_rle_zero.push_byte(0)
+    b_rle_zero.push_u32_le(0xFF00_0000)
+    b_rle_zero.push_byte(240)
+    b_rle_zero.push_u32_le(0xFF00_0000)
+    assert check_decode_none_zero_alloc(prev, finalize_with_crc(move b_rle_zero))
+
+    let b_rle_under = packet_header(MAGIC, 320, 180, 1)
+    b_rle_under.push_u16_le(0)
+    b_rle_under.push_byte(MODE_RLE)
+    b_rle_under.push_byte(1)
+    b_rle_under.push_byte(239)
+    b_rle_under.push_u32_le(0xFF00_0000)
+    assert check_decode_none_zero_alloc(prev, finalize_with_crc(move b_rle_under))
+
+    let b_rle_over = packet_header(MAGIC, 320, 180, 1)
+    b_rle_over.push_u16_le(0)
+    b_rle_over.push_byte(MODE_RLE)
+    b_rle_over.push_byte(2)
+    b_rle_over.push_byte(200)
+    b_rle_over.push_u32_le(0xFF00_0000)
+    b_rle_over.push_byte(200)
+    b_rle_over.push_u32_le(0xFF11_1111)
+    assert check_decode_none_zero_alloc(prev, finalize_with_crc(move b_rle_over))
+
+    // 10. Trailing garbage byte after valid 0-tile and 1-tile payloads.
+    let b_trail0 = packet_header(MAGIC, 320, 180, 0)
+    b_trail0.push_byte(0xAA)
+    assert check_decode_none_zero_alloc(prev, finalize_with_crc(move b_trail0))
+
+    let b_trail1 = packet_header(MAGIC, 320, 180, 1)
+    b_trail1.push_u16_le(0)
+    b_trail1.push_byte(MODE_SOLID)
+    b_trail1.push_u32_le(0xFF11_2233)
+    b_trail1.push_byte(0x00)
+    assert check_decode_none_zero_alloc(prev, finalize_with_crc(move b_trail1))
+
+    // 11. Oversized packets (> MAX_PACKET_BYTES) rejected immediately with zero allocs.
+    let huge_one_over = Vec.filled(MAX_PACKET_BYTES + 1, 0u8)
+    let huge_half_mb = Vec.filled(524_288, 0x5Au8)
+    assert check_decode_none_zero_alloc(prev, huge_one_over)
+    assert check_decode_none_zero_alloc(prev, huge_half_mb)
+}
+
+test "valid decode uses bounded single-frame allocation" {
+    let f0 = sample(10)
+    let f1 = sample(11)
+    let pkt = encode(f0, f1)
+
+    let before_allocs = std.perf.heap_allocs()
+    let before_bytes = std.perf.heap_bytes()
+    let .Some(dec) = decode(f0, pkt) else {
+        assert false
+        return
+    }
+    let delta_allocs = std.perf.heap_allocs() - before_allocs
+    let delta_bytes = std.perf.heap_bytes() - before_bytes
+
+    assert std.bytes.eq(dec, f1)
+    assert delta_allocs <= 2
+    assert delta_bytes <= FRAME_BYTES + 1024
+}
+
+test "seeded random mutations and random patches never crash" (seed: u64) {
+    let f0 = sample(seed)
+    let f1 = sample(seed.wrapping_add(1))
+    let pkt = encode(f0, f1)
+    let .Some(dec) = decode(f0, pkt) else {
+        assert false
+        return
+    }
+    assert std.bytes.eq(dec, f1)
+
+    // Deterministic pseudo-random garbage packets of varying sizes.
+    let state: u64 = seed ^ 0xA076_1D64_78BD_642F
+    for trial in 0..16 {
+        state = state.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1)
+        let len = (state >> 48) % 2048
+        let garbage = std.bytes.Bytes.with_capacity(len)
+        for _ in 0..len {
+            state = state.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1)
+            garbage.push_byte((state >> 56).to_u8())
+        }
+        let g = garbage.into_vec()
+        let res = decode(f0, g)
+        if res is .Some(frame) {
+            assert frame.len() == FRAME_BYTES
+        }
+        let _ = trial
+    }
+}
+
+pub fn bench_sample(mut b: std.perf.Bencher) -> u64 {
+    b.set_bytes_per_iter(FRAME_BYTES)
+    let i: u64 = 0
+    let acc: u64 = 0
+    while b.step() {
+        let f = sample(i)
+        acc = acc.wrapping_add(f.len())
+        i += 1
+    }
+    acc
+}
+
+pub fn bench_encode_delta(mut b: std.perf.Bencher) -> u64 {
+    b.set_bytes_per_iter(FRAME_BYTES)
+    let f0 = sample(0)
+    let f1 = sample(1)
+    let acc: u64 = 0
+    while b.step() {
+        let pkt = encode(f0, f1)
+        acc = acc.wrapping_add(pkt.len())
+    }
+    acc
+}
+
+pub fn bench_decode_delta(mut b: std.perf.Bencher) -> u64 {
+    b.set_bytes_per_iter(FRAME_BYTES)
+    let f0 = sample(0)
+    let f1 = sample(1)
+    let pkt = encode(f0, f1)
+    let acc: u64 = 0
+    while b.step() {
+        if decode(f0, pkt) is .Some(frame) {
+            acc = acc.wrapping_add(frame.len())
+        }
+    }
+    acc
+}
+
+pub fn bench_encode_keyframe(mut b: std.perf.Bencher) -> u64 {
+    b.set_bytes_per_iter(FRAME_BYTES)
+    let prev = zero_frame()
+    let f0 = sample(0)
+    let acc: u64 = 0
+    while b.step() {
+        let pkt = encode(prev, f0)
+        acc = acc.wrapping_add(pkt.len())
+    }
+    acc
+}
+
+pub fn bench_decode_keyframe(mut b: std.perf.Bencher) -> u64 {
+    b.set_bytes_per_iter(FRAME_BYTES)
+    let prev = zero_frame()
+    let f0 = sample(0)
+    let pkt = encode(prev, f0)
+    let acc: u64 = 0
+    while b.step() {
+        if decode(prev, pkt) is .Some(frame) {
+            acc = acc.wrapping_add(frame.len())
+        }
+    }
+    acc
+}

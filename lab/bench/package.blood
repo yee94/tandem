@@ -1,0 +1,13 @@
+Package {
+    name: "lab"
+    version: "0.1.0"
+    entry: "lab.main"
+    caps: [.Stdio, .Process, .Env]
+    test_caps: [.Fs]
+    deps: [Dep { name: "frames", caps: [] }, Dep { name: "record", caps: [] }]
+    ffi: Ffi {
+        symbols: ["sodium_init", "sodium_memzero", "randombytes_buf", "crypto_aead_xchacha20poly1305_ietf_encrypt", "crypto_aead_xchacha20poly1305_ietf_decrypt"]
+        macos: Link { libs: ["sodium"], lib_dirs: ["native"] }
+        linux: Link { libs: ["sodium"] }
+    }
+}

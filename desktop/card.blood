@@ -1,0 +1,279 @@
+/// Tandem 配对卡与登录参数校验、解析与展示格式化。
+/// 卡格式固定为 `td1.<64位小写十六进制公钥>.<短主机名>`。
+/// 登录参数固定为两个空格分隔字段：`<https_url> <64位小写十六进制服务端公钥>`。
+namespace tandem_ui
+
+@derive(Eq, Show)
+pub struct PairCard {
+    pub raw: str
+    pub key_hex: str
+    pub host: str
+}
+
+@derive(Copy, Eq, Show)
+pub enum CardError {
+    Empty
+    BadPrefix
+    BadKeyLength
+    BadKeyChar
+    MissingHost
+    HostTooLong
+    BadHostChar
+    HostEdgeHyphen
+    HostNotShort
+}
+
+@derive(Eq, Show)
+pub struct LoginArgs {
+    pub url: str
+    pub pin: str
+}
+
+@derive(Copy, Eq, Show)
+pub enum LoginInputError {
+    Empty
+    MissingPin
+    ExtraArgs
+    BadUrlScheme
+    BadUrlHost
+    BadUrlControl
+    BadPinLength
+    BadPinChar
+}
+
+priv const CARD_PREFIX: str = "td1."
+priv const HTTPS_PREFIX: str = "https://"
+priv const KEY_HEX_LEN: u64 = 64u64
+priv const MAX_HOST_LEN: u64 = 63u64
+
+priv fn is_lower_hex(b: u8) -> bool {
+    (b >= 48u8 && b <= 57u8) || (b >= 97u8 && b <= 102u8)
+}
+
+priv fn is_ascii_space(b: u8) -> bool {
+    b == 32u8 || b == 9u8 || b == 10u8 || b == 13u8
+}
+
+priv fn is_host_char(b: u8) -> bool {
+    (b >= 97u8 && b <= 122u8)
+        || (b >= 65u8 && b <= 90u8)
+        || (b >= 48u8 && b <= 57u8)
+        || b == 45u8
+}
+
+priv fn has_control_byte(s: str) -> bool {
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b < 32u8 || b == 127u8 {
+            return true
+        }
+    }
+    false
+}
+
+/// 按 ASCII 空白拆分输入为非空字段列表。
+priv fn split_ascii_tokens(input: str) -> Vec<str> {
+    let tokens: Vec<str> = []
+    let len = input.len()
+    let i: u64 = 0u64
+    while i < len {
+        while i < len && is_ascii_space(input.byte(i)) {
+            i += 1u64
+        }
+        if i >= len {
+            break
+        }
+        let start = i
+        while i < len && !is_ascii_space(input.byte(i)) {
+            i += 1u64
+        }
+        tokens.push(input[start..i].clone())
+    }
+    move tokens
+}
+
+/// 严格校验单文本框登录输入：恰好两个空格分隔参数 `<https://...> <64位小写十六进制公钥>`，拒绝多余参数。
+pub fn parse_login_input(input: str) -> std.Result<LoginArgs, LoginInputError> {
+    let tokens = split_ascii_tokens(input)
+    if tokens.is_empty() {
+        return .Err(.Empty)
+    }
+    if tokens.len() == 1u64 {
+        return .Err(.MissingPin)
+    }
+    if tokens.len() > 2u64 {
+        return .Err(.ExtraArgs)
+    }
+    let url = tokens[0u64]
+    let pin = tokens[1u64]
+    if has_control_byte(url) {
+        return .Err(.BadUrlControl)
+    }
+    if !url.starts_with(HTTPS_PREFIX) {
+        return .Err(.BadUrlScheme)
+    }
+    let rest = url[8u64..url.len()]
+    if rest.is_empty() || rest.starts_with("/") {
+        return .Err(.BadUrlHost)
+    }
+    if pin.len() != KEY_HEX_LEN {
+        return .Err(.BadPinLength)
+    }
+    for i in 0..KEY_HEX_LEN {
+        if !is_lower_hex(pin.byte(i)) {
+            return .Err(.BadPinChar)
+        }
+    }
+    .Ok(LoginArgs {
+        url: url.clone()
+        pin: pin.clone()
+    })
+}
+
+/// 将登录输入校验错误转换为清晰的中文提示。
+pub fn login_error_text(err: LoginInputError) -> str {
+    match err {
+        .Empty => "请输入「HTTPS 服务端地址 64位小写十六进制服务端公钥」（用空格分隔两个参数）"
+        .MissingPin => "缺少第二个参数：请在 HTTPS 地址后加空格并输入 64 位小写十六进制服务端公钥"
+        .ExtraArgs => "检测到多余参数：仅接受「HTTPS 地址」与「服务端公钥」两个空格分隔参数"
+        .BadUrlScheme => "服务端地址必须以 https:// 开头"
+        .BadUrlHost => "服务端 HTTPS 地址缺少有效主机名"
+        .BadUrlControl => "服务端地址包含无效控制字符"
+        .BadPinLength => "服务端公钥必须为固定 64 位小写十六进制字符"
+        .BadPinChar => "服务端公钥仅允许小写十六进制字符（0–9、a–f）"
+    }
+}
+
+/// 严格校验并解析单张配对卡。
+pub fn parse_card(input: str) -> std.Result<PairCard, CardError> {
+    let trimmed = input.trim()
+    if trimmed.is_empty() {
+        return .Err(.Empty)
+    }
+    if !trimmed.starts_with(CARD_PREFIX) {
+        return .Err(.BadPrefix)
+    }
+    let after_prefix = trimmed[4u64..trimmed.len()]
+    let dot_idx = after_prefix.find(".") catch {
+        NotFound {} => {
+            if after_prefix.len() != KEY_HEX_LEN {
+                return .Err(.BadKeyLength)
+            }
+            return .Err(.MissingHost)
+        }
+    }
+    if dot_idx != KEY_HEX_LEN {
+        return .Err(.BadKeyLength)
+    }
+    let key_part = after_prefix[0u64..dot_idx]
+    for i in 0..KEY_HEX_LEN {
+        if !is_lower_hex(key_part.byte(i)) {
+            return .Err(.BadKeyChar)
+        }
+    }
+    let host_part = after_prefix[(dot_idx + 1u64)..after_prefix.len()]
+    if host_part.is_empty() {
+        return .Err(.MissingHost)
+    }
+    if host_part.contains(".") {
+        return .Err(.HostNotShort)
+    }
+    if host_part.len() > MAX_HOST_LEN {
+        return .Err(.HostTooLong)
+    }
+    let first = host_part.byte(0u64)
+    let last = host_part.byte(host_part.len() - 1u64)
+    if first == 45u8 || last == 45u8 {
+        return .Err(.HostEdgeHyphen)
+    }
+    for i in 0..host_part.len() {
+        if !is_host_char(host_part.byte(i)) {
+            return .Err(.BadHostChar)
+        }
+    }
+    .Ok(PairCard {
+        raw: trimmed.clone()
+        key_hex: key_part.clone()
+        host: host_part.clone()
+    })
+}
+
+/// 将配对卡校验错误转换为清晰的中文提示。
+pub fn card_error_text(err: CardError) -> str {
+    match err {
+        .Empty => "请输入或粘贴对端配对卡（格式：td1.<64位小写十六进制公钥>.<短主机名>）"
+        .BadPrefix => "配对卡必须以 td1. 开头"
+        .BadKeyLength => "公钥段必须为固定 64 位小写十六进制字符"
+        .BadKeyChar => "公钥段仅允许小写十六进制字符（0–9、a–f）"
+        .MissingHost => "缺少主机名段，格式应为 td1.<公钥>.<短主机名>"
+        .HostTooLong => "短主机名长度不能超过 63 个字符"
+        .BadHostChar => "主机名仅允许 ASCII 字母、数字和连字符（-）"
+        .HostEdgeHyphen => "主机名不能以连字符（-）开头或结尾"
+        .HostNotShort => "仅允许短主机名，不能包含点号（.）或域名后缀"
+    }
+}
+
+/// 生成便于肉眼核对的公钥指纹摘要（前 8 位 + 中段提示 + 后 8 位）。
+pub fn short_fingerprint(key_hex: str) -> str {
+    if key_hex.len() < 16u64 {
+        return key_hex.clone()
+    }
+    let head = key_hex[0u64..8u64]
+    let mid = key_hex[8u64..12u64]
+    let tail = key_hex[(key_hex.len() - 8u64)..key_hex.len()]
+    "$head $mid · … · $tail"
+}
+
+/// 将完整 64 位公钥按 8 位分组，便于人工逐段核验。
+pub fn grouped_key_hex(key_hex: str) -> str {
+    if key_hex.len() != KEY_HEX_LEN {
+        return key_hex.clone()
+    }
+    let g0 = key_hex[0u64..8u64]
+    let g1 = key_hex[8u64..16u64]
+    let g2 = key_hex[16u64..24u64]
+    let g3 = key_hex[24u64..32u64]
+    let g4 = key_hex[32u64..40u64]
+    let g5 = key_hex[40u64..48u64]
+    let g6 = key_hex[48u64..56u64]
+    let g7 = key_hex[56u64..64u64]
+    "$g0 $g1 $g2 $g3  $g4 $g5 $g6 $g7"
+}
+
+/// 解析 `tandem list` 的多行输出（每行一张卡）。
+pub fn parse_card_list(stdout: str) -> std.Result<Vec<PairCard>, str> {
+    let cards: Vec<PairCard> = []
+    let lines = stdout.lines()
+    for i in 0..lines.len() {
+        let line = lines[i].trim()
+        if line.is_empty() {
+            continue
+        }
+        match parse_card(line) {
+            .Ok(card) => cards.push(move card)
+            .Err(err) => {
+                let reason = card_error_text(err)
+                let line_no = i + 1u64
+                return .Err("已配对清单第 $line_no 行格式无效（$reason）")
+            }
+        }
+    }
+    .Ok(move cards)
+}
+
+/// 从 CLI 输出中提取首条非空文本行。
+pub fn parse_single_line(stdout: str, empty_msg: str) -> std.Result<str, str> {
+    let lines = stdout.lines()
+    for i in 0..lines.len() {
+        let line = lines[i].trim()
+        if !line.is_empty() {
+            return .Ok(line.clone())
+        }
+    }
+    .Err(empty_msg.clone())
+}
+
+/// 从 `tandem demo` 输出中提取首条非空结果行。
+pub fn parse_demo_line(stdout: str) -> std.Result<str, str> {
+    parse_single_line(stdout, "本地合成桌面基准未返回测试结果行")
+}

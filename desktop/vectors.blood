@@ -1,0 +1,247 @@
+/// Tandem 矢量图标与设备微插画（基于 Blood 原生 GPU `ui.View.canvas_static` 描边与几何路径）。
+/// 所有坐标按 24×24 归一化网格绘制，自动缩放至目标尺寸，支持浅色与深色高对比呈现。
+namespace tandem_ui
+
+priv fn spt(x: f32, y: f32, scale: f32) -> ui.canvas.Pt {
+    ui.canvas.Pt.new(x * scale, y * scale)
+}
+
+priv fn round_stroke(ink: ui.Color, width: f32) -> ui.canvas.StrokeStyle {
+    ui.canvas.StrokeStyle { width, ink, caps: ui.CAP_ROUND }
+}
+
+priv fn draw_rounded_box(
+    mut c: ui.canvas.Ctx,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    r: f32,
+    scale: f32,
+    st: ui.canvas.StrokeStyle,
+) {
+    let x0 = x
+    let y0 = y
+    let x1 = x + w
+    let y1 = y + h
+    c.line(spt(x0 + r, y0, scale), spt(x1 - r, y0, scale), st)
+    c.quad_bezier(spt(x1 - r, y0, scale), spt(x1, y0, scale), spt(x1, y0 + r, scale), st)
+    c.line(spt(x1, y0 + r, scale), spt(x1, y1 - r, scale), st)
+    c.quad_bezier(spt(x1, y1 - r, scale), spt(x1, y1, scale), spt(x1 - r, y1, scale), st)
+    c.line(spt(x1 - r, y1, scale), spt(x0 + r, y1, scale), st)
+    c.quad_bezier(spt(x0 + r, y1, scale), spt(x0, y1, scale), spt(x0, y1 - r, scale), st)
+    c.line(spt(x0, y1 - r, scale), spt(x0, y0 + r, scale), st)
+    c.quad_bezier(spt(x0, y0 + r, scale), spt(x0, y0, scale), spt(x0 + r, y0, scale), st)
+}
+
+/// 绘制 Tandem 品牌双屏互联矢量徽标（替代字母方块）。
+pub fn draw_brand_mark(mut v: ui.View<Msg>, key: str, size: f32, ink: ui.Color, accent: ui.Color) {
+    let scale = size / 24.0
+    let sw = std.num.max<f32>(1.5, 1.8 * scale)
+    v.canvas_static(key, ui.Size { w: size, h: size }) { mut c =>
+        let main_st = round_stroke(ink, sw)
+        let acc_st = round_stroke(accent, sw)
+        // 后层设备窗框（右上偏置，柔和蓝紫描边）
+        draw_rounded_box(mut c, 8.5, 3.0, 12.5, 9.5, 2.2, scale, acc_st)
+        // 前层主屏幕窗框（左下前置，锌黑/纯白描边）
+        draw_rounded_box(mut c, 3.0, 9.0, 12.5, 9.5, 2.2, scale, main_st)
+        // 主屏底部简约底座
+        c.line(spt(6.5, 21.0, scale), spt(12.0, 21.0, scale), main_st)
+        // 双屏之间的桥接信号弧线与节点
+        c.quad_bezier(spt(7.0, 13.8, scale), spt(11.8, 13.8, scale), spt(14.8, 8.2, scale), acc_st)
+        c.arc(spt(14.8, 8.0, scale), 1.3 * scale, 0.0, 6.283185, round_stroke(accent, sw * 1.15))
+    }
+}
+
+priv fn ascii_lower_contains(haystack: str, needle: str) -> bool {
+    let hlen = haystack.len()
+    let nlen = needle.len()
+    if nlen == 0u64 || nlen > hlen {
+        return false
+    }
+    for i in 0..(hlen - nlen + 1u64) {
+        let matched = for j in 0..nlen {
+            let hb = haystack.byte(i + j)
+            let h_low = if hb >= 65u8 && hb <= 90u8 { hb + 32u8 } else { hb }
+            if h_low != needle.byte(j) {
+                break false
+            }
+        } else {
+            true
+        }
+        if matched {
+            return true
+        }
+    }
+    false
+}
+
+/// 根据主机名形态绘制对应的设备矢量微插画（MacBook / Mac mini / Mac Studio / Display）。
+pub fn draw_device_illustration(
+    mut v: ui.View<Msg>,
+    key: str,
+    host: str,
+    size: f32,
+    ink: ui.Color,
+    muted: ui.Color,
+    accent: ui.Color,
+) {
+    let is_mini = ascii_lower_contains(host, "mini") || ascii_lower_contains(host, "nuc") || ascii_lower_contains(host, "box")
+    let is_studio = ascii_lower_contains(host, "studio") || ascii_lower_contains(host, "server") || ascii_lower_contains(host, "tower")
+    let is_display = ascii_lower_contains(host, "imac") || ascii_lower_contains(host, "display") || ascii_lower_contains(host, "desktop")
+    let scale = size / 24.0
+    let sw = std.num.max<f32>(1.4, 1.65 * scale)
+    let thin = std.num.max<f32>(1.1, 1.25 * scale)
+
+    v.canvas_static(key, ui.Size { w: size, h: size }) { mut c =>
+        let st = round_stroke(ink, sw)
+        let sub = round_stroke(muted, thin)
+        let acc = round_stroke(accent, sw)
+
+        if is_mini {
+            // Mac mini 极简圆角小主机
+            draw_rounded_box(mut c, 3.0, 8.5, 18.0, 8.0, 2.4, scale, st)
+            // 顶部高光线
+            c.line(spt(6.0, 11.2, scale), spt(18.0, 11.2, scale), sub)
+            // 前置双接口
+            c.line(spt(6.5, 14.0, scale), spt(8.5, 14.0, scale), sub)
+            c.line(spt(10.0, 14.0, scale), spt(12.0, 14.0, scale), sub)
+            // 右侧状态指示点
+            c.arc(spt(17.5, 14.0, scale), 0.9 * scale, 0.0, 6.283185, acc)
+        } else if is_studio {
+            // Mac Studio 立体主机轮廓
+            draw_rounded_box(mut c, 4.5, 4.5, 15.0, 14.5, 2.6, scale, st)
+            c.line(spt(4.8, 9.0, scale), spt(19.2, 9.0, scale), sub)
+            c.line(spt(7.5, 14.8, scale), spt(11.5, 14.8, scale), sub)
+            c.line(spt(13.2, 14.8, scale), spt(14.6, 14.8, scale), sub)
+            c.arc(spt(17.0, 14.8, scale), 0.9 * scale, 0.0, 6.283185, acc)
+        } else if is_display {
+            // iMac / 显示器轮廓
+            draw_rounded_box(mut c, 2.5, 3.5, 19.0, 13.0, 2.0, scale, st)
+            c.line(spt(9.5, 16.5, scale), spt(8.5, 20.5, scale), st)
+            c.line(spt(14.5, 16.5, scale), spt(15.5, 20.5, scale), st)
+            c.line(spt(7.0, 20.5, scale), spt(17.0, 20.5, scale), st)
+            c.quad_bezier(spt(6.0, 12.2, scale), spt(10.5, 8.2, scale), spt(17.5, 11.4, scale), acc)
+        } else {
+            // MacBook 笔记本极简线稿
+            draw_rounded_box(mut c, 4.0, 4.5, 16.0, 11.2, 1.8, scale, st)
+            // 屏幕内柔紫波浪山脊装饰（呼应主插画）
+            c.quad_bezier(spt(6.2, 12.8, scale), spt(10.2, 8.4, scale), spt(17.8, 11.6, scale), acc)
+            // 笔记本机身底座
+            c.line(spt(2.0, 18.2, scale), spt(22.0, 18.2, scale), st)
+            c.line(spt(9.8, 18.2, scale), spt(14.2, 18.2, scale), sub)
+        }
+    }
+}
+
+/// 绘制本机身份密钥卡矢量微插画。
+pub fn draw_identity_emblem(mut v: ui.View<Msg>, key: str, size: f32, ink: ui.Color, accent: ui.Color) {
+    let scale = size / 24.0
+    let sw = std.num.max<f32>(1.4, 1.65 * scale)
+    v.canvas_static(key, ui.Size { w: size, h: size }) { mut c =>
+        let st = round_stroke(ink, sw)
+        let acc = round_stroke(accent, sw)
+        draw_rounded_box(mut c, 2.5, 4.5, 19.0, 15.0, 2.5, scale, st)
+        // 左侧密钥环
+        c.arc(spt(8.5, 12.0, scale), 2.5 * scale, 0.0, 6.283185, acc)
+        // 右侧指纹/公钥刻线
+        c.line(spt(13.5, 9.8, scale), spt(18.5, 9.8, scale), st)
+        c.line(spt(13.5, 12.5, scale), spt(17.2, 12.5, scale), acc)
+        c.line(spt(13.5, 15.2, scale), spt(16.0, 15.2, scale), st)
+    }
+}
+
+/// 绘制配对安全核验盾牌矢量图标。
+pub fn draw_shield_verified(mut v: ui.View<Msg>, key: str, size: f32, ink: ui.Color, accent: ui.Color) {
+    let scale = size / 24.0
+    let sw = std.num.max<f32>(1.4, 1.7 * scale)
+    v.canvas_static(key, ui.Size { w: size, h: size }) { mut c =>
+        let st = round_stroke(ink, sw)
+        let acc = round_stroke(accent, sw)
+        // 盾牌轮廓
+        c.line(spt(12.0, 2.5, scale), spt(19.5, 5.5, scale), st)
+        c.line(spt(12.0, 2.5, scale), spt(4.5, 5.5, scale), st)
+        c.quad_bezier(spt(19.5, 5.5, scale), spt(19.5, 16.5, scale), spt(12.0, 21.5, scale), st)
+        c.quad_bezier(spt(4.5, 5.5, scale), spt(4.5, 16.5, scale), spt(12.0, 21.5, scale), st)
+        // 内部勾选
+        c.line(spt(8.5, 12.2, scale), spt(11.0, 14.8, scale), acc)
+        c.line(spt(11.0, 14.8, scale), spt(15.8, 9.4, scale), acc)
+    }
+}
+
+/// 绘制配对双节点互联矢量图标。
+pub fn draw_link_glyph(mut v: ui.View<Msg>, key: str, size: f32, ink: ui.Color, accent: ui.Color) {
+    let scale = size / 24.0
+    let sw = std.num.max<f32>(1.4, 1.7 * scale)
+    v.canvas_static(key, ui.Size { w: size, h: size }) { mut c =>
+        let st = round_stroke(ink, sw)
+        let acc = round_stroke(accent, sw)
+        c.arc(spt(6.5, 12.0, scale), 3.0 * scale, 0.0, 6.283185, st)
+        c.arc(spt(17.5, 12.0, scale), 3.0 * scale, 0.0, 6.283185, acc)
+        c.cubic_bezier(
+            spt(9.5, 11.2, scale),
+            spt(11.5, 6.5, scale),
+            spt(12.5, 17.5, scale),
+            spt(14.5, 12.8, scale),
+            acc,
+        )
+    }
+}
+
+/// 绘制本地合成帧回路的极简矢量波形装饰（纯静态装饰图形，无伪造数据）。
+pub fn draw_benchmark_wave(
+    mut v: ui.View<Msg>,
+    key: str,
+    w: f32,
+    h: f32,
+    grid: ui.Color,
+    secondary: ui.Color,
+    accent: ui.Color,
+) {
+    v.canvas_static(key, ui.Size { w, h }) { mut c =>
+        let g_st = round_stroke(grid, 1.0)
+        let s_st = round_stroke(secondary, 1.5)
+        let a_st = round_stroke(accent, 2.0)
+
+        let mid_y = h * 0.52
+        // 参考基准线
+        c.line(ui.canvas.Pt.new(0.0, mid_y), ui.canvas.Pt.new(w, mid_y), g_st)
+        c.line(ui.canvas.Pt.new(0.0, h * 0.24), ui.canvas.Pt.new(w, h * 0.24), g_st)
+        c.line(ui.canvas.Pt.new(0.0, h * 0.80), ui.canvas.Pt.new(w, h * 0.80), g_st)
+
+        // 辅通道解码波
+        c.cubic_bezier(
+            ui.canvas.Pt.new(8.0, mid_y),
+            ui.canvas.Pt.new(w * 0.26, h * 0.86),
+            ui.canvas.Pt.new(w * 0.52, h * 0.22),
+            ui.canvas.Pt.new(w * 0.72, mid_y),
+            s_st,
+        )
+        c.quad_bezier(
+            ui.canvas.Pt.new(w * 0.72, mid_y),
+            ui.canvas.Pt.new(w * 0.86, h * 0.74),
+            ui.canvas.Pt.new(w - 8.0, mid_y),
+            s_st,
+        )
+
+        // 主通道编码与传输波（柔和蓝紫）
+        c.cubic_bezier(
+            ui.canvas.Pt.new(8.0, mid_y),
+            ui.canvas.Pt.new(w * 0.22, h * 0.14),
+            ui.canvas.Pt.new(w * 0.44, h * 0.84),
+            ui.canvas.Pt.new(w * 0.64, h * 0.34),
+            a_st,
+        )
+        c.cubic_bezier(
+            ui.canvas.Pt.new(w * 0.64, h * 0.34),
+            ui.canvas.Pt.new(w * 0.78, h * 0.10),
+            ui.canvas.Pt.new(w * 0.88, h * 0.62),
+            ui.canvas.Pt.new(w - 8.0, mid_y),
+            a_st,
+        )
+
+        // 关键采样节点
+        c.arc(ui.canvas.Pt.new(w * 0.22, h * 0.41), 3.0, 0.0, 6.283185, a_st)
+        c.arc(ui.canvas.Pt.new(w * 0.64, h * 0.34), 3.0, 0.0, 6.283185, a_st)
+    }
+}

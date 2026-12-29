@@ -1,0 +1,90 @@
+namespace tandem_ui
+
+// Only bundled, named SVGs enter the renderer. Each theme is uploaded once per window.
+@derive(Copy)
+pub struct Artwork {
+    hero: ui.ImageId = ui.ImageId.none()
+    key: ui.ImageId = ui.ImageId.none()
+    fingerprint: ui.ImageId = ui.ImageId.none()
+    check: ui.ImageId = ui.ImageId.none()
+    account: ui.ImageId = ui.ImageId.none()
+    activity: ui.ImageId = ui.ImageId.none()
+    gauge: ui.ImageId = ui.ImageId.none()
+}
+
+priv fn marks(s: AppState) -> Artwork {
+    if s.theme is .Dark { s.dark_art } else { s.light_art }
+}
+
+priv fn glyph(mut v: ui.View<Msg>, key: str, size: f32, image: ui.ImageId) {
+    artwork(mut v, key, size, size, image)
+}
+
+priv fn raster(dir: str, name: str, dark: bool) -> Option<svg.Surface> needs { std.sys.Fs } {
+    let path = "$dir/$name.svg"
+    let .Ok(info) = try std.sys.Fs.stat(path) else { return .None }
+    if info.kind != .File || info.len > 16384 { return .None }
+    let data = std.sys.Fs.read_text(path) ?? ""
+    let icon_tint = if name == "circle-check" || name == "user-round-check" {
+        if dark { "#69e4c6" } else { "#12836b" }
+    } else if dark { "#b5b9e6" } else { "#616796" }
+    let source = data.replace("currentColor", icon_tint)
+    if name == "pair" {
+        if dark {
+            source = source.replace("#25294b", "#7275ae").replace("#d7dafa", "#c9cef5").replace("#7977eb", "#928bff")
+        }
+        return try svg.render(source, 1000, 400)
+    }
+    try svg.render(source, 48, 48)
+}
+
+priv fn upload(mut runner: ui.app.Runner<ui.app.Main, Msg>, dir: str, name: str, dark: bool) -> ui.ImageId needs { std.sys.Fs, ui.WindowHost } {
+    let .Some(surf) = raster(dir, name, dark) else { return ui.ImageId.none() }
+    let id = ui.ImageId.none()
+    let _ = runner.with_window(ui.app.MAIN) { mut window =>
+        id = window.upload_image(surf.pixels, surf.width, surf.height)
+    }
+    id
+}
+
+priv fn attach_art(mut runner: ui.app.Runner<ui.app.Main, Msg>, dark: bool) -> Artwork needs { std.sys.Process, std.sys.Fs, ui.WindowHost } {
+    let path = std.sys.Process.self_path() ?? ""
+    let base = std.path.parent(path) ?? ""
+    if !base.starts_with("/") { return Artwork {} }
+    let dir = if base.ends_with("/Contents/MacOS") { "$base/../Resources/svg" } else { "$base/svg" }
+    Artwork {
+        hero: upload(mut runner, dir, "pair", dark)
+        key: upload(mut runner, dir, "key-round", dark)
+        fingerprint: upload(mut runner, dir, "fingerprint-pattern", dark)
+        check: upload(mut runner, dir, "circle-check", dark)
+        account: upload(mut runner, dir, "user-round-check", dark)
+        activity: upload(mut runner, dir, "activity", dark)
+        gauge: upload(mut runner, dir, "gauge", dark)
+    }
+}
+
+pub fn artwork(mut v: ui.View<Msg>, key: str, w: f32, h: f32, id: ui.ImageId) {
+    if id.is_none() {
+        v.rect(key, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h } })
+    } else {
+        v.image(key, ui.Size { w, h }, id)
+    }
+}
+
+test "all bundled illustrations and icons render with transparency in both themes" {
+    provide { std.sys.SystemFs } {
+        for name in ["pair", "key-round", "fingerprint-pattern", "circle-check", "user-round-check", "activity", "gauge"] {
+            for dark in [true, false] {
+                let .Some(surf) = raster("../assets/svg", name, dark) else { assert false; return }
+                assert surf.pixels.len() == surf.width * surf.height * 4
+                assert surf.pixels[3] == 0
+                let visible: u64 = 0
+                for i in 0..(surf.width * surf.height) {
+                    if surf.pixels[i * 4 + 3] > 128 { visible += 1 }
+                }
+                assert visible > surf.width
+                assert visible < surf.width * surf.height / 2
+            }
+        }
+    }
+}

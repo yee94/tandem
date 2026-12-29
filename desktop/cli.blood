@@ -1,0 +1,348 @@
+/// 相邻 CLI（与 tandem-ui 同目录的绝对路径 tandem）的直接进程调用封装。
+/// 绝不经由 shell，不执行用户自定义命令，不包含任何网络代码，所有失败均显式返回错误。
+namespace tandem_ui
+
+priv const CLI_BINARY_NAME: str = "tandem"
+priv const CLI_TIMEOUT_NS: u64 = 15_000_000_000u64
+priv const DEMO_TIMEOUT_NS: u64 = 30_000_000_000u64
+
+@derive(Eq, Show)
+pub enum CliError {
+    ResolveSelf { pub detail: str }
+    NotAbsolute { pub path: str }
+    MissingBinary { pub path: str }
+    SpawnFailed { pub action: str, pub path: str, pub detail: str }
+    TimedOut { pub action: str }
+    NonZero { pub action: str, pub code: u8, pub detail: str }
+    Signaled { pub action: str, pub signal: u8, pub detail: str }
+    UnknownExit { pub action: str, pub detail: str }
+    BadOutput { pub action: str, pub detail: str }
+}
+
+priv fn io_kind_label(kind: std.sys.IoKind) -> str {
+    match kind {
+        .NotFound => "文件或程序不存在"
+        .Denied => "权限不足"
+        .Exists => "目标已存在"
+        .NotDir => "父路径不是目录"
+        .IsDir => "目标是目录而非可执行文件"
+        .Invalid => "参数或路径无效"
+        .NotEmpty => "目录非空"
+        .TimedOut => "执行超时"
+        .BrokenPipe => "管道已断开"
+        .UnexpectedEof => "读取意外结束"
+        .WouldBlock => "操作会阻塞"
+        .NotPermitted => "系统拒绝执行"
+        .Other { code } => "系统错误码 $code"
+    }
+}
+
+/// 将 CLI 调用失败格式化为面向用户的清晰中文说明。
+pub fn cli_error_message(err: CliError) -> str {
+    match err {
+        .ResolveSelf { detail } => "无法确定 Tandem 程序所在目录：$detail"
+        .NotAbsolute { path } => "拒绝启动非绝对路径的 CLI：$path"
+        .MissingBinary { path } => "未找到同目录 CLI 程序：$path（请先完成 cli 构建并输出到 build/tandem）"
+        .SpawnFailed { action, path, detail } => "执行「$action」时无法启动 $path：$detail"
+        .TimedOut { action } => "执行「$action」超时，进程已被终止"
+        .NonZero { action, code, detail } => {
+            if detail.is_empty() {
+                "执行「$action」失败（退出码 $code）"
+            } else {
+                "执行「$action」失败（退出码 $code）：$detail"
+            }
+        }
+        .Signaled { action, signal, detail } => {
+            if detail.is_empty() {
+                "执行「$action」被信号 $signal 终止"
+            } else {
+                "执行「$action」被信号 $signal 终止：$detail"
+            }
+        }
+        .UnknownExit { action, detail } => {
+            if detail.is_empty() {
+                "执行「$action」以未知状态结束"
+            } else {
+                "执行「$action」以未知状态结束：$detail"
+            }
+        }
+        .BadOutput { action, detail } => "「$action」返回了无法识别的输出：$detail"
+    }
+}
+
+/// 根据当前可执行文件路径推算同目录相邻的 `tandem` 绝对路径。
+/// 纯路径计算函数，便于单元测试。
+pub fn sibling_cli_path_from_exe(exe_path: str) -> std.Result<str, CliError> {
+    let trimmed = exe_path.trim()
+    if trimmed.is_empty() {
+        return .Err(.ResolveSelf { detail: "当前可执行文件路径为空" })
+    }
+    let normalized = std.path.normalize(trimmed)
+    if !std.path.is_abs(normalized) {
+        return .Err(.NotAbsolute { path: normalized })
+    }
+    let dir = std.path.parent(normalized) catch {
+        NotFound {} => return .Err(.ResolveSelf { detail: "无法获取可执行文件父目录：$normalized" })
+    }
+    let joined = std.path.join(dir, CLI_BINARY_NAME)
+    let cli_path = std.path.normalize(joined)
+    if !std.path.is_abs(cli_path) {
+        return .Err(.NotAbsolute { path: cli_path })
+    }
+    .Ok(cli_path)
+}
+
+/// 解析与当前运行中的 `tandem-ui` 同目录的 `tandem` 绝对路径，并确认存在。
+pub fn resolve_sibling_cli() -> std.Result<str, CliError> needs { std.sys.Process, std.sys.Fs } {
+    let raw_exe = std.sys.Process.self_path() catch {
+        std.sys.IoError { kind, .. } => return .Err(.ResolveSelf { detail: io_kind_label(kind) })
+    }
+    let resolved_exe = std.path.resolve(raw_exe) catch {
+        std.sys.IoError { kind, .. } => {
+            if std.path.is_abs(raw_exe) {
+                std.path.normalize(raw_exe)
+            } else {
+                return .Err(.ResolveSelf { detail: io_kind_label(kind) })
+            }
+        }
+    }
+    let cli_path = match sibling_cli_path_from_exe(resolved_exe) {
+        .Ok(p) => p
+        .Err(err) => return .Err(move err)
+    }
+    let present = std.sys.Fs.exists(cli_path) catch {
+        std.sys.IoError { kind, .. } => return .Err(.SpawnFailed {
+            action: "定位 CLI"
+            path: cli_path
+            detail: io_kind_label(kind)
+        })
+    }
+    if !present {
+        return .Err(.MissingBinary { path: cli_path })
+    }
+    .Ok(cli_path)
+}
+
+/// 构造直接执行的 `std.sys.Command`（参数数组、绝对路径、无 shell、捕获输出）。
+pub fn build_cli_command(cli_path: str, move args: Vec<str>, timeout_ns: u64) -> std.Result<std.sys.Command, CliError> {
+    if !std.path.is_abs(cli_path) {
+        return .Err(.NotAbsolute { path: cli_path.clone() })
+    }
+    let cmd = std.sys.command(cli_path)
+    cmd.args = move args
+    cmd.timeout_ns = timeout_ns
+    .Ok(move cmd)
+}
+
+priv fn extract_error_detail(out: std.sys.Output) -> str {
+    let err_s = out.stderr.trim()
+    if !err_s.is_empty() {
+        return err_s.clone()
+    }
+    let out_s = out.stdout.trim()
+    if !out_s.is_empty() {
+        return out_s.clone()
+    }
+    ""
+}
+
+/// 执行固定参数的 CLI 命令，非 0 退出码、超时或 IO 错误均显式失败。
+pub fn run_cli_action(
+    cli_path: str,
+    action: str,
+    move args: Vec<str>,
+    timeout_ns: u64,
+) -> std.Result<str, CliError> needs { std.sys.Process } {
+    let cmd = match build_cli_command(cli_path, move args, timeout_ns) {
+        .Ok(c) => move c
+        .Err(e) => return .Err(move e)
+    }
+    let out = std.sys.Process.run_status(cmd) catch {
+        std.sys.IoError { kind, .. } => {
+            if kind is .TimedOut {
+                return .Err(.TimedOut { action: action.clone() })
+            }
+            if kind is .NotFound {
+                return .Err(.MissingBinary { path: cli_path.clone() })
+            }
+            return .Err(.SpawnFailed {
+                action: action.clone()
+                path: cli_path.clone()
+                detail: io_kind_label(kind)
+            })
+        }
+    }
+    if out.timed_out {
+        return .Err(.TimedOut { action: action.clone() })
+    }
+    match out.status {
+        .Code { code } => {
+            if code == 0u8 {
+                .Ok(out.stdout)
+            } else {
+                .Err(.NonZero {
+                    action: action.clone()
+                    code
+                    detail: extract_error_detail(out)
+                })
+            }
+        }
+        .Signal { number } => .Err(.Signaled {
+            action: action.clone()
+            signal: number
+            detail: extract_error_detail(out)
+        })
+        .Unknown => .Err(.UnknownExit {
+            action: action.clone()
+            detail: extract_error_detail(out)
+        })
+    }
+}
+
+/// 调用 `tandem identity` 读取本机公开配对卡（可离线获取）。
+pub fn cli_identity(cli_path: str) -> std.Result<PairCard, CliError> needs { std.sys.Process } {
+    let args: Vec<str> = ["identity"]
+    let stdout = match run_cli_action(cli_path, "读取本机配对卡", move args, CLI_TIMEOUT_NS) {
+        .Ok(s) => s
+        .Err(e) => return .Err(move e)
+    }
+    match parse_card(stdout) {
+        .Ok(card) => .Ok(move card)
+        .Err(err) => .Err(.BadOutput {
+            action: "读取本机配对卡"
+            detail: card_error_text(err)
+        })
+    }
+}
+
+/// 调用 `tandem login <url> <pin>` 核验服务端公钥与设备归属后保存配置，成功返回账号名。
+pub fn cli_login(cli_path: str, url: str, pin: str) -> std.Result<str, CliError> needs { std.sys.Process } {
+    let args: Vec<str> = ["login", url.clone(), pin.clone()]
+    let stdout = match run_cli_action(cli_path, "登录服务端账号", move args, CLI_TIMEOUT_NS) {
+        .Ok(s) => s
+        .Err(e) => return .Err(move e)
+    }
+    match parse_single_line(stdout, "登录成功但未返回账号名") {
+        .Ok(account) => .Ok(account)
+        .Err(detail) => .Err(.BadOutput {
+            action: "登录服务端账号"
+            detail
+        })
+    }
+}
+
+/// 调用 `tandem whoami` 在线核验并返回当前已登录账号名。
+pub fn cli_whoami(cli_path: str) -> std.Result<str, CliError> needs { std.sys.Process } {
+    let args: Vec<str> = ["whoami"]
+    let stdout = match run_cli_action(cli_path, "核验当前账号", move args, CLI_TIMEOUT_NS) {
+        .Ok(s) => s
+        .Err(e) => return .Err(move e)
+    }
+    match parse_single_line(stdout, "未返回有效账号名") {
+        .Ok(account) => .Ok(account)
+        .Err(detail) => .Err(.BadOutput {
+            action: "核验当前账号"
+            detail
+        })
+    }
+}
+
+/// 调用 `tandem logout` 移除本地登录配置并清空本地已配对清单。
+pub fn cli_logout(cli_path: str) -> std.Result<str, CliError> needs { std.sys.Process } {
+    let args: Vec<str> = ["logout"]
+    run_cli_action(cli_path, "退出登录", move args, CLI_TIMEOUT_NS)
+}
+
+/// 调用 `tandem list` 读取本地已配对设备清单（不承诺对端在线）。
+pub fn cli_list(cli_path: str) -> std.Result<Vec<PairCard>, CliError> needs { std.sys.Process } {
+    let args: Vec<str> = ["list"]
+    let stdout = match run_cli_action(cli_path, "读取已配对清单", move args, CLI_TIMEOUT_NS) {
+        .Ok(s) => s
+        .Err(e) => return .Err(move e)
+    }
+    match parse_card_list(stdout) {
+        .Ok(list) => .Ok(move list)
+        .Err(detail) => .Err(.BadOutput {
+            action: "读取已配对清单"
+            detail
+        })
+    }
+}
+
+/// 调用 `tandem pair <card>` 强校验同账号归属并导入已核验的对端配对卡。
+pub fn cli_pair(cli_path: str, card: str) -> std.Result<str, CliError> needs { std.sys.Process } {
+    let validated = match parse_card(card) {
+        .Ok(c) => c.raw
+        .Err(err) => return .Err(.BadOutput {
+            action: "导入对端配对卡"
+            detail: card_error_text(err)
+        })
+    }
+    let args: Vec<str> = ["pair", validated]
+    run_cli_action(cli_path, "导入对端配对卡", move args, CLI_TIMEOUT_NS)
+}
+
+/// 调用 `tandem check <card>` 在线确认同账号并返回双方可对照的短码。
+pub fn cli_check(cli_path: str, card: str) -> std.Result<str, CliError> needs { std.sys.Process } {
+    let validated = match parse_card(card) {
+        .Ok(c) => c.raw
+        .Err(err) => return .Err(.BadOutput {
+            action: "在线核对同账号短码"
+            detail: card_error_text(err)
+        })
+    }
+    let args: Vec<str> = ["check", validated]
+    let stdout = match run_cli_action(cli_path, "在线核对同账号短码", move args, CLI_TIMEOUT_NS) {
+        .Ok(s) => s
+        .Err(e) => return .Err(move e)
+    }
+    match parse_single_line(stdout, "未返回双方对照短码") {
+        .Ok(code) => .Ok(code)
+        .Err(detail) => .Err(.BadOutput {
+            action: "在线核对同账号短码"
+            detail
+        })
+    }
+}
+
+/// 调用 `tandem forget <card>` 解除对端配对。
+pub fn cli_forget(cli_path: str, card: str) -> std.Result<str, CliError> needs { std.sys.Process } {
+    let validated = match parse_card(card) {
+        .Ok(c) => c.raw
+        .Err(err) => return .Err(.BadOutput {
+            action: "解除配对"
+            detail: card_error_text(err)
+        })
+    }
+    let args: Vec<str> = ["forget", validated]
+    run_cli_action(cli_path, "解除配对", move args, CLI_TIMEOUT_NS)
+}
+
+/// 调用 `tandem desktop <card>` 强校验账号后交接至 macOS 系统屏幕共享应用（由系统独立认证）。
+pub fn cli_desktop(cli_path: str, card: str) -> std.Result<str, CliError> needs { std.sys.Process } {
+    let validated = match parse_card(card) {
+        .Ok(c) => c.raw
+        .Err(err) => return .Err(.BadOutput {
+            action: "交接系统屏幕共享"
+            detail: card_error_text(err)
+        })
+    }
+    let args: Vec<str> = ["desktop", validated]
+    run_cli_action(cli_path, "交接系统屏幕共享", move args, CLI_TIMEOUT_NS)
+}
+
+/// 调用 `tandem demo` 前台执行本地隔离合成桌面基准并返回真实结果行（不连接其他设备）。
+pub fn cli_demo(cli_path: str) -> std.Result<str, CliError> needs { std.sys.Process } {
+    let args: Vec<str> = ["demo"]
+    let stdout = match run_cli_action(cli_path, "本地合成桌面基准", move args, DEMO_TIMEOUT_NS) {
+        .Ok(s) => s
+        .Err(e) => return .Err(move e)
+    }
+    match parse_demo_line(stdout) {
+        .Ok(line) => .Ok(line)
+        .Err(detail) => .Err(.BadOutput {
+            action: "本地合成桌面基准"
+            detail
+        })
+    }
+}

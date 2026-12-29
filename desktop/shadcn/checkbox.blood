@@ -1,0 +1,48 @@
+/// Checkbox: port of `components/ui/checkbox.tsx`.
+namespace shadcn
+
+/// The 16pt box itself: `size-4 rounded-[4px] border border-input`, primary when checked.
+pub fn checkbox_box<Msg>(mut v: ui.View<Msg>, key: str, checked: bool, invalid: bool, t: Theme) {
+    let st = v.style(ui.Style {
+        bg: .Some(if checked { t.primary } else if t.dark { t.input.scale_alpha(0.3) } else { ui.Color.clear() })
+        border_w: 1.0
+        border: .Some(if checked { t.primary } else if invalid { t.destructive } else { t.input })
+        radius: 4.0
+        corners: .Rounded
+        shadow_blur: 2.0
+        shadow_dy: 1.0
+        shadow_alpha: if t.dark || checked { 0.0 } else { 0.05 }
+        animate: true
+    })
+    v.row(key, ui.Box { style: st, w: .Fixed { pt: 16.0 }, h: .Fixed { pt: 16.0 }, align: .Center, justify: .Center }) { mut v =>
+        v.decorative()
+        if checked { icon(mut v, "check", "checkmark", 12.0, t.primary_foreground) }
+    }
+}
+
+/// `<Checkbox>` with a `<Label>` beside it; the whole row toggles and sends `msg`.
+pub fn checkbox<Msg>(mut v: ui.View<Msg>, key: str, label: str, checked: bool, t: Theme, move msg: Msg) {
+    checkbox_with(mut v, key, label, "", checked, false, t, move msg)
+}
+
+/// A checkbox with a description under the label, optionally `disabled`.
+pub fn checkbox_with<Msg>(mut v: ui.View<Msg>, key: str, label: str, description: str, checked: bool, disabled: bool, t: Theme, move msg: Msg) {
+    let st = v.style(ui.Style { opacity: if disabled { 0.5 } else { 1.0 } })
+    let id = v.scope_id().child(key)
+    v.row(key, ui.Box { style: st, w: if description == "" { .Hug } else { .Fill }, gap: 8.0, align: if description == "" { .Center } else { .Start } }) { mut v =>
+        if disabled { let _ = move msg; v.describe(ui.DISABLED, label) } else { v.on_click(move msg) }
+        v.describe_switch(checked)
+        let ring = v.style(ui.Style { focus_for: id, radius: 4.0 })
+        v.row("box_wrap", ui.Box { style: ring, w: .Hug }) { mut v => checkbox_box(mut v, "box", checked, false, t) }
+        if label != "" || description != "" {
+            v.col("text", ui.Box { w: if description == "" { .Hug } else { .Fill }, gap: 6.0 }) { mut v =>
+                if label != "" { label_text(mut v, label, t) }
+                if description != "" { para(mut v, "description", description, t, 14.0, ui.FACE_REGULAR, t.muted_foreground) }
+            }
+        }
+    }
+}
+
+priv fn label_text<Msg>(mut v: ui.View<Msg>, s: str, t: Theme) {
+    text(mut v, "label", s, t, 14.0, ui.FACE_MEDIUM, t.foreground)
+}

@@ -1,0 +1,88 @@
+/// The shadcn/ui design tokens as one flat `Copy` struct.
+///
+/// Every component takes a `Theme` the way every shadcn component reads CSS variables. Swap
+/// the value and the whole tree re-themes; nothing is looked up at runtime.
+namespace shadcn
+
+/// One complete shadcn token set (one `:root` or `.dark` block).
+@derive(Copy)
+pub struct Theme {
+    pub dark: bool
+    /// `--radius` in points (shadcn's 0.625rem is 10pt).
+    pub radius: f32
+    /// Use the monospace face for all text (the Blood theme's voice).
+    pub mono: bool
+    pub background: ui.Color
+    pub foreground: ui.Color
+    pub card: ui.Color
+    pub card_foreground: ui.Color
+    pub popover: ui.Color
+    pub popover_foreground: ui.Color
+    pub primary: ui.Color
+    pub primary_foreground: ui.Color
+    pub secondary: ui.Color
+    pub secondary_foreground: ui.Color
+    pub muted: ui.Color
+    pub muted_foreground: ui.Color
+    pub accent: ui.Color
+    pub accent_foreground: ui.Color
+    pub destructive: ui.Color
+    pub border: ui.Color
+    pub input: ui.Color
+    pub ring: ui.Color
+    pub chart_1: ui.Color
+    pub chart_2: ui.Color
+    pub chart_3: ui.Color
+    pub chart_4: ui.Color
+    pub chart_5: ui.Color
+    pub sidebar: ui.Color
+    pub sidebar_foreground: ui.Color
+    pub sidebar_primary: ui.Color
+    pub sidebar_primary_foreground: ui.Color
+    pub sidebar_accent: ui.Color
+    pub sidebar_accent_foreground: ui.Color
+    pub sidebar_border: ui.Color
+    pub sidebar_ring: ui.Color
+}
+
+/// The base palettes from shadcn's theme picker, plus Blood.
+@derive(Copy, Eq, Show)
+pub enum Base { Neutral, Stone, Zinc, Mauve, Olive, Mist, Taupe, Blood }
+
+/// The token set for `base` in light or dark mode.
+pub fn theme(base: Base, dark: bool) -> Theme {
+    match base {
+        Base.Neutral => if dark { NEUTRAL_DARK } else { NEUTRAL_LIGHT }
+        Base.Stone => if dark { STONE_DARK } else { STONE_LIGHT }
+        Base.Zinc => if dark { ZINC_DARK } else { ZINC_LIGHT }
+        Base.Mauve => if dark { MAUVE_DARK } else { MAUVE_LIGHT }
+        Base.Olive => if dark { OLIVE_DARK } else { OLIVE_LIGHT }
+        Base.Mist => if dark { MIST_DARK } else { MIST_LIGHT }
+        Base.Taupe => if dark { TAUPE_DARK } else { TAUPE_LIGHT }
+        Base.Blood => if dark { BLOOD_DARK } else { BLOOD_LIGHT }
+    }
+}
+
+/// The default theme: shadcn's neutral, light.
+pub fn default_theme() -> Theme { NEUTRAL_LIGHT }
+
+/// `rounded-sm`: radius - 4.
+pub fn Theme.radius_sm(t: Theme) -> f32 { std.num.max(t.radius - 4.0, 0.0) }
+/// `rounded-md`: radius - 2.
+pub fn Theme.radius_md(t: Theme) -> f32 { std.num.max(t.radius - 2.0, 0.0) }
+/// `rounded-lg`: radius.
+pub fn Theme.radius_lg(t: Theme) -> f32 { t.radius }
+/// `rounded-xl`: radius + 4.
+pub fn Theme.radius_xl(t: Theme) -> f32 { t.radius + 4.0 }
+
+/// The face for `weight` (one of `ui.FACE_*`), or mono when the theme speaks mono.
+pub fn Theme.face(t: Theme, weight: u8) -> u8 { if t.mono { ui.FACE_MONO } else { weight } }
+
+/// A font of `size` points in `weight`, honoring `mono`.
+pub fn Theme.font(t: Theme, size: f32, weight: u8) -> ui.Font { ui.Font.sized(size, t.face(weight)) }
+
+/// `color/opacity`: Tailwind's `bg-primary/90` is `t.primary.alpha(0.9)`.
+pub fn alpha(c: ui.Color, a: f32) -> ui.Color { c.scale_alpha(a) }
+
+/// `hover:bg-x/90` over the page: blends `c` toward `under` the way CSS alpha does.
+pub fn over(under: ui.Color, c: ui.Color, a: f32) -> ui.Color { ui.Color.over_srgb(under, c, a) }

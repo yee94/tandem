@@ -1,0 +1,126 @@
+namespace lab
+
+test "valid_run_counts enforces non-zero and record.MAX_COUNT upper bound" {
+    assert !valid_run_counts(0, 0)
+    assert !valid_run_counts(16, 0)
+    assert valid_run_counts(0, 1)
+    assert valid_run_counts(BENCH_WARMUP, BENCH_FRAMES)
+    assert valid_run_counts(0, record.MAX_COUNT)
+    assert valid_run_counts(100, record.MAX_COUNT - 100)
+    assert !valid_run_counts(1, record.MAX_COUNT)
+    assert !valid_run_counts(record.MAX_COUNT, 1)
+    assert !valid_run_counts(record.MAX_COUNT + 1, 1)
+}
+
+test "percentile_sorted and rate formatters compute exact verifiable values" {
+    let vals: Vec<u64> = []
+    for i in 1..=100 {
+        vals.push(i * 10)
+    }
+    assert percentile_sorted(vals, 50) == 500
+    assert percentile_sorted(vals, 95) == 950
+    assert percentile_sorted(vals, 99) == 990
+
+    let one: Vec<u64> = [42]
+    assert percentile_sorted(one, 50) == 42
+    assert percentile_sorted(one, 99) == 42
+
+    assert format_fps(1000, 1_000_000_000) == "1000.0"
+    assert format_fps(1000, 0) == "0.0"
+    assert format_mb_s(230_400_000, 1_000_000_000) == "230.4"
+    assert format_mb_s(230_400_000, 0) == "0.0"
+    assert format_kb(1024) == "1.0"
+    assert format_kb(1536) == "1.5"
+}
+
+test "in-memory sealed frame loop verifies byte-for-byte and separates generation" {
+    provide { Aead } {
+        assert Aead.init() >= 0
+        assert run_memory(0, 0).is_none()
+        assert run_memory(record.MAX_COUNT, 1).is_none()
+
+        let .Some(s) = run_memory(8, 32) else {
+            assert false
+            return
+        }
+        assert s.frames == 32
+        assert s.raw_bytes == 32 * frames.FRAME_BYTES
+        assert s.delta_bytes > 0
+        assert s.wire_bytes == s.delta_bytes + 32 * (record.HEADER + 40)
+        assert s.no_gen_p50_ns <= s.no_gen_p95_ns
+        assert s.no_gen_p95_ns <= s.no_gen_p99_ns
+        assert s.with_gen_p50_ns <= s.with_gen_p95_ns
+        assert s.with_gen_p95_ns <= s.with_gen_p99_ns
+        assert s.no_gen_total_ns <= s.with_gen_total_ns
+
+        let demo = format_demo_line(s, s)
+        assert !demo.contains("\n")
+        assert demo.contains("320x180")
+        assert demo.contains("32 帧")
+
+        let report = format_bench_report(8, s, s)
+        assert report.contains("tandem_lab_bench")
+        assert report.contains("mode=memory scope=no_gen")
+        assert report.contains("mode=memory scope=with_gen")
+        assert report.contains("mode=relay scope=no_gen")
+        assert report.contains("mode=relay scope=with_gen")
+    }
+}
+
+test "relay runner rejects relative, missing, premature-exit, and timed-out children" {
+    provide { std.sys.SystemProcess, std.sys.SystemEnv, std.sys.SystemFs, Aead } {
+        assert Aead.init() >= 0
+
+        // Relative path and missing absolute path must fail cleanly.
+        assert run_relay("tandem-relay", 1, 4, RELAY_READ_TIMEOUT_NS, 2_000_000_000).is_none()
+        assert run_relay("/nonexistent/tandem-relay-missing", 1, 4, RELAY_READ_TIMEOUT_NS, 2_000_000_000).is_none()
+
+        // Child that exits immediately without echoing triggers EOF failure and clean reap.
+        if std.sys.which("true", .BinaryOnly) is .Some(true_bin) {
+            let cmd = std.sys.command(true_bin)
+            cmd.timeout_ns = 2_000_000_000
+            assert run_relay_cmd(cmd, 0, 2, 500_000_000).is_none()
+        }
+
+        // Silent sleeping child must hit read timeout and be aborted promptly.
+        if std.sys.which("sleep", .BinaryOnly) is .Some(sleep_bin) {
+            let cmd = std.sys.command(sleep_bin)
+            cmd.args = ["5"]
+            cmd.timeout_ns = 2_000_000_000
+            let t0 = std.perf.now_ns()
+            assert run_relay_cmd(cmd, 0, 1, 50_000_000).is_none()
+            let elapsed = std.perf.now_ns() - t0
+            assert elapsed < 1_500_000_000
+        }
+    }
+}
+
+test "cli rejects unknown arguments with non-zero exit code" {
+    provide { std.sys.Stdio.Capture, std.sys.SystemProcess, Aead } {
+        assert Aead.init() >= 0
+        assert run_cli(["--invalid"])? != 0
+        assert run_cli(["--bench", "extra"])? != 0
+        let err = std.sys.Stdio.Capture.stderr_text()?
+        assert err.contains("参数无效")
+    }
+}
+
+test "relay end-to-end verified loop with built tandem-relay binary" {
+    provide { std.sys.SystemProcess, std.sys.SystemFs, Aead } {
+        assert Aead.init() >= 0
+        let abs_relay = std.path.resolve("../build/tandem-relay") ?? ""
+        if abs_relay.starts_with("/") && (std.sys.Fs.exists(abs_relay) ?? false) {
+            let .Some(s) = run_relay(abs_relay, 8, 32, RELAY_READ_TIMEOUT_NS, RELAY_DEMO_TIMEOUT_NS) else {
+                assert false
+                return
+            }
+            assert s.frames == 32
+            assert s.raw_bytes == 32 * frames.FRAME_BYTES
+            assert s.wire_bytes == s.delta_bytes + 32 * (record.HEADER + 40)
+            assert s.no_gen_p50_ns <= s.no_gen_p95_ns
+            assert s.no_gen_p95_ns <= s.no_gen_p99_ns
+            assert s.with_gen_p50_ns <= s.with_gen_p95_ns
+            assert s.with_gen_p95_ns <= s.with_gen_p99_ns
+        }
+    }
+}

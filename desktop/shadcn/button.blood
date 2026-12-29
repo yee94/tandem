@@ -1,0 +1,192 @@
+/// Button: port of shadcn/ui `components/ui/button.tsx` (new-york-v4).
+namespace shadcn
+
+/// `variant` from `buttonVariants`.
+@derive(Copy, Eq, Show)
+pub enum ButtonVariant { Default, Destructive, Outline, Secondary, Ghost, Link }
+
+/// `size` from `buttonVariants`.
+@derive(Copy, Eq, Show)
+pub enum ButtonSize { Default, Xs, Sm, Lg, Icon, IconXs, IconSm, IconLg }
+
+/// Props for [[button]]. `icon` and `icon_end` take symbol names such as `"plus"`.
+pub struct ButtonProps {
+    pub variant: ButtonVariant = .Default
+    pub size: ButtonSize = .Default
+    pub disabled: bool = false
+    pub icon: str = ""
+    pub icon_end: str = ""
+    /// `w-full`.
+    pub full: bool = false
+    /// Position inside a [[button_group]]: squares the inner corners.
+    pub group: GroupPos = .Alone
+}
+
+/// Where a control sits in a [[button_group]] or joined [[toggle_group]].
+@derive(Copy, Eq, Show)
+pub enum GroupPos { Alone, First, Middle, Last, Top, VMiddle, Bottom }
+
+/// Corner radii for `r` at `pos`.
+pub fn GroupPos.radii(pos: GroupPos, r: f32) -> Option<ui.CornerRadii> {
+    match pos {
+        GroupPos.Alone => .None
+        GroupPos.First => .Some(ui.CornerRadii.new(r, 0.0, 0.0, r))
+        GroupPos.Middle | GroupPos.VMiddle => .Some(ui.CornerRadii.zero())
+        GroupPos.Last => .Some(ui.CornerRadii.new(0.0, r, r, 0.0))
+        GroupPos.Top => .Some(ui.CornerRadii.new(r, r, 0.0, 0.0))
+        GroupPos.Bottom => .Some(ui.CornerRadii.new(0.0, 0.0, r, r))
+    }
+}
+
+/// The position of item `i` of `n` in a horizontal (or `vertical`) group.
+pub fn group_pos(i: u64, n: u64, vertical: bool) -> GroupPos {
+    if n <= 1 { return .Alone }
+    if i == 0 { return if vertical { .Top } else { .First } }
+    if i + 1 == n { return if vertical { .Bottom } else { .Last } }
+    if vertical { .VMiddle } else { .Middle }
+}
+
+/// Resolved paint for one button variant: fill, text, border, hover fill, hover text.
+@derive(Copy)
+pub struct ButtonPaint {
+    pub bg: ui.Color
+    pub fg: ui.Color
+    pub border: Option<ui.Color>
+    pub hover_bg: ui.Color
+    pub hover_fg: ui.Color
+    pub pressed_bg: ui.Color
+}
+
+/// The colors `buttonVariants` gives `variant` under `t`.
+pub fn button_paint(t: Theme, variant: ButtonVariant) -> ButtonPaint {
+    let clear = ui.Color.clear()
+    match variant {
+        ButtonVariant.Default => ButtonPaint {
+            bg: t.primary, fg: t.primary_foreground, border: .None
+            hover_bg: over(t.background, t.primary, 0.9), hover_fg: t.primary_foreground
+            pressed_bg: over(t.background, t.primary, 0.82)
+        }
+        ButtonVariant.Destructive => {
+            let bg = if t.dark { over(t.background, t.destructive, 0.6) } else { t.destructive }
+            ButtonPaint {
+                bg, fg: ui.Color.from_rgb(0xffffffu32, 1.0), border: .None
+                hover_bg: if t.dark { over(t.background, t.destructive, 0.5) } else { over(t.background, t.destructive, 0.9) }
+                hover_fg: ui.Color.from_rgb(0xffffffu32, 1.0)
+                pressed_bg: if t.dark { over(t.background, t.destructive, 0.45) } else { over(t.background, t.destructive, 0.82) }
+            }
+        }
+        ButtonVariant.Outline => {
+            if t.dark {
+                ButtonPaint {
+                    bg: over(t.background, t.input, 0.3), fg: t.foreground, border: .Some(t.input)
+                    hover_bg: over(t.background, t.input, 0.5), hover_fg: t.accent_foreground
+                    pressed_bg: over(t.background, t.input, 0.65)
+                }
+            } else {
+                ButtonPaint {
+                    bg: t.background, fg: t.foreground, border: .Some(t.border)
+                    hover_bg: t.accent, hover_fg: t.accent_foreground
+                    pressed_bg: over(t.accent, t.foreground, 0.05)
+                }
+            }
+        }
+        ButtonVariant.Secondary => ButtonPaint {
+            bg: t.secondary, fg: t.secondary_foreground, border: .None
+            hover_bg: over(t.background, t.secondary, 0.8), hover_fg: t.secondary_foreground
+            pressed_bg: over(t.background, t.secondary, 0.7)
+        }
+        ButtonVariant.Ghost => ButtonPaint {
+            bg: clear, fg: t.foreground, border: .None
+            hover_bg: if t.dark { t.accent.scale_alpha(0.5) } else { t.accent }, hover_fg: t.accent_foreground
+            pressed_bg: t.accent
+        }
+        ButtonVariant.Link => ButtonPaint {
+            bg: clear, fg: t.primary, border: .None
+            hover_bg: clear, hover_fg: over(t.background, t.primary, 0.8)
+            pressed_bg: clear
+        }
+    }
+}
+
+/// Height, horizontal padding, text size and icon size for `size` (Tailwind `h-9 px-4` etc.).
+@derive(Copy)
+pub struct ButtonMetrics {
+    pub h: f32
+    pub pad_x: f32
+    pub pad_x_icon: f32
+    pub font_pt: f32
+    pub icon_pt: f32
+    pub gap: f32
+    pub square: bool
+}
+
+/// The metrics `buttonVariants` gives `size`.
+pub fn ButtonSize.metrics(size: ButtonSize) -> ButtonMetrics {
+    match size {
+        ButtonSize.Default => ButtonMetrics { h: 36.0, pad_x: 16.0, pad_x_icon: 12.0, font_pt: 14.0, icon_pt: 16.0, gap: 8.0, square: false }
+        ButtonSize.Xs => ButtonMetrics { h: 24.0, pad_x: 8.0, pad_x_icon: 6.0, font_pt: 12.0, icon_pt: 12.0, gap: 4.0, square: false }
+        ButtonSize.Sm => ButtonMetrics { h: 32.0, pad_x: 12.0, pad_x_icon: 10.0, font_pt: 14.0, icon_pt: 16.0, gap: 6.0, square: false }
+        ButtonSize.Lg => ButtonMetrics { h: 40.0, pad_x: 24.0, pad_x_icon: 16.0, font_pt: 14.0, icon_pt: 16.0, gap: 8.0, square: false }
+        ButtonSize.Icon => ButtonMetrics { h: 36.0, pad_x: 0.0, pad_x_icon: 0.0, font_pt: 14.0, icon_pt: 16.0, gap: 0.0, square: true }
+        ButtonSize.IconXs => ButtonMetrics { h: 24.0, pad_x: 0.0, pad_x_icon: 0.0, font_pt: 12.0, icon_pt: 12.0, gap: 0.0, square: true }
+        ButtonSize.IconSm => ButtonMetrics { h: 32.0, pad_x: 0.0, pad_x_icon: 0.0, font_pt: 14.0, icon_pt: 16.0, gap: 0.0, square: true }
+        ButtonSize.IconLg => ButtonMetrics { h: 40.0, pad_x: 0.0, pad_x_icon: 0.0, font_pt: 14.0, icon_pt: 16.0, gap: 0.0, square: true }
+    }
+}
+
+/// `<Button>`: sends `msg` when clicked or activated from the keyboard.
+/// For an icon-only size, `label` is the accessible name and `props.icon` is drawn.
+pub fn button<Msg>(mut v: ui.View<Msg>, key: str, label: str, props: ButtonProps, t: Theme, move msg: Msg) {
+    let p = button_paint(t, props.variant)
+    let m = props.size.metrics()
+    let has_icon = props.icon != "" || props.icon_end != ""
+    let pad_x = if has_icon { m.pad_x_icon } else { m.pad_x }
+    let w: ui.Sizing = if m.square { .Fixed { pt: m.h } } else if props.full { .Fill } else { .Hug }
+    let st = v.style(button_style(t, props, p, pad_x))
+    v.row(key, ui.Box { style: st, w, h: .Fixed { pt: m.h }, gap: m.gap, align: .Center, justify: .Center }) { mut v =>
+        if props.disabled {
+            let _ = move msg
+            v.describe(ui.DISABLED, label)
+        } else {
+            v.on_click(move msg)
+            if m.square { v.describe(0u8, label) }
+        }
+        button_inner(mut v, label, props, p, m, t)
+    }
+}
+
+/// The container style shared by every button-shaped control (Button, Toggle, Pagination...).
+pub fn button_style(t: Theme, props: ButtonProps, p: ButtonPaint, pad_x: f32) -> ui.Style {
+    let outline = props.variant is .Outline
+    ui.Style {
+        bg: .Some(p.bg)
+        hover_bg: .Some(p.hover_bg)
+        pressed_bg: .Some(p.pressed_bg)
+        color: .Some(p.fg)
+        hover_color: .Some(p.hover_fg)
+        border_w: if p.border is .Some(_) { 1.0 } else { 0.0 }
+        border: p.border
+        radius: t.radius_md()
+        radii: props.group.radii(t.radius_md())
+        corners: .Rounded
+        pad: ui.Insets.xy(pad_x, 0.0)
+        opacity: if props.disabled { 0.5 } else { 1.0 }
+        shadow_blur: if outline { 2.0 } else { 0.0 }
+        shadow_dy: if outline { 1.0 } else { 0.0 }
+        shadow_alpha: if outline { 0.05 } else { 0.0 }
+    }
+}
+
+/// Icon, label and trailing icon of a button, in the button's ink.
+pub fn button_inner<Msg>(mut v: ui.View<Msg>, label: str, props: ButtonProps, p: ButtonPaint, m: ButtonMetrics, t: Theme) {
+    if props.icon != "" {
+        v.system_symbol("icon", props.icon, m.icon_pt, m.icon_pt, ui.FACE_MEDIUM, .Color { color: p.fg })
+    }
+    if !m.square && label != "" {
+        let label_st = v.style(ui.Style { font: t.font(m.font_pt, ui.FACE_MEDIUM), color: .Some(p.fg), hover_color: .Some(p.hover_fg), inherit_hover: true })
+        line(mut v, "label", label, t.font(m.font_pt, ui.FACE_MEDIUM), label_st)
+    }
+    if props.icon_end != "" {
+        v.system_symbol("icon_end", props.icon_end, m.icon_pt, m.icon_pt, ui.FACE_MEDIUM, .Color { color: p.fg })
+    }
+}

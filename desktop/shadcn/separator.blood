@@ -1,0 +1,16 @@
+/// Separator: port of `components/ui/separator.tsx`.
+namespace shadcn
+
+/// Horizontal `<Separator>`: a 1px `bg-border` rule across the width.
+pub fn separator<Msg>(mut v: ui.View<Msg>, key: str, t: Theme) {
+    let st = v.style(ui.Style { bg: .Some(t.border) })
+    v.rect(key, ui.Box { style: st, w: .Fill, h: .Fixed { pt: 1.0 } })
+    v.decorative()
+}
+
+/// `<Separator orientation="vertical">`: a 1px rule of height `h`.
+pub fn separator_vertical<Msg>(mut v: ui.View<Msg>, key: str, h: f32, t: Theme) {
+    let st = v.style(ui.Style { bg: .Some(t.border) })
+    v.rect(key, ui.Box { style: st, w: .Fixed { pt: 1.0 }, h: .Fixed { pt: h } })
+    v.decorative()
+}

@@ -1,0 +1,62 @@
+namespace tandem
+
+// The FFI boundary only accepts fixed-size buffers allocated here.
+pub extern service Sodium {
+    fn init() -> i32 = "sodium_init"
+    fn random(mut buf: [u8]) = "randombytes_buf"
+    fn clear(mut buf: [u8]) = "sodium_memzero"
+    fn derive(@ptr mut pk: [u8], @ptr mut sk: [u8], @ptr seed: [u8]) -> i32 = "crypto_sign_seed_keypair"
+    fn sign(@ptr mut signature: [u8], mut length: u64, message: [u8], @ptr sk: [u8]) -> i32 = "crypto_sign_detached"
+    fn verify(@ptr signature: [u8], message: [u8], @ptr pk: [u8]) -> i32 = "crypto_sign_verify_detached"
+    fn valid(@ptr pk: [u8]) -> i32 = "crypto_core_ed25519_is_valid_point"
+    fn digest(mut out: [u8], msg: [u8], @ptr key: Option<[u8]>, len: u64) -> i32 = "crypto_generichash"
+}
+
+priv fn valid_host(host: str) -> bool {
+    if host.is_empty() || host.len() > 63 || host.starts_with("-") || host.ends_with("-") { return false }
+    for b in host.chars() {
+        if !(b >= 65 && b <= 90 || b >= 97 && b <= 122 || b >= 48 && b <= 57 || b == 45) { return false }
+    }
+    true
+}
+
+priv fn valid_card(card: str) -> bool {
+    if card.len() < 70 || card.len() > 132 || !card.starts_with("td1.") || card.byte(68) != 46 { return false }
+    for i in 4..68u64 {
+        let b = card.byte(i)
+        if !(b >= 48 && b <= 57 || b >= 97 && b <= 102) { return false }
+    }
+    valid_host(card[69..card.len()])
+}
+
+priv fn valid_key(value: str) -> bool needs { Sodium } {
+    if value.len() != 64 { return false }
+    let pk = std.enc.hex_decode_vec(value) ?? []
+    pk.len() == 32 && std.enc.hex_str(pk) == value && Sodium.valid(pk) == 1
+}
+
+priv fn signed(sk: [u8], body: str) -> str needs { Sodium } fails { std.sys.IoError } {
+    if sk.len() != 64 { fail refused() }
+    let sig = Vec.filled<u8>(64, 0)
+    let n: u64 = 0
+    if Sodium.sign(mut sig, mut n, body, sk) != 0 || n != 64 { fail refused() }
+    "$body|${std.enc.hex_str(sig)}"
+}
+
+priv fn authentic(key: str, body: str, signature: str) -> bool needs { Sodium } {
+    if !valid_key(key) || signature.len() != 128 { return false }
+    let pk = std.enc.hex_decode_vec(key) ?? []
+    let sig = std.enc.hex_decode_vec(signature) ?? []
+    sig.len() == 64 && pk.len() == 32 && Sodium.verify(sig, body, pk) == 0
+}
+
+// Display-only fingerprint. Device possession is proved separately with Ed25519.
+priv fn check_code(mine: str, other: str) -> Option<str> needs { Sodium } {
+    if !valid_card(mine) || !valid_card(other) || !valid_key(other[4..68]) { return .None }
+    if mine[4..68] == other[4..68] { return .None }
+    let first = mine < other
+    let text = if first { "Tandem/pair/v1\n$mine\n$other" } else { "Tandem/pair/v1\n$other\n$mine" }
+    let tag = Vec.filled<u8>(32, 0)
+    if Sodium.digest(mut tag, text, .None, 0) != 0 { return .None }
+    .Some(std.enc.hex_str(tag[0..8]))
+}

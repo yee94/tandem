@@ -1,0 +1,29 @@
+namespace relay
+
+// Test-only IPC worker. A record must be complete before it leaves this process.
+priv fn relay_frames() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let block = std.bytes.Bytes.with_capacity(record.HEADER + record.MAX_BODY)
+    let index: u64 = 0
+    loop {
+        block.clear()
+        while block.len() < record.HEADER {
+            let remaining = record.HEADER - block.len()
+            if std.sys.Stdio.read_in_max(mut block, remaining)? == 0 {
+                if block.is_empty() && index > 0 { return 0 }
+                return 2
+            }
+        }
+        let .Some(n) = record.body_size(block, index) else { return 2 }
+        let end = record.HEADER + n
+        while block.len() < end {
+            let remaining = end - block.len()
+            if std.sys.Stdio.read_in_max(mut block, remaining)? == 0 { return 2 }
+        }
+        std.sys.Stdio.write_out(block)?
+        index += 1
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.SystemStdio } { relay_frames() ?? 3 }
+}

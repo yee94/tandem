@@ -1,0 +1,171 @@
+/// Shared building blocks: typography helpers and the floating-panel primitive that every
+/// shadcn overlay (Popover, DropdownMenu, Tooltip, HoverCard, Select, Combobox...) stands on.
+///
+/// Radix positions floating content with JavaScript after layout. Here it is pure layout: the
+/// panel hangs off a zero-size anchor beside the trigger, so it costs no extra frame, no
+/// measurement pass and no allocation, and never pushes the surrounding layout.
+namespace shadcn
+
+/// Tailwind's breakpoints, which shadcn's responsive classes (`sm:`, `md:`...) are written against.
+pub const SM: f32 = 640.0
+pub const MD: f32 = 768.0
+
+/// Whether the window is narrower than `breakpoint` (`max-sm:` is `below(v, SM)`).
+pub fn below<Msg>(v: ui.View<Msg>, breakpoint: f32) -> bool { v.vp().w < breakpoint }
+
+/// `useIsMobile()`: narrower than `md`, where the sidebar becomes a sheet.
+pub fn is_mobile<Msg>(v: ui.View<Msg>) -> bool { below(v, MD) }
+
+/// `width`, but at most the window less `margin` (`max-w-[calc(100%-2rem)]` is a margin of 32).
+pub fn fit_window<Msg>(v: ui.View<Msg>, width: f32, margin: f32) -> f32 {
+    std.num.min(width, std.num.max(v.vp().w - margin, 0.0))
+}
+
+/// Which edge of the trigger a floating panel opens from (Radix `side`).
+@derive(Copy, Eq, Show)
+pub enum Side { Top, Right, Bottom, Left }
+
+/// Alignment along that edge (Radix `align`).
+@derive(Copy, Eq, Show)
+pub enum Align { Start, Center, End }
+
+/// One line of text in the theme's face.
+pub fn text<Msg>(mut v: ui.View<Msg>, key: str, s: str, t: Theme, size: f32, weight: u8, color: ui.Color) {
+    let f = t.font(size, weight)
+    let st = v.style(ui.Style { font: f, color: .Some(color) })
+    line(mut v, key, s, f, st)
+}
+
+/// One line of text that never wraps or shrinks (`whitespace-nowrap shrink-0`): its box is as
+/// wide as the shaped text.
+pub fn line<Msg>(mut v: ui.View<Msg>, key: str, s: str, font: ui.Font, st: ui.StyleId) {
+    let w = v.measure_text(s, font)
+    v.text_box(key, s, .Fixed { pt: w + 1.0 }, .Hug, st)
+}
+
+/// Wrapped text that fills the width (paragraphs, descriptions).
+pub fn para<Msg>(mut v: ui.View<Msg>, key: str, s: str, t: Theme, size: f32, weight: u8, color: ui.Color) {
+    let st = v.style(ui.Style { font: t.font(size, weight), color: .Some(color) })
+    v.text_box(key, s, .Fill, .Hug, st)
+}
+
+/// A symbol icon (`"chevron.down"`, `"checkmark"`, `"xmark"` ...) tinted `color`.
+pub fn icon<Msg>(mut v: ui.View<Msg>, key: str, symbol: str, size: f32, color: ui.Color) {
+    v.system_symbol(key, symbol, size, size, ui.FACE_MEDIUM, .Color { color })
+}
+
+/// Style of a floating surface (`bg-popover text-popover-foreground rounded-md border shadow-md`).
+pub fn popover_surface(t: Theme, pad: f32) -> ui.Style {
+    ui.Style {
+        overlay: true
+        blocks_input: true
+        bg: .Some(t.popover)
+        color: .Some(t.popover_foreground)
+        border_w: 1.0
+        border: .Some(t.border)
+        radius: t.radius_md()
+        corners: .Rounded
+        pad: ui.Insets.all(pad)
+        shadow_blur: 12.0
+        shadow_dy: 4.0
+        shadow_alpha: if t.dark { 0.4 } else { 0.1 }
+        fade_enter: true
+        fade_exit: true
+    }
+}
+
+/// Placement of a floating panel.
+@derive(Copy)
+pub struct Float {
+    pub side: Side = .Bottom
+    pub align: Align = .Center
+    /// `sideOffset`: gap between trigger and panel.
+    pub offset: f32 = 4.0
+    /// Panel width. Floating panels have a fixed width (`w-72` is 288).
+    pub width: f32 = 288.0
+    /// Close when the pointer goes down outside the panel.
+    pub dismiss_outside: bool = true
+}
+
+/// A catch-all backdrop centered on the anchor and large enough to cover any window. It sends
+/// `on_close` for clicks outside the panel, the way Radix's DismissableLayer does.
+pub fn outside<Msg>(mut v: ui.View<Msg>, move on_close: Msg) {
+    let st = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(ui.Color.clear()) })
+    v.col("outside", ui.Box { w: .Fixed { pt: 0.0 }, h: .Fixed { pt: 0.0 }, justify: .Center, align: .Center }) { mut v =>
+        v.col("scrim", ui.Box { style: st, w: .Fixed { pt: 16384.0 }, h: .Fixed { pt: 16384.0 } }) { mut v =>
+            v.decorative()
+            v.on_click(move on_close)
+        }
+    }
+}
+
+/// Draws `trigger` and, when `open`, a panel floating off its `f.side` edge.
+///
+/// `panel` gets a view inside a fixed-width column of `f.width`; style it with
+/// [[popover_surface]]. Escape and (with `dismiss_outside`) outside clicks send `on_close`.
+pub fn floating<Msg: std.Clone + std.Storable>(
+    mut v: ui.View<Msg>,
+    key: str,
+    open: bool,
+    f: Float,
+    on_close: Msg,
+    trigger: |mut ui.View<Msg>| -> (),
+    panel: |mut ui.View<Msg>| -> (),
+) {
+    let along: ui.Justify = match f.align { Align.Start => .Start, Align.Center => .Center, Align.End => .End }
+    let cross: ui.Align = match f.align { Align.Start => .Start, Align.Center => .Center, Align.End => .End }
+    v.stack(key, ui.Box { w: .Hug, h: .Hug }) { mut v =>
+        trigger(mut v)
+        if !open { return }
+        match f.side {
+            Side.Bottom => v.col("layer", ui.Box { w: .Fill, h: .Fill, justify: .End }) { mut v =>
+                v.row("anchor", ui.Box { w: .Fill, h: .Fixed { pt: 0.0 }, justify: along }) { mut v =>
+                    if f.dismiss_outside { outside(mut v, on_close.clone()) }
+                    let pad = v.style(ui.Style { overlay: true, pad: ui.Insets { left: 0.0, top: f.offset, right: 0.0, bottom: 0.0 } })
+                    v.row("pin", ui.Box { w: .Fixed { pt: 0.0 }, h: .Hug, justify: along }) { mut v =>
+                        v.col("float", ui.Box { style: pad, w: .Fixed { pt: f.width }, h: .Hug }) { mut v =>
+                            v.key(.Escape, ui.Mods {}, on_close.clone())
+                            panel(mut v)
+                        }
+                    }
+                }
+            }
+            Side.Top => v.col("layer", ui.Box { w: .Fill, h: .Fill, justify: .Start }) { mut v =>
+                v.col("anchor", ui.Box { w: .Fill, h: .Fixed { pt: 0.0 }, justify: .End, align: cross }) { mut v =>
+                    if f.dismiss_outside { outside(mut v, on_close.clone()) }
+                    let pad = v.style(ui.Style { overlay: true, pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: f.offset } })
+                    v.row("pin", ui.Box { w: .Fixed { pt: 0.0 }, h: .Hug, justify: along }) { mut v =>
+                        v.col("float", ui.Box { style: pad, w: .Fixed { pt: f.width }, h: .Hug }) { mut v =>
+                            v.key(.Escape, ui.Mods {}, on_close.clone())
+                            panel(mut v)
+                        }
+                    }
+                }
+            }
+            Side.Right => v.row("layer", ui.Box { w: .Fill, h: .Fill, justify: .End }) { mut v =>
+                v.col("anchor", ui.Box { w: .Fixed { pt: 0.0 }, h: .Fill, justify: along }) { mut v =>
+                    if f.dismiss_outside { outside(mut v, on_close.clone()) }
+                    let pad = v.style(ui.Style { overlay: true, pad: ui.Insets { left: f.offset, top: 0.0, right: 0.0, bottom: 0.0 } })
+                    v.col("pin", ui.Box { w: .Hug, h: .Fixed { pt: 0.0 }, justify: along }) { mut v =>
+                        v.col("float", ui.Box { style: pad, w: .Fixed { pt: f.width + f.offset }, h: .Hug }) { mut v =>
+                            v.key(.Escape, ui.Mods {}, on_close.clone())
+                            panel(mut v)
+                        }
+                    }
+                }
+            }
+            Side.Left => v.row("layer", ui.Box { w: .Fill, h: .Fill, justify: .Start }) { mut v =>
+                v.col("anchor", ui.Box { w: .Fixed { pt: 0.0 }, h: .Fill, justify: along, align: .End }) { mut v =>
+                    if f.dismiss_outside { outside(mut v, on_close.clone()) }
+                    let pad = v.style(ui.Style { overlay: true, pad: ui.Insets { left: 0.0, top: 0.0, right: f.offset, bottom: 0.0 } })
+                    v.col("pin", ui.Box { w: .Hug, h: .Fixed { pt: 0.0 }, justify: along, align: .End }) { mut v =>
+                        v.col("float", ui.Box { style: pad, w: .Fixed { pt: f.width + f.offset }, h: .Hug }) { mut v =>
+                            v.key(.Escape, ui.Mods {}, on_close.clone())
+                            panel(mut v)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

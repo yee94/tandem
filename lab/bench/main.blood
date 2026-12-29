@@ -1,0 +1,384 @@
+namespace lab
+
+priv const DEMO_WARMUP: u64 = 16
+priv const DEMO_FRAMES: u64 = 120
+priv const BENCH_WARMUP: u64 = 64
+priv const BENCH_FRAMES: u64 = 1000
+
+priv const RELAY_READ_TIMEOUT_NS: u64 = 2_000_000_000
+priv const RELAY_DEMO_TIMEOUT_NS: u64 = 10_000_000_000
+priv const RELAY_BENCH_TIMEOUT_NS: u64 = 30_000_000_000
+
+priv struct RunStats {
+    frames: u64
+    raw_bytes: u64
+    delta_bytes: u64
+    wire_bytes: u64
+    no_gen_total_ns: u64
+    no_gen_p50_ns: u64
+    no_gen_p95_ns: u64
+    no_gen_p99_ns: u64
+    with_gen_total_ns: u64
+    with_gen_p50_ns: u64
+    with_gen_p95_ns: u64
+    with_gen_p99_ns: u64
+}
+
+priv fn eprint_err(text: str) -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln(text)
+    1
+}
+
+priv fn valid_run_counts(warmup: u64, measured: u64) -> bool {
+    measured > 0 && warmup <= record.MAX_COUNT && measured <= record.MAX_COUNT - warmup
+}
+
+priv fn percentile_sorted(sorted: [u64], pct: u64) -> u64 {
+    if sorted.is_empty() { return 0 }
+    let n = sorted.len()
+    let rank = (n * pct + 99) / 100
+    let idx = if rank == 0 { 0 } else if rank >= n { n - 1 } else { rank - 1 }
+    sorted[idx]
+}
+
+priv fn build_stats(
+    measured: u64,
+    raw_bytes: u64,
+    delta_bytes: u64,
+    wire_bytes: u64,
+    no_gen_total_ns: u64,
+    with_gen_total_ns: u64,
+    mut no_gen_ns: Vec<u64>,
+    mut with_gen_ns: Vec<u64>,
+) -> RunStats {
+    std.slice.sort_u64(mut no_gen_ns.view_of_mut())
+    std.slice.sort_u64(mut with_gen_ns.view_of_mut())
+    RunStats {
+        frames: measured,
+        raw_bytes,
+        delta_bytes,
+        wire_bytes,
+        no_gen_total_ns,
+        no_gen_p50_ns: percentile_sorted(no_gen_ns, 50),
+        no_gen_p95_ns: percentile_sorted(no_gen_ns, 95),
+        no_gen_p99_ns: percentile_sorted(no_gen_ns, 99),
+        with_gen_total_ns,
+        with_gen_p50_ns: percentile_sorted(with_gen_ns, 50),
+        with_gen_p95_ns: percentile_sorted(with_gen_ns, 95),
+        with_gen_p99_ns: percentile_sorted(with_gen_ns, 99),
+    }
+}
+
+priv fn format_tenths(scaled: u64) -> str {
+    "${scaled / 10}.${scaled % 10}"
+}
+
+priv fn format_fps(frame_count: u64, total_ns: u64) -> str {
+    if total_ns == 0 { return "0.0" }
+    let num = frame_count * 10_000_000_000
+    format_tenths((num + total_ns / 2) / total_ns)
+}
+
+priv fn format_mb_s(byte_count: u64, total_ns: u64) -> str {
+    if total_ns == 0 { return "0.0" }
+    let num = byte_count * 10_000
+    format_tenths((num + total_ns / 2) / total_ns)
+}
+
+priv fn format_kb(byte_count: u64) -> str {
+    let scaled = (byte_count * 10 + 512) / 1024
+    format_tenths(scaled)
+}
+
+priv fn format_us_rounded(ns: u64) -> u64 {
+    (ns + 500) / 1000
+}
+
+priv fn target_os_name() -> str {
+    match std.os.target() {
+        .MacOs => "macos",
+        .Linux => "linux",
+        .Windows => "windows",
+        .Wasm => "wasm",
+    }
+}
+
+priv fn run_memory(warmup: u64, measured: u64) -> Option<RunStats> needs { Aead } {
+    if !valid_run_counts(warmup, measured) { return .None }
+    let key = Vec.filled<u8>(32, 0)
+    Aead.random(mut key)
+    defer Aead.clear(mut key)
+
+    let prev_enc = Vec.filled<u8>(frames.FRAME_BYTES, 0)
+    let prev_dec = Vec.filled<u8>(frames.FRAME_BYTES, 0)
+    let no_gen_ns = Vec.with_capacity<u64>(measured)
+    let with_gen_ns = Vec.with_capacity<u64>(measured)
+    let no_gen_total_ns: u64 = 0
+    let with_gen_total_ns: u64 = 0
+    let raw_bytes: u64 = 0
+    let delta_bytes: u64 = 0
+    let wire_bytes: u64 = 0
+
+    let total = warmup + measured
+    for seq in 0..total {
+        let t0 = std.perf.now_ns()
+        let cur = frames.sample(seq)
+        let t1 = std.perf.now_ns()
+
+        let delta = frames.encode(prev_enc, cur)
+        if delta.is_empty() { return .None }
+        let .Some(wire) = seal(key, seq, delta) else { return .None }
+        let .Some(plain) = unseal(key, seq, wire) else { return .None }
+        let .Some(decoded) = frames.decode(prev_dec, plain) else { return .None }
+        if !std.bytes.eq(decoded, cur) { return .None }
+
+        let t2 = std.perf.now_ns()
+        if seq >= warmup {
+            let dt_pipe = if t2 >= t1 { t2 - t1 } else { 0 }
+            let dt_total = if t2 >= t0 { t2 - t0 } else { 0 }
+            no_gen_ns.push(dt_pipe)
+            with_gen_ns.push(dt_total)
+            no_gen_total_ns += dt_pipe
+            with_gen_total_ns += dt_total
+            raw_bytes += cur.len()
+            delta_bytes += delta.len()
+            wire_bytes += wire.len()
+        }
+        prev_enc = move cur
+        prev_dec = move decoded
+    }
+
+    .Some(build_stats(
+        measured,
+        raw_bytes,
+        delta_bytes,
+        wire_bytes,
+        no_gen_total_ns,
+        with_gen_total_ns,
+        mut no_gen_ns,
+        mut with_gen_ns,
+    ))
+}
+
+priv fn read_exact_within(
+    mut child: std.sys.IoChild,
+    mut buf: std.bytes.Bytes,
+    want: u64,
+    timeout_ns: u64,
+) -> bool {
+    buf.clear()
+    let start = std.perf.now_ns()
+    while buf.len() < want {
+        let now = std.perf.now_ns()
+        let elapsed = if now >= start { now - start } else { 0 }
+        if elapsed >= timeout_ns { return false }
+        let rem = timeout_ns - elapsed
+        let res: Result<u64, std.sys.IoError> = try child.read_stdout_within(mut buf, rem)
+        let .Ok(n) = res else { return false }
+        if n == 0 { return false }
+    }
+    buf.len() == want
+}
+
+priv fn run_relay_cmd(
+    cmd: std.sys.Command,
+    warmup: u64,
+    measured: u64,
+    read_timeout_ns: u64,
+) -> Option<RunStats> needs { Aead, std.sys.Process } {
+    if !valid_run_counts(warmup, measured) { return .None }
+    let key = Vec.filled<u8>(32, 0)
+    Aead.random(mut key)
+    defer Aead.clear(mut key)
+
+    let opts = std.sys.SpawnOptions {
+        stdin: .Pipe,
+        stdout: .Capture,
+        stderr: .Null,
+        own_group: true,
+        reset_sigpipe: true,
+    }
+    let spawned: Result<std.sys.IoChild, std.sys.IoError> = try std.sys.spawn_io(cmd, opts)
+    let .Ok(child) = spawned else { return .None }
+
+    let prev_enc = Vec.filled<u8>(frames.FRAME_BYTES, 0)
+    let prev_dec = Vec.filled<u8>(frames.FRAME_BYTES, 0)
+    let recv = std.bytes.Bytes.with_capacity(record.HEADER + record.MAX_BODY)
+    let no_gen_ns = Vec.with_capacity<u64>(measured)
+    let with_gen_ns = Vec.with_capacity<u64>(measured)
+    let no_gen_total_ns: u64 = 0
+    let with_gen_total_ns: u64 = 0
+    let raw_bytes: u64 = 0
+    let delta_bytes: u64 = 0
+    let wire_bytes: u64 = 0
+
+    let total = warmup + measured
+    for seq in 0..total {
+        let t0 = std.perf.now_ns()
+        let cur = frames.sample(seq)
+        let t1 = std.perf.now_ns()
+
+        let delta = frames.encode(prev_enc, cur)
+        if delta.is_empty() {
+            std.sys.IoChild.abort(move child)
+            return .None
+        }
+        let .Some(wire) = seal(key, seq, delta) else {
+            std.sys.IoChild.abort(move child)
+            return .None
+        }
+        let wrote: Result<(), std.sys.IoError> = try child.write_all(wire)
+        if wrote.is_err() {
+            std.sys.IoChild.abort(move child)
+            return .None
+        }
+        if !read_exact_within(mut child, mut recv, wire.len(), read_timeout_ns) {
+            std.sys.IoChild.abort(move child)
+            return .None
+        }
+        let .Some(plain) = unseal(key, seq, recv) else {
+            std.sys.IoChild.abort(move child)
+            return .None
+        }
+        let .Some(decoded) = frames.decode(prev_dec, plain) else {
+            std.sys.IoChild.abort(move child)
+            return .None
+        }
+        if !std.bytes.eq(decoded, cur) {
+            std.sys.IoChild.abort(move child)
+            return .None
+        }
+
+        let t2 = std.perf.now_ns()
+        if seq >= warmup {
+            let dt_pipe = if t2 >= t1 { t2 - t1 } else { 0 }
+            let dt_total = if t2 >= t0 { t2 - t0 } else { 0 }
+            no_gen_ns.push(dt_pipe)
+            with_gen_ns.push(dt_total)
+            no_gen_total_ns += dt_pipe
+            with_gen_total_ns += dt_total
+            raw_bytes += cur.len()
+            delta_bytes += delta.len()
+            wire_bytes += wire.len()
+        }
+        prev_enc = move cur
+        prev_dec = move decoded
+    }
+
+    let closed: Result<std.sys.Exit, std.sys.IoError> = try std.sys.IoChild.close_exit(move child)
+    let .Ok(exit) = closed else { return .None }
+    if !(exit is .Code { code: 0 }) { return .None }
+
+    .Some(build_stats(
+        measured,
+        raw_bytes,
+        delta_bytes,
+        wire_bytes,
+        no_gen_total_ns,
+        with_gen_total_ns,
+        mut no_gen_ns,
+        mut with_gen_ns,
+    ))
+}
+
+priv fn run_relay(
+    relay_path: str,
+    warmup: u64,
+    measured: u64,
+    read_timeout_ns: u64,
+    process_timeout_ns: u64,
+) -> Option<RunStats> needs { Aead, std.sys.Process } {
+    if !relay_path.starts_with("/") { return .None }
+    let cmd = std.sys.command(relay_path)
+    cmd.timeout_ns = process_timeout_ns
+    run_relay_cmd(cmd, warmup, measured, read_timeout_ns)
+}
+
+priv fn sibling_relay_path() -> Option<str> needs { std.sys.Process } {
+    let self_res: Result<str, std.sys.IoError> = try std.sys.Process.self_path()
+    let .Ok(self_exe) = self_res else { return .None }
+    let base = std.path.parent(self_exe) ?? ""
+    if !base.starts_with("/") { return .None }
+    .Some("$base/tandem-relay")
+}
+
+priv fn format_demo_line(mem: RunStats, rel: RunStats) -> str {
+    let mem_us = format_us_rounded(mem.no_gen_p50_ns)
+    let rel_us = format_us_rounded(rel.no_gen_p50_ns)
+    let rel_gen_us = format_us_rounded(rel.with_gen_p50_ns)
+    let wire_kb = format_kb(rel.wire_bytes)
+    "本地合成帧回路通过：320x180 校验 ${rel.frames} 帧，内存 p50 ${mem_us}us / 管道 p50 ${rel_us}us（含生成 ${rel_gen_us}us），管道传输 ${wire_kb}KB。"
+}
+
+priv fn format_bench_row(
+    mode: str,
+    scope: str,
+    s: RunStats,
+    total_ns: u64,
+    p50_ns: u64,
+    p95_ns: u64,
+    p99_ns: u64,
+) -> str {
+    let fps = format_fps(s.frames, total_ns)
+    let raw_mb_s = format_mb_s(s.raw_bytes, total_ns)
+    let wire_mb_s = format_mb_s(s.wire_bytes, total_ns)
+    "mode=$mode scope=$scope frames=${s.frames} raw_bytes=${s.raw_bytes} delta_bytes=${s.delta_bytes} wire_bytes=${s.wire_bytes} total_ns=$total_ns p50_ns=$p50_ns p95_ns=$p95_ns p99_ns=$p99_ns fps=$fps raw_mb_s=$raw_mb_s wire_mb_s=$wire_mb_s"
+}
+
+priv fn format_bench_report(warmup: u64, mem: RunStats, rel: RunStats) -> str {
+    let out = std.bytes.Bytes.with_capacity(1024)
+    out.push_str("tandem_lab_bench os=${target_os_name()} frame=${frames.WIDTH}x${frames.HEIGHT}x${frames.CHANNELS} frame_bytes=${frames.FRAME_BYTES} warmup=$warmup frames=${mem.frames} max_count=${record.MAX_COUNT} boundary=local_synthetic_no_network\n")
+    out.push_str(format_bench_row("memory", "no_gen", mem, mem.no_gen_total_ns, mem.no_gen_p50_ns, mem.no_gen_p95_ns, mem.no_gen_p99_ns))
+    out.push_byte('\n')
+    out.push_str(format_bench_row("memory", "with_gen", mem, mem.with_gen_total_ns, mem.with_gen_p50_ns, mem.with_gen_p95_ns, mem.with_gen_p99_ns))
+    out.push_byte('\n')
+    out.push_str(format_bench_row("relay", "no_gen", rel, rel.no_gen_total_ns, rel.no_gen_p50_ns, rel.no_gen_p95_ns, rel.no_gen_p99_ns))
+    out.push_byte('\n')
+    out.push_str(format_bench_row("relay", "with_gen", rel, rel.with_gen_total_ns, rel.with_gen_p50_ns, rel.with_gen_p95_ns, rel.with_gen_p99_ns))
+    out.push_byte('\n')
+    out.into_str_lossy()
+}
+
+priv fn run_cli(args: Vec<str>) -> u8 needs { Aead, std.sys.Stdio, std.sys.Process } fails { std.sys.IoError } {
+    let bench_mode = if args.is_empty() {
+        false
+    } else if args.len() == 1 && (args.get_cloned(0) ?? "") == "--bench" {
+        true
+    } else {
+        return eprint_err("参数无效，仅支持无参数或 --bench。")
+    }
+
+    let .Some(relay_path) = sibling_relay_path() else {
+        return eprint_err("无法定位同目录 tandem-relay。")
+    }
+
+    if bench_mode {
+        let .Some(mem) = run_memory(BENCH_WARMUP, BENCH_FRAMES) else {
+            return eprint_err("内存合成帧基准验证失败。")
+        }
+        let .Some(rel) = run_relay(relay_path, BENCH_WARMUP, BENCH_FRAMES, RELAY_READ_TIMEOUT_NS, RELAY_BENCH_TIMEOUT_NS) else {
+            return eprint_err("管道合成帧基准验证失败，请确认同目录存在 tandem-relay。")
+        }
+        std.sys.Stdio.write_out(format_bench_report(BENCH_WARMUP, mem, rel))?
+        0
+    } else {
+        let .Some(mem) = run_memory(DEMO_WARMUP, DEMO_FRAMES) else {
+            return eprint_err("内存合成帧验证失败。")
+        }
+        let .Some(rel) = run_relay(relay_path, DEMO_WARMUP, DEMO_FRAMES, RELAY_READ_TIMEOUT_NS, RELAY_DEMO_TIMEOUT_NS) else {
+            return eprint_err("管道合成帧验证失败，请确认同目录存在 tandem-relay。")
+        }
+        let line = format_demo_line(mem, rel)
+        std.sys.Stdio.write_out("$line\n")?
+        0
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.SystemStdio, std.sys.SystemProcess, std.sys.SystemEnv, Aead } {
+        if Aead.init() < 0 { return eprint_err("无法初始化系统密码库。") }
+        run_cli(std.os.args()) catch {
+            std.sys.IoError { .. } => eprint_err("标准输出写入失败。")
+        }
+    }
+}

@@ -1,0 +1,112 @@
+/// Tandem macOS 桌面端主入口。
+/// 使用 Blood 官方 `ui.app.Runner` 驱动原生窗口与剪贴板，所有系统、账号与配对动作均委托给同目录 `tandem` CLI。
+namespace tandem_ui
+
+priv const WINDOW_TITLE: str = "Tandem"
+priv const INITIAL_W: f32 = 920.0
+priv const INITIAL_H: f32 = 800.0
+priv const MIN_W: f32 = 740.0
+priv const MIN_H: f32 = 580.0
+priv const SCENE_CAPACITY: u64 = 1280u64
+
+priv fn window_spec(theme: ui.tokens.Theme) -> ui.app.WindowSpec {
+    ui.app.WindowSpec {
+        kind: .Standard {
+            initial_size: ui.Size { w: INITIAL_W, h: INITIAL_H }
+            min: .Some(ui.Size { w: MIN_W, h: MIN_H })
+        }
+        theme
+        capacity: SCENE_CAPACITY
+    }
+}
+
+priv fn take_pending(mut s: AppState) -> PendingAction {
+    std.mem.replace(mut s.pending, .None)
+}
+
+priv fn flush_pending(
+    mut r: ui.app.Runner<ui.app.Main, Msg>,
+    mut s: AppState,
+) -> bool needs { ui.WindowHost, std.sys.Process, std.sys.Fs } {
+    let action = take_pending(mut s)
+    match move action {
+        .None => false
+        .CopyIdentity { card } => {
+            let copied = false
+            let _ = r.with_window(ui.app.MAIN) { mut w =>
+                copied = w.clipboard_write(card)
+            }
+            apply_copy_result(mut s, copied)
+            true
+        }
+        .PasteIntoLoginField => {
+            let pasted: Option<str> = .None
+            let _ = r.with_window(ui.app.MAIN) { mut w =>
+                pasted = w.clipboard_read()
+            }
+            apply_paste_login_result(mut s, pasted)
+            true
+        }
+        .PasteIntoPairField => {
+            let pasted: Option<str> = .None
+            let _ = r.with_window(ui.app.MAIN) { mut w =>
+                pasted = w.clipboard_read()
+            }
+            apply_paste_pair_result(mut s, pasted)
+            true
+        }
+        other => {
+            execute_cli_action(mut s, move other)
+            true
+        }
+    }
+}
+
+priv fn run_desktop() -> u8 needs { ui.WindowHost, std.sys.Process, std.sys.Fs } {
+    let r = ui.app.Runner.open<ui.app.Main, Msg>()
+    defer r.close()
+
+    let state = AppState.initial()
+    let opened = false
+
+    // 启动前先同步拉取一次本机配对卡、账号状态与本地已配对清单，确保首帧即展示真实状态或明确错误。
+    let initial_action = take_pending(mut state)
+    execute_cli_action(mut state, move initial_action)
+
+    while r.next(
+        mut state,
+        |s, mut sh| {
+            sh.window_with(ui.app.MAIN, WINDOW_TITLE, window_spec(s.theme))
+        },
+        |_wid, s, mut v| {
+            draw_app(s, mut v)
+        },
+        |mut s, move msg, mut cmds| {
+            reduce(mut s, move msg, mut cmds)
+        },
+    ) {
+        if !opened {
+            if !r.is_open(ui.app.MAIN) {
+                return 2u8
+            }
+            opened = true
+            state.light_art = attach_art(mut r, false)
+            state.dark_art = attach_art(mut r, true)
+            r.invalidate(ui.app.MAIN)
+            r.wake_now()
+        }
+        if flush_pending(mut r, mut state) {
+            r.invalidate(ui.app.MAIN)
+            r.wake_now()
+        }
+    }
+    0u8
+}
+
+pub fn main() -> u8 {
+    provide { ui.WindowHost } {
+        provide { std.sys.SystemFs, std.sys.SystemProcess } {
+            run_desktop()
+        }
+    }
+}

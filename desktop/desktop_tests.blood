@@ -1,0 +1,462 @@
+/// Tandem macOS 桌面端单元测试：覆盖卡校验、登录参数校验、相邻 CLI 绝对路径与参数数组调用、状态机以及无头 UI 渲染。
+namespace tandem_ui
+
+priv const SAMPLE_LOCAL_KEY: str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+priv const SAMPLE_PEER_KEY: str = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"
+priv const SAMPLE_SERVER_PIN: str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+priv const SAMPLE_LOCAL_CARD: str = "td1.0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef.mac-local"
+priv const SAMPLE_PEER_CARD: str = "td1.fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210.studio-mini"
+priv const SAMPLE_EXE_PATH: str = "/opt/tandem/build/tandem-ui"
+priv const SAMPLE_CLI_PATH: str = "/opt/tandem/build/tandem"
+
+priv fn ok_output(stdout: str) -> std.sys.Output {
+    std.sys.Output {
+        status: .Code { code: 0u8 }
+        stdout: stdout.clone()
+        stderr: ""
+        timed_out: false
+        elapsed_ms: 1u64
+    }
+}
+
+priv fn err_output(code: u8, stderr: str) -> std.sys.Output {
+    std.sys.Output {
+        status: .Code { code }
+        stdout: ""
+        stderr: stderr.clone()
+        timed_out: false
+        elapsed_ms: 1u64
+    }
+}
+
+priv layer MockLoggedInProcess: std.sys.Process {
+    fn run_status(cmd: std.sys.Command) -> std.sys.Output fails { std.sys.IoError } {
+        if cmd.program != SAMPLE_CLI_PATH {
+            fail std.sys.IoError { kind: .NotFound, path: cmd.program.clone() }
+        }
+        if cmd.args.is_empty() {
+            return err_output(2u8, "missing subcommand")
+        }
+        let sub = cmd.args[0u64]
+        if sub == "identity" && cmd.args.len() == 1u64 {
+            return ok_output("$SAMPLE_LOCAL_CARD\n")
+        }
+        if sub == "whoami" && cmd.args.len() == 1u64 {
+            return ok_output("alice@example\n")
+        }
+        if sub == "list" && cmd.args.len() == 1u64 {
+            return ok_output("$SAMPLE_PEER_CARD\n")
+        }
+        if sub == "login" && cmd.args.len() == 3u64 {
+            if cmd.args[1u64] == "https://tandem.example" && cmd.args[2u64] == SAMPLE_SERVER_PIN {
+                return ok_output("alice@example\n")
+            }
+            return err_output(1u8, "server pin mismatch")
+        }
+        if sub == "pair" && cmd.args.len() == 2u64 && cmd.args[1u64] == SAMPLE_PEER_CARD {
+            return ok_output("paired\n")
+        }
+        if sub == "check" && cmd.args.len() == 2u64 && cmd.args[1u64] == SAMPLE_PEER_CARD {
+            return ok_output("482-917\n")
+        }
+        if sub == "desktop" && cmd.args.len() == 2u64 && cmd.args[1u64] == SAMPLE_PEER_CARD {
+            return ok_output("handed off to Screen Sharing\n")
+        }
+        if sub == "forget" && cmd.args.len() == 2u64 && cmd.args[1u64] == SAMPLE_PEER_CARD {
+            return ok_output("")
+        }
+        if sub == "logout" && cmd.args.len() == 1u64 {
+            return ok_output("")
+        }
+        if sub == "demo" && cmd.args.len() == 1u64 {
+            return ok_output("frames=60 320x180 encode=0.42ms decode=0.18ms ratio=4.8x\n")
+        }
+        err_output(1u8, "unexpected args")
+    }
+    fn self_path() -> str fails { std.sys.IoError } { SAMPLE_EXE_PATH }
+    fn pid() -> u32 { 42u32 }
+    fn kill(_pid: u64, _sig: i32) fails { std.os.Errno } {}
+    fn ignore_sigpipe() {}
+    fn exit(_code: u8) {}
+}
+
+priv layer MockLoggedOutProcess: std.sys.Process {
+    fn run_status(cmd: std.sys.Command) -> std.sys.Output fails { std.sys.IoError } {
+        if cmd.program != SAMPLE_CLI_PATH {
+            fail std.sys.IoError { kind: .NotFound, path: cmd.program.clone() }
+        }
+        if cmd.args.is_empty() {
+            return err_output(2u8, "missing subcommand")
+        }
+        let sub = cmd.args[0u64]
+        if sub == "identity" {
+            return ok_output("$SAMPLE_LOCAL_CARD\n")
+        }
+        if sub == "whoami" {
+            return err_output(1u8, "not logged in")
+        }
+        if sub == "list" {
+            return ok_output("")
+        }
+        if sub == "pair" || sub == "desktop" || sub == "check" {
+            return err_output(1u8, "account login required")
+        }
+        if sub == "demo" {
+            return ok_output("frames=60 320x180 local-only ok\n")
+        }
+        err_output(1u8, "rejected")
+    }
+    fn self_path() -> str fails { std.sys.IoError } { SAMPLE_EXE_PATH }
+    fn pid() -> u32 { 43u32 }
+    fn kill(_pid: u64, _sig: i32) fails { std.os.Errno } {}
+    fn ignore_sigpipe() {}
+    fn exit(_code: u8) {}
+}
+
+priv layer MockFailingProcess: std.sys.Process {
+    fn run_status(cmd: std.sys.Command) -> std.sys.Output fails { std.sys.IoError } {
+        let sub = if cmd.args.is_empty() { "" } else { cmd.args[0u64] }
+        if sub == "demo" {
+            return ok_output("   \n\n")
+        }
+        if sub == "list" {
+            return ok_output("bad-card-line\n")
+        }
+        if sub == "desktop" {
+            fail std.sys.IoError { kind: .TimedOut, path: cmd.program.clone() }
+        }
+        err_output(1u8, "different account")
+    }
+    fn self_path() -> str fails { std.sys.IoError } { SAMPLE_EXE_PATH }
+    fn pid() -> u32 { 44u32 }
+    fn kill(_pid: u64, _sig: i32) fails { std.os.Errno } {}
+    fn ignore_sigpipe() {}
+    fn exit(_code: u8) {}
+}
+
+priv fn seed_mock_cli_fs() needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("/opt/tandem/build")?
+    std.sys.write_text(SAMPLE_EXE_PATH, "")?
+    std.sys.write_text(SAMPLE_CLI_PATH, "")?
+}
+
+test "parse_card accepts valid short-host cards and trims whitespace" {
+    let res = parse_card("  $SAMPLE_PEER_CARD\n")
+    assert(res is .Ok(_))
+    if res is .Ok(card) {
+        assert(card.raw == SAMPLE_PEER_CARD)
+        assert(card.key_hex == SAMPLE_PEER_KEY)
+        assert(card.host == "studio-mini")
+    }
+    assert(short_fingerprint(SAMPLE_LOCAL_KEY) == "01234567 89ab · … · 89abcdef")
+}
+
+test "parse_card rejects malformed cards strictly" {
+    assert(parse_card("   ") == .Err(.Empty))
+    assert(parse_card("td2.$SAMPLE_LOCAL_KEY.mac") == .Err(.BadPrefix))
+    assert(parse_card("td1.abcd.mac") == .Err(.BadKeyLength))
+    let upper_key = "A123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    assert(parse_card("td1.$upper_key.mac") == .Err(.BadKeyChar))
+    assert(parse_card("td1.$SAMPLE_LOCAL_KEY.") == .Err(.MissingHost))
+    assert(parse_card("td1.$SAMPLE_LOCAL_KEY.mac.local") == .Err(.HostNotShort))
+    assert(parse_card("td1.$SAMPLE_LOCAL_KEY.-mac") == .Err(.HostEdgeHyphen))
+    assert(parse_card("td1.$SAMPLE_LOCAL_KEY.mac-") == .Err(.HostEdgeHyphen))
+    assert(parse_card("td1.$SAMPLE_LOCAL_KEY.mac_1") == .Err(.BadHostChar))
+    let host64 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    assert(parse_card("td1.$SAMPLE_LOCAL_KEY.$host64") == .Err(.HostTooLong))
+}
+
+test "parse_login_input requires exact two whitespace-separated https url and 64-hex pin" {
+    let ok = parse_login_input("  https://tandem.example:8443/api   $SAMPLE_SERVER_PIN  ")
+    assert(ok == .Ok(LoginArgs { url: "https://tandem.example:8443/api", pin: SAMPLE_SERVER_PIN }))
+
+    assert(parse_login_input("   ") == .Err(.Empty))
+    assert(parse_login_input("https://tandem.example") == .Err(.MissingPin))
+    assert(parse_login_input("https://tandem.example $SAMPLE_SERVER_PIN extra") == .Err(.ExtraArgs))
+    assert(parse_login_input("http://tandem.example $SAMPLE_SERVER_PIN") == .Err(.BadUrlScheme))
+    assert(parse_login_input("https:// $SAMPLE_SERVER_PIN") == .Err(.BadUrlHost))
+    assert(parse_login_input("https://tandem.example deadbeef") == .Err(.BadPinLength))
+    let upper_pin = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+    assert(parse_login_input("https://tandem.example $upper_pin") == .Err(.BadPinChar))
+}
+
+test "sibling CLI path resolution enforces absolute path without shell" {
+    assert(sibling_cli_path_from_exe("/opt/tandem/build/tandem-ui") == .Ok("/opt/tandem/build/tandem"))
+    assert(sibling_cli_path_from_exe("/opt/tandem/a/../build/tandem-ui") == .Ok("/opt/tandem/build/tandem"))
+    assert(sibling_cli_path_from_exe("build/tandem-ui") is .Err(.NotAbsolute { .. }))
+    assert(sibling_cli_path_from_exe("") is .Err(.ResolveSelf { .. }))
+
+    let rel_cmd = build_cli_command("tandem", ["identity"], 1000u64)
+    assert(rel_cmd is .Err(.NotAbsolute { .. }))
+    let abs_cmd = build_cli_command(SAMPLE_CLI_PATH, ["pair", SAMPLE_PEER_CARD], 5000u64)
+    assert(abs_cmd is .Ok(_))
+    if abs_cmd is .Ok(c) {
+        assert(c.program == SAMPLE_CLI_PATH)
+        assert(c.args.len() == 2u64)
+        assert(c.args[0u64] == "pair")
+        assert(c.args[1u64] == SAMPLE_PEER_CARD)
+    }
+}
+
+test "missing sibling CLI reports explicit MissingBinary error" {
+    provide { std.sys.MemFs } {
+        provide { MockLoggedInProcess } {
+            let s = AppState.initial()
+            execute_refresh(mut s)
+            assert(s.cli_path is .None)
+            assert(s.cli_error is .Some(_))
+            assert(s.identity is .None)
+            assert(s.notice is .Some(_))
+            if s.notice is .Some(n) {
+                assert(n.tone == .Danger)
+                assert(n.detail.contains(SAMPLE_CLI_PATH))
+            }
+        }
+    }
+}
+
+test "full logged-in CLI workflow updates account, identity, peers, check code, desktop, demo, and logout" {
+    provide { std.sys.MemFs } {
+        seed_mock_cli_fs()?
+        provide { MockLoggedInProcess } {
+            let s = AppState.initial()
+            execute_refresh(mut s)
+            assert(s.cli_path == .Some(SAMPLE_CLI_PATH))
+            assert(s.account == .Some("alice@example"))
+            assert(s.identity is .Some(_))
+            assert(s.peers.len() == 1u64)
+
+            // 核对同账号短码
+            let cmds = ui.Cmds.new<Msg>()
+            reduce(mut s, .CheckPeer { index: 0u64 }, mut cmds)
+            let act_check = std.mem.replace(mut s.pending, .None)
+            execute_cli_action(mut s, move act_check)
+            assert(s.last_check_code == .Some("482-917"))
+
+            // 交接系统屏幕共享
+            reduce(mut s, .OpenDesktop { index: 0u64 }, mut cmds)
+            let act_desktop = std.mem.replace(mut s.pending, .None)
+            execute_cli_action(mut s, move act_desktop)
+            assert(s.notice is .Some(_))
+            if s.notice is .Some(n) {
+                assert(n.tone == .Ok)
+                assert(n.detail.contains("独立完成认证"))
+            }
+
+            // 本地合成桌面基准
+            reduce(mut s, .RunDemo, mut cmds)
+            let act_demo = std.mem.replace(mut s.pending, .None)
+            execute_cli_action(mut s, move act_demo)
+            assert(s.demo_runs == 1u64)
+            assert(s.demo_result == .Some("frames=60 320x180 encode=0.42ms decode=0.18ms ratio=4.8x"))
+
+            // 登出确认与执行
+            reduce(mut s, .RequestLogout, mut cmds)
+            assert(s.modal is .ConfirmLogout)
+            reduce(mut s, .ConfirmLogoutSubmit, mut cmds)
+            assert(s.modal is .None)
+            let act_logout = std.mem.replace(mut s.pending, .None)
+            assert(act_logout == .Logout)
+            execute_cli_action(mut s, move act_logout)
+            assert(s.last_check_code is .None)
+        }
+    }
+}
+
+test "logged-out startup keeps offline identity and demo working while CLI rejects pair and desktop" {
+    provide { std.sys.MemFs } {
+        seed_mock_cli_fs()?
+        provide { MockLoggedOutProcess } {
+            let s = AppState.initial()
+            execute_refresh(mut s)
+            assert(s.identity is .Some(_))
+            assert(s.account is .None)
+            assert(s.account_error is .Some(_))
+            assert(s.peers.is_empty())
+
+            // 未登录时尝试配对，CLI 强校验返回显式失败
+            execute_cli_action(mut s, .Pair { card: SAMPLE_PEER_CARD })
+            assert(s.notice is .Some(_))
+            if s.notice is .Some(n) {
+                assert(n.tone == .Danger)
+                assert(n.detail.contains("account login required"))
+            }
+
+            // 离线合成桌面基准依然可用
+            execute_cli_action(mut s, .RunDemo)
+            assert(s.demo_result == .Some("frames=60 320x180 local-only ok"))
+        }
+    }
+}
+
+test "CLI errors, timeouts, empty demo, and malformed list fail explicitly" {
+    provide { std.sys.MemFs } {
+        seed_mock_cli_fs()?
+        provide { MockFailingProcess } {
+            let list_res = cli_list(SAMPLE_CLI_PATH)
+            assert(list_res is .Err(.BadOutput { .. }))
+
+            let demo_res = cli_demo(SAMPLE_CLI_PATH)
+            assert(demo_res is .Err(.BadOutput { .. }))
+
+            let desktop_res = cli_desktop(SAMPLE_CLI_PATH, SAMPLE_PEER_CARD)
+            assert(desktop_res is .Err(.TimedOut { .. }))
+
+            let pair_res = cli_pair(SAMPLE_CLI_PATH, SAMPLE_PEER_CARD)
+            assert(pair_res is .Err(.NonZero { .. }))
+        }
+    }
+}
+
+test "pair trust confirmation requires explicit checkbox verification and rejects self" {
+    let s = AppState.initial()
+    let cmds = ui.Cmds.new<Msg>()
+    if parse_card(SAMPLE_LOCAL_CARD) is .Ok(local) {
+        s.identity = .Some(move local)
+    }
+    s.pending = .None
+
+    // 粘贴本机卡片时阻止进入配对弹窗
+    apply_paste_pair_result(mut s, .Some(SAMPLE_LOCAL_CARD))
+    reduce(mut s, .OpenPairConfirm, mut cmds)
+    assert(s.modal is .None)
+
+    // 粘贴有效对端卡片，打开确认弹窗，未勾选时拒绝提交
+    apply_paste_pair_result(mut s, .Some(SAMPLE_PEER_CARD))
+    reduce(mut s, .OpenPairConfirm, mut cmds)
+    assert(s.modal is .ConfirmPair { .. })
+    reduce(mut s, .ConfirmPairSubmit, mut cmds)
+    assert(s.pending == .None)
+
+    // 勾选核验后再提交，生成 Pair 动作
+    reduce(mut s, .TogglePairVerified, mut cmds)
+    reduce(mut s, .ConfirmPairSubmit, mut cmds)
+    assert(s.modal is .None)
+    assert(s.pending == .Pair { card: SAMPLE_PEER_CARD })
+
+    // 复制成功与失败反馈
+    apply_copy_result(mut s, true)
+    assert(s.copied_recently)
+    apply_copy_result(mut s, false)
+    assert(!s.copied_recently)
+
+    // 登录输入粘贴与多余参数拒绝
+    apply_paste_login_result(mut s, .Some("https://tandem.example $SAMPLE_SERVER_PIN extra"))
+    reduce(mut s, .SubmitLogin, mut cmds)
+    assert(s.pending == .Pair { card: SAMPLE_PEER_CARD })
+
+    apply_paste_login_result(mut s, .Some("https://tandem.example $SAMPLE_SERVER_PIN"))
+    reduce(mut s, .SubmitLogin, mut cmds)
+    assert(s.pending == .Login { url: "https://tandem.example", pin: SAMPLE_SERVER_PIN })
+}
+
+test "headless UI renders cleanly in light and dark themes across modals and states" {
+    let s = AppState.initial()
+    s.busy_label = ""
+    s.cli_path = .Some(SAMPLE_CLI_PATH)
+    s.account = .Some("alice@example")
+    if parse_card(SAMPLE_LOCAL_CARD) is .Ok(local) {
+        s.identity = .Some(move local)
+    }
+    if parse_card(SAMPLE_PEER_CARD) is .Ok(peer) {
+        s.peers.push(peer.clone())
+        s.last_check_card = .Some(peer.raw.clone())
+        s.last_check_code = .Some("482-917")
+    }
+    s.demo_result = .Some("frames=60 320x180 encode=0.42ms decode=0.18ms")
+    s.demo_runs = 1u64
+
+    let scene = ui.Scene.open<Msg>(1280u64, 920.0, 800.0)
+    let sh = ui.FakeShell {}
+    let text = ui.OutlineText {}
+
+    // 浅色主界面
+    let _ = scene.step_outline_with(s, mut sh, text, draw_app)
+    assert(sh.presented >= 1u64)
+    assert(sh.quads > 0u64)
+    assert(sh.runs > 0u64)
+    assert(sh.hits > 0u64)
+
+    // 深色主界面 + 确认配对弹窗
+    s.theme = .Dark
+    if parse_card(SAMPLE_PEER_CARD) is .Ok(peer) {
+        s.modal = .ConfirmPair { card: move peer, verified: true }
+    }
+    scene.invalidate()
+    let _ = scene.step_outline_with(s, mut sh, text, draw_app)
+    assert(sh.presented >= 2u64)
+
+    // 确认解除配对弹窗
+    if parse_card(SAMPLE_PEER_CARD) is .Ok(peer) {
+        s.modal = .ConfirmForget { card: move peer }
+    }
+    scene.invalidate()
+    let _ = scene.step_outline_with(s, mut sh, text, draw_app)
+    assert(sh.presented >= 3u64)
+
+    // 确认退出登录弹窗 + 未登录态
+    s.account = .None
+    s.account_error = .Some("not logged in")
+    s.modal = .ConfirmLogout
+    scene.invalidate()
+    let _ = scene.step_outline_with(s, mut sh, text, draw_app)
+    assert(sh.presented >= 4u64)
+}
+
+test "redesigned navigation, drawers, dialogs, inbox auto-open, and responsive viewports" {
+    let s = AppState.initial()
+    let cmds = ui.Cmds.new<Msg>()
+    s.busy_label = ""
+    s.cli_path = .Some(SAMPLE_CLI_PATH)
+    if parse_card(SAMPLE_LOCAL_CARD) is .Ok(local) {
+        s.identity = .Some(move local)
+    }
+
+    // 1. 未登录态：首屏、完整卡弹窗与离线基准弹窗
+    let scene = ui.Scene.open<Msg>(1280u64, 740.0, 580.0)
+    let sh = ui.FakeShell {}
+    let text = ui.OutlineText {}
+
+    let _ = scene.step_outline_with(s, mut sh, text, draw_app)
+    assert(sh.presented >= 1u64)
+    assert(sh.quads > 0u64)
+    assert(sh.runs > 0u64)
+
+    reduce(mut s, .OpenIdentityDetail, mut cmds)
+    assert(s.modal is .IdentityDetail)
+    scene.invalidate()
+    let _ = scene.step_outline_with(s, mut sh, text, draw_app)
+
+    reduce(mut s, .OpenDemoDialog, mut cmds)
+    assert(s.modal is .DemoDialog)
+    scene.invalidate()
+    let _ = scene.step_outline_with(s, mut sh, text, draw_app)
+
+    reduce(mut s, .CloseModal, mut cmds)
+    assert(s.modal is .None)
+
+    // 2. 已登录空设备态 + 配对抽屉 + 导航切换（浅色 & 深色）
+    s.account = .Some("alice@example")
+    scene.invalidate()
+    let _ = scene.step_outline_with(s, mut sh, text, draw_app)
+
+    reduce(mut s, .OpenPairDrawer, mut cmds)
+    assert(s.modal is .PairDrawer)
+    apply_paste_pair_result(mut s, .Some(SAMPLE_PEER_CARD))
+    scene.invalidate()
+    let _ = scene.step_outline_with(s, mut sh, text, draw_app)
+
+    // 切换到本机身份与本地基准页（深色模式）
+    s.modal = .None
+    s.theme = .Dark
+    reduce(mut s, .SelectNav { tab: .Identity }, mut cmds)
+    assert(s.nav is .Identity)
+    scene.invalidate()
+    let _ = scene.step_outline_with(s, mut sh, text, draw_app)
+
+    reduce(mut s, .SelectNav { tab: .Benchmark }, mut cmds)
+    assert(s.nav is .Benchmark)
+    scene.invalidate()
+    let _ = scene.step_outline_with(s, mut sh, text, draw_app)
+    assert(sh.presented >= 7u64)
+}

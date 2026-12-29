@@ -1,0 +1,128 @@
+/// Sidebar: port of `components/ui/sidebar.tsx`. Compose [[sidebar]] beside [[sidebar_inset]],
+/// and fill it with header, groups of menu buttons and a footer.
+namespace shadcn
+
+/// `--sidebar-width` (16rem) and `--sidebar-width-icon` (3rem).
+pub const SIDEBAR_WIDTH: f32 = 256.0
+pub const SIDEBAR_WIDTH_ICON: f32 = 48.0
+/// `--sidebar-width` on mobile (18rem).
+pub const SIDEBAR_WIDTH_MOBILE: f32 = 288.0
+
+/// `<Sidebar>` below `md`: hidden until `open`, then a sheet over the page. When [[is_mobile]],
+/// draw this as the last child of your root `v.stack` instead of [[sidebar]] beside the content.
+pub fn sidebar_mobile<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, key: str, open: bool, t: Theme, on_close: Msg, body: |mut ui.View<Msg>| -> ()) {
+    if !open { return }
+    let w = fit_window(v, SIDEBAR_WIDTH_MOBILE, 48.0)
+    overlay(mut v, key, true, on_close) { mut v =>
+        v.row("edge", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            let st = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(t.sidebar), color: .Some(t.sidebar_foreground), border_w: 1.0, border: .Some(t.sidebar_border), fade_enter: true, fade_exit: true, clip_children: true })
+            v.col("panel", ui.Box { style: st, w: .Fixed { pt: w }, h: .Fill }) { mut v =>
+                v.describe_dialog()
+                v.key(.Escape, ui.Mods {}, on_close.clone())
+                body(mut v)
+            }
+        }
+    }
+}
+
+/// `<Sidebar collapsible="icon">`: full width when `expanded`, an icon rail otherwise. Width
+/// changes spring.
+pub fn sidebar<Msg>(mut v: ui.View<Msg>, key: str, expanded: bool, t: Theme, body: |mut ui.View<Msg>| -> ()) {
+    let st = v.style(ui.Style { bg: .Some(t.sidebar), color: .Some(t.sidebar_foreground), clip_children: true })
+    let w = if expanded { SIDEBAR_WIDTH } else { SIDEBAR_WIDTH_ICON }
+    v.row(key, ui.Box { w: .Hug, h: .Fill }) { mut v =>
+        v.col("panel", ui.Box { style: st, w: .Fixed { pt: w }, h: .Fill }) { mut v =>
+            v.spring_size()
+            body(mut v)
+        }
+        let rule = v.style(ui.Style { bg: .Some(t.sidebar_border) })
+        v.rect("border", ui.Box { style: rule, w: .Fixed { pt: 1.0 }, h: .Fill })
+    }
+}
+
+/// `<SidebarHeader>` / `<SidebarFooter>`: `flex flex-col gap-2 p-2`.
+pub fn sidebar_header<Msg>(mut v: ui.View<Msg>, key: str, body: |mut ui.View<Msg>| -> ()) {
+    let st = v.style(ui.Style { pad: ui.Insets.all(8.0) })
+    v.col(key, ui.Box { style: st, gap: 8.0 }) { mut v => body(mut v) }
+}
+
+/// `<SidebarContent>`: the scrolling middle, `flex-1 gap-2`.
+pub fn sidebar_content<Msg>(mut v: ui.View<Msg>, key: str, body: |mut ui.View<Msg>| -> ()) {
+    v.scroll(key, ui.Box { h: .Fill, gap: 8.0 }) { mut v => body(mut v) }
+}
+
+/// `<SidebarGroup>` with a `<SidebarGroupLabel>` (hidden in icon mode) and its menu.
+pub fn sidebar_group<Msg>(mut v: ui.View<Msg>, key: str, label: str, expanded: bool, t: Theme, body: |mut ui.View<Msg>| -> ()) {
+    let st = v.style(ui.Style { pad: ui.Insets.all(8.0) })
+    v.col(key, ui.Box { style: st, gap: 4.0 }) { mut v =>
+        if label != "" && expanded {
+            let lst = v.style(ui.Style { pad: ui.Insets.xy(8.0, 0.0) })
+            v.row("label", ui.Box { style: lst, h: .Fixed { pt: 32.0 }, align: .Center }) { mut v =>
+                text(mut v, "text", label, t, 12.0, ui.FACE_MEDIUM, t.sidebar_foreground.scale_alpha(0.7))
+            }
+        }
+        body(mut v)
+    }
+}
+
+/// `<SidebarMenuButton isActive>` with an icon, label and optional `<SidebarMenuBadge>`.
+pub fn sidebar_menu_button<Msg>(mut v: ui.View<Msg>, key: str, symbol: str, label: str, badge: str, active: bool, expanded: bool, t: Theme, move msg: Msg) {
+    let st = v.style(ui.Style {
+        bg: .Some(if active { t.sidebar_accent } else { ui.Color.clear() })
+        hover_bg: .Some(t.sidebar_accent)
+        pressed_bg: .Some(t.sidebar_accent)
+        radius: t.radius_md()
+        corners: .Rounded
+        pad: ui.Insets.all(8.0)
+    })
+    let fg = if active { t.sidebar_accent_foreground } else { t.sidebar_foreground }
+    v.row(key, ui.Box { style: st, h: .Fixed { pt: 32.0 }, gap: 8.0, align: .Center }) { mut v =>
+        v.on_click(move msg)
+        v.describe(if active { ui.SELECTED } else { 0u8 }, label)
+        if symbol != "" { icon(mut v, "icon", symbol, 16.0, fg) }
+        if expanded {
+            let lst = v.style(ui.Style { font: t.font(14.0, if active { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }), color: .Some(fg), hover_color: .Some(t.sidebar_accent_foreground), inherit_hover: true })
+            v.text_box("label", label, .Fill, .Hug, lst)
+            if badge != "" { text(mut v, "badge", badge, t, 12.0, ui.FACE_MEDIUM, fg) }
+        }
+    }
+}
+
+/// `<SidebarMenuSub>`: indented sub-items behind a `border-l`.
+pub fn sidebar_menu_sub<Msg>(mut v: ui.View<Msg>, key: str, items: [str], active: Option<u64>, t: Theme, pick: u64 -> Msg) {
+    let st = v.style(ui.Style { pad: ui.Insets { left: 14.0, top: 2.0, right: 0.0, bottom: 2.0 } })
+    v.row(key, ui.Box { style: st }) { mut v =>
+        let rule = v.style(ui.Style { bg: .Some(t.sidebar_border) })
+        v.rect("rule", ui.Box { style: rule, w: .Fixed { pt: 1.0 }, h: .Fill })
+        v.col("items", ui.Box { gap: 4.0, pad: ui.Insets.xy(10.0, 2.0) }) { mut v =>
+            for i in 0..items.len() {
+                let on = active is .Some(a) && a == i
+                let ist = v.style(ui.Style { bg: .Some(if on { t.sidebar_accent } else { ui.Color.clear() }), hover_bg: .Some(t.sidebar_accent), radius: t.radius_md(), corners: .Rounded, pad: ui.Insets.xy(8.0, 0.0) })
+                v.row_ix(i, ui.Box { style: ist, h: .Fixed { pt: 28.0 }, align: .Center }) { mut v =>
+                    v.on_click(pick(i))
+                    text(mut v, "label", items[i], t, 14.0, ui.FACE_REGULAR, if on { t.sidebar_accent_foreground } else { t.sidebar_foreground })
+                }
+            }
+        }
+    }
+}
+
+/// `<SidebarTrigger>`: the `size-7` ghost button that toggles the sidebar.
+pub fn sidebar_trigger<Msg>(mut v: ui.View<Msg>, key: str, t: Theme, move msg: Msg) {
+    button(mut v, key, "Toggle Sidebar", ButtonProps { variant: .Ghost, size: .IconSm, icon: "sidebar.left" }, t, move msg)
+}
+
+/// `<SidebarSeparator>`: `mx-2 bg-sidebar-border`.
+pub fn sidebar_separator<Msg>(mut v: ui.View<Msg>, key: str, t: Theme) {
+    let st = v.style(ui.Style { pad: ui.Insets.xy(8.0, 0.0) })
+    v.col(key, ui.Box { style: st }) { mut v =>
+        let rule = v.style(ui.Style { bg: .Some(t.sidebar_border) })
+        v.rect("rule", ui.Box { style: rule, h: .Fixed { pt: 1.0 } })
+    }
+}
+
+/// `<SidebarInset>`: the main area beside the sidebar, `bg-background`.
+pub fn sidebar_inset<Msg>(mut v: ui.View<Msg>, key: str, t: Theme, body: |mut ui.View<Msg>| -> ()) {
+    let st = v.style(ui.Style { bg: .Some(t.background) })
+    v.col(key, ui.Box { style: st, h: .Fill }) { mut v => body(mut v) }
+}

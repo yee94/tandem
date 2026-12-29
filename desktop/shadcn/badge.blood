@@ -1,0 +1,35 @@
+/// Badge: port of `components/ui/badge.tsx`.
+namespace shadcn
+
+@derive(Copy, Eq, Show)
+pub enum BadgeVariant { Default, Secondary, Destructive, Outline, Ghost, Link }
+
+/// `<Badge variant>`: a small pill label. `icon` (may be empty) is drawn before the text.
+pub fn badge<Msg>(mut v: ui.View<Msg>, key: str, label: str, variant: BadgeVariant, t: Theme) {
+    badge_icon(mut v, key, label, "", variant, t)
+}
+
+/// A badge with a leading symbol.
+pub fn badge_icon<Msg>(mut v: ui.View<Msg>, key: str, label: str, symbol: str, variant: BadgeVariant, t: Theme) {
+    let white = ui.Color.from_rgb(0xffffffu32, 1.0)
+    let (bg, fg, border) = match variant {
+        BadgeVariant.Default => (t.primary, t.primary_foreground, ui.Color.clear())
+        BadgeVariant.Secondary => (t.secondary, t.secondary_foreground, ui.Color.clear())
+        BadgeVariant.Destructive => (if t.dark { over(t.background, t.destructive, 0.6) } else { t.destructive }, white, ui.Color.clear())
+        BadgeVariant.Outline => (ui.Color.clear(), t.foreground, t.border)
+        BadgeVariant.Ghost => (ui.Color.clear(), t.foreground, ui.Color.clear())
+        BadgeVariant.Link => (ui.Color.clear(), t.primary, ui.Color.clear())
+    }
+    let st = v.style(ui.Style {
+        bg: .Some(bg)
+        border_w: 1.0
+        border: .Some(border)
+        corners: .Capsule
+        pad: ui.Insets.xy(8.0, 2.0)
+        clip_children: true
+    })
+    v.row(key, ui.Box { style: st, w: .Hug, h: .Fixed { pt: 22.0 }, gap: 4.0, align: .Center, justify: .Center }) { mut v =>
+        if symbol != "" { icon(mut v, "icon", symbol, 12.0, fg) }
+        text(mut v, "label", label, t, 12.0, ui.FACE_MEDIUM, fg)
+    }
+}

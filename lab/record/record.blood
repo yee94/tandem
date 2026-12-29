@@ -1,0 +1,30 @@
+namespace record
+
+pub const HEADER: u64 = 16
+pub const MAX_BODY: u64 = 300000
+pub const MAX_COUNT: u64 = 8192
+
+pub fn header(sequence: u64, size: u64) -> std.bytes.Bytes {
+    let h = std.bytes.Bytes.with_capacity(HEADER)
+    h.push_str("TDL1")
+    h.push_u32_le(size.to_u32())
+    h.push_u64_le(sequence)
+    move h
+}
+
+pub fn body_size(bytes: [u8], expected: u64) -> Option<u64> {
+    if bytes.len() < HEADER || !std.bytes.eq(bytes[0..4], "TDL1") { return .None }
+    if expected >= MAX_COUNT || std.bytes.load_u64_le(bytes, 8) != expected { return .None }
+    let n = std.bytes.load_u32_le(bytes, 4).to_u64()
+    if n < 40 || n > MAX_BODY { return .None }
+    .Some(n)
+}
+
+test "reject duplicate, invalid length, truncated and excessive sequences" {
+    assert body_size(header(1, 40), 1) == .Some(40)
+    assert body_size(header(0, 40), 1).is_none()
+    assert body_size(header(1, 39), 1).is_none()
+    assert body_size(header(0, MAX_BODY + 1), 0).is_none()
+    assert body_size(header(MAX_COUNT, 90), MAX_COUNT).is_none()
+    assert body_size("TDL1", 0).is_none()
+}

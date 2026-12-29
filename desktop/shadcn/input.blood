@@ -1,0 +1,51 @@
+/// Input: port of `components/ui/input.tsx`.
+namespace shadcn
+
+/// Props for [[input]].
+pub struct InputProps {
+    pub placeholder: str = ""
+    pub disabled: bool = false
+    /// `aria-invalid`: destructive border.
+    pub invalid: bool = false
+    pub w: ui.Sizing = .Fill
+    pub h: f32 = 36.0
+}
+
+/// The `border-input rounded-md shadow-xs dark:bg-input/30` frame shared by text controls.
+pub fn input_frame(t: Theme, invalid: bool, disabled: bool) -> ui.Style {
+    ui.Style {
+        bg: .Some(if t.dark { t.input.scale_alpha(0.3) } else { ui.Color.clear() })
+        border_w: 1.0
+        border: .Some(if invalid { t.destructive } else { t.input })
+        radius: t.radius_md()
+        corners: .Rounded
+        shadow_blur: 2.0
+        shadow_dy: 1.0
+        shadow_alpha: if t.dark { 0.0 } else { 0.05 }
+        opacity: if disabled { 0.5 } else { 1.0 }
+    }
+}
+
+/// `<Input>`: a single-line text field. `label` is its accessible name; `send` turns each new
+/// value into a message. The caret, selection and undo history live in the engine.
+pub fn input<Msg>(mut v: ui.View<Msg>, key: str, label: str, value: str, props: InputProps, t: Theme, send: (move str) -> Msg) {
+    // `text-base md:text-sm`: phones zoom the page in on smaller fields.
+    let font = t.font(if is_mobile(v) { 16.0 } else { 14.0 }, ui.FACE_REGULAR)
+    v.stack(key, ui.Box { w: props.w, h: .Fixed { pt: props.h } }) { mut v =>
+        let field_id = v.scope_id().child("field")
+        let frame = v.style(ui.Style { focus_for: field_id, ..input_frame(t, props.invalid, props.disabled) })
+        v.rect("frame", ui.Box { style: frame, w: .Fill, h: .Fill })
+        v.decorative()
+        // An empty field paints its name as the hint, so while empty the name is the placeholder
+        // (muted, like `placeholder:text-muted-foreground`); once typed in, it is the label again.
+        let empty = value.is_empty() && props.placeholder != ""
+        let fst = v.style(ui.Style {
+            pad: ui.Insets.xy(12.0, 0.0)
+            bg: .Some(ui.Color.clear())
+            color: .Some(if empty { t.muted_foreground } else { t.foreground })
+            caret_ink: .Some(t.foreground)
+            font
+        })
+        v.field("field", if empty { props.placeholder } else { label }, value, ui.FieldSpec { w: .Fill, h: .Fixed { pt: props.h }, font: .Some(font), style: fst }, send)
+    }
+}

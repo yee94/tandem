@@ -1,0 +1,5 @@
+tandem_lab_bench os=linux frame=320x180x4 frame_bytes=230400 warmup=64 frames=1000 max_count=8192 boundary=local_synthetic_no_network
+mode=memory scope=no_gen frames=1000 raw_bytes=230400000 delta_bytes=463438 wire_bytes=519438 total_ns=17967496 p50_ns=17292 p95_ns=21041 p99_ns=29500 fps=55656.1 raw_mb_s=12823.2 wire_mb_s=28.9
+mode=memory scope=with_gen frames=1000 raw_bytes=230400000 delta_bytes=463438 wire_bytes=519438 total_ns=81008456 p50_ns=79584 p95_ns=86875 p99_ns=113167 fps=12344.4 raw_mb_s=2844.1 wire_mb_s=6.4
+mode=relay scope=no_gen frames=1000 raw_bytes=230400000 delta_bytes=463438 wire_bytes=519438 total_ns=62857405 p50_ns=48333 p95_ns=59959 p99_ns=264833 fps=15909.0 raw_mb_s=3665.4 wire_mb_s=8.3
+mode=relay scope=with_gen frames=1000 raw_bytes=230400000 delta_bytes=463438 wire_bytes=519438 total_ns=127552593 p50_ns=113375 p95_ns=127833 p99_ns=328292 fps=7839.9 raw_mb_s=1806.3 wire_mb_s=4.1

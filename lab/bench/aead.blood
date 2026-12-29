@@ -1,0 +1,56 @@
+namespace lab
+
+priv extern service Aead {
+    fn init() -> i32 = "sodium_init"
+    fn clear(mut buf: [u8]) = "sodium_memzero"
+    fn random(mut buf: [u8]) = "randombytes_buf"
+    fn encrypt(@ptr mut out: [u8], mut length: u64, input: [u8], aad: [u8], @ptr unused: Option<[u8]>, @ptr nonce: [u8], @ptr key: [u8]) -> i32 = "crypto_aead_xchacha20poly1305_ietf_encrypt"
+    fn decrypt(@ptr mut out: [u8], mut length: u64, @ptr unused: Option<[u8]>, input: [u8], aad: [u8], @ptr nonce: [u8], @ptr key: [u8]) -> i32 = "crypto_aead_xchacha20poly1305_ietf_decrypt"
+}
+
+// Per-run random key stays in the harness. The worker receives only authenticated records.
+priv fn seal(key: [u8], sequence: u64, data: [u8]) -> Option<std.bytes.Bytes> needs { Aead } {
+    if key.len() != 32 || data.is_empty() || data.len() > record.MAX_BODY - 40 || sequence >= record.MAX_COUNT { return .None }
+    let packet = record.header(sequence, data.len() + 40)
+    let nonce = Vec.filled<u8>(24, 0)
+    Aead.random(mut nonce)
+    let body = Vec.filled<u8>(data.len() + 16, 0)
+    let written: u64 = 0
+    if Aead.encrypt(mut body, mut written, data, packet, .None, nonce, key) != 0 || written != body.len() { return .None }
+    packet.push_bytes(nonce)
+    packet.push_bytes(body)
+    .Some(move packet)
+}
+
+priv fn unseal(key: [u8], sequence: u64, packet: [u8]) -> Option<Vec<u8>> needs { Aead } {
+    let .Some(n) = record.body_size(packet, sequence) else { return .None }
+    if key.len() != 32 || packet.len() != record.HEADER + n || n <= 40 { return .None }
+    let plain = Vec.filled<u8>(n - 40, 0)
+    let written: u64 = 0
+    let start = record.HEADER + 24
+    if Aead.decrypt(mut plain, mut written, .None, packet[start..packet.len()], packet[0..record.HEADER], packet[record.HEADER..start], key) != 0 || written != plain.len() { return .None }
+    .Some(move plain)
+}
+
+test "authenticated record rejects substitution, truncation, corruption and replay" {
+    provide { Aead } {
+        assert Aead.init() >= 0
+        let key = Vec.filled<u8>(32, 0)
+        Aead.random(mut key)
+        defer Aead.clear(mut key)
+        let .Some(packet) = seal(key, 0, "frames") else { assert false; return }
+        let .Some(plain) = unseal(key, 0, packet) else { assert false; return }
+        assert std.bytes.eq(plain, "frames")
+        assert unseal(key, 1, packet).is_none()
+        assert unseal(Vec.filled<u8>(32, 0), 0, packet).is_none()
+        let bytes = std.bytes.Bytes.into_vec(move packet)
+        for i in 0..bytes.len() {
+            assert unseal(key, 0, bytes[0..i]).is_none()
+            bytes[i] ^= 1
+            assert unseal(key, 0, bytes).is_none()
+            bytes[i] ^= 1
+        }
+        bytes[8] = 1
+        assert unseal(key, 1, bytes).is_none()
+    }
+}

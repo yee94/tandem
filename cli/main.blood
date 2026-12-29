@@ -1,0 +1,130 @@
+namespace tandem
+
+priv fn error(text: str) -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln(text)
+    1
+}
+
+priv fn print_line(text: str) -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out("$text\n")?
+    0
+}
+
+priv fn desktop(card: str) -> u8 needs { std.sys.Stdio, std.sys.Process } fails { std.sys.IoError } {
+    if !std.os.macos() { return error("桌面连接仅在 macOS 可用。") }
+    if !valid_card(card) { return error("配对卡无效。") }
+    let host = card[69..card.len()]
+    let open = std.sys.command("/usr/bin/open")
+    open.args = ["-a", "/System/Applications/Utilities/Screen Sharing.app", "vnc://$host.local"]
+    open.timeout_ns = 5000000000
+    let result: Option<std.sys.Output> = try std.sys.Process.run(open)
+    if result.is_none() { return error("无法打开系统屏幕共享。") }
+    print_line("已交给系统屏幕共享，请在系统窗口核验目标并登录。")?
+}
+
+priv fn run_demo() -> u8 needs { std.sys.Stdio, std.sys.Process } fails { std.sys.IoError } {
+    let base = std.path.parent(std.sys.Process.self_path()?) ?? ""
+    if !base.starts_with("/") { return error("找不到程序目录。") }
+    let cmd = std.sys.command("$base/tandem-lab")
+    cmd.timeout_ns = 15000000000
+    let result: Option<std.sys.Output> = try std.sys.Process.run(cmd)
+    let .Some(out) = result else { return error("合成帧验证失败，请检查 tandem-lab。") }
+    print_line(out.stdout.trim())?
+}
+
+priv fn run(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Env, std.sys.Clock, Sodium } fails { std.sys.IoError } {
+    let op = args.get_cloned(0) ?? "help"
+    if op == "help" || op == "--help" {
+        return print_line("Tandem 0.1  •  identity | login URL PIN | whoami | logout | list | inbox | check CARD | pair CARD | forget CARD | desktop CARD | demo | status CARD | bench-account CARD\n管理端  tandem server init | list | add ACCOUNT CARD | remove ACCOUNT CARD")?
+    }
+    if op == "server" { return admin(args)? }
+    if op == "demo" && args.len() == 1 { return run_demo()? }
+    let simple = op == "identity" || op == "list" || op == "logout" || op == "whoami" || op == "inbox"
+    if !simple && op != "pair" && op != "check" && op != "forget" && op != "desktop" && op != "login" && op != "status" && op != "bench-account" { return error("未知命令，运行 tandem help。") }
+    let card = args.get_cloned(1) ?? ""
+    if op == "login" {
+        if args.len() != 3 || !valid_url(args[1]) || !valid_key(args[2]) { return error("服务器地址或公钥无效。") }
+    } else if (simple && args.len() != 1) || (!simple && (args.len() != 2 || !valid_card(card))) { return error("参数或配对卡无效。") }
+    let .Some(home) = std.sys.Env.var("HOME") else { return error("无法定位用户目录。") }
+    if !home.starts_with("/") { return error("用户目录无效。") }
+    let root = std.path.join(home, ".tandem")
+    let lock = lock_store(root)?
+    defer { std.sys.Fs.close(move lock) ?? () }
+    if op == "logout" { logout(root)?; return print_line("已退出并清空本机配对。")? }
+    let entries = peers(root)?
+    if op == "list" {
+        for entry in entries { let _ = print_line(entry)? }
+        return 0
+    }
+    let seed = read_seed(root)?
+    defer Sodium.clear(mut seed)
+    let pk = Vec.filled<u8>(32, 0)
+    let sk = Vec.filled<u8>(64, 0)
+    defer Sodium.clear(mut sk)
+    if Sodium.derive(mut pk, mut sk, seed) != 0 { return error("设备身份生成失败。") }
+    let host = if std.os.macos() {
+        let sc = std.sys.command("/usr/sbin/scutil")
+        sc.args = ["--get", "LocalHostName"]
+        sc.timeout_ns = 2000000000
+        let result: Option<std.sys.Output> = try std.sys.Process.run(sc)
+        let .Some(out) = result else { return error("无法读取本机局域网名称。") }
+        out.stdout.trim()
+    } else { std.sys.Env.hostname()?.split(".").get_cloned(0) ?? "" }
+    if !valid_host(host) { return error("本机局域网名称不合法。") }
+    let mine = "td1.${std.enc.hex_str(pk)}.$host"
+    if op == "identity" { return print_line(mine)? }
+    if op == "login" {
+        let result = try query(args[1], args[2], mine, sk, "login", "-")
+        let .Ok(reply) = result else { return error("登录失败。请核对服务器、公钥和设备登记。") }
+        let id = reply.account.clone()
+        let config = "${args[1]} ${args[2]} $id"
+        let previous = read_private("$root/login", 512) ?? []
+        if !std.bytes.eq(previous, config) { logout(root)? }
+        std.sys.write_text("$root/login", config)?
+        return print_line(id)?
+    }
+    if !std.sys.Fs.exists("$root/login")? { return error("请先登录账号。") }
+    if op == "pair" && (conflicts(entries, card) || (!entries.contains(card) && entries.len() >= 256)) { return error("本地设备名称或公钥冲突，或设备列表已满。") }
+    if (op == "desktop" || op == "status" || op == "bench-account") && !entries.contains(card) { return error("请先核验并配对。") }
+    if op == "bench-account" {
+        let samples = Vec.with_capacity<u64>(100)
+        for i in 0..105u64 {
+            let start = std.perf.now_ns()
+            let live = authorize(root, mine, sk, "relay", card) ?? ""
+            if live != "ready" { return error("授权未通过，停止测量。") }
+            if i >= 5 { samples.push(std.perf.now_ns() - start) }
+        }
+        std.slice.sort_u64(mut samples.view_of_mut())
+        return print_line("account_admission warmup=5 requests=100 p50_ns=${samples[49]} p95_ns=${samples[94]} p99_ns=${samples[98]}")?
+    }
+    let action = if op == "whoami" { "login" } else if op == "status" { "relay" } else { op.clone() }
+    let target = if simple { "-" } else { card.clone() }
+    let result = try authorize(root, mine, sk, action, target)
+    if op == "forget" {
+        let remaining = entries.filter { item => item != card }
+        save_peers(root, remaining)?
+        if result.is_err() { return error("仅本机已移除，服务端撤销未确认。") }
+        return print_line("已解除配对。")?
+    }
+    let .Ok(state) = result else { return error("未获准。请检查服务器、同账号归属及双方配对状态。") }
+    if simple || op == "status" { return print_line(state)? }
+    let .Some(code) = check_code(mine, card) else { return error("不能使用本机或无效的设备身份。") }
+    if op == "check" { return print_line(code)? }
+    if op == "desktop" {
+        if state != "ready" { return error("等待对端确认。") }
+        return desktop(card)?
+    }
+    if !entries.contains(card) {
+        entries.push(card.clone())
+        save_peers(root, entries)?
+    }
+    if state == "ready" { return print_line("已双向配对，核验码 $code")? }
+    print_line("已发送邀请，等待对端确认。核验码 $code")?
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, Sodium } {
+        if Sodium.init() < 0 { return error("无法初始化系统密码库。") }
+        run(std.os.args()) catch { std.sys.IoError { .. } => error("操作失败。请检查本机身份文件和用户目录的完整性及权限。") }
+    }
+}

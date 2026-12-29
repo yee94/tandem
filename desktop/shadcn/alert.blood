@@ -1,0 +1,34 @@
+/// Alert: port of `components/ui/alert.tsx`.
+namespace shadcn
+
+@derive(Copy, Eq, Show)
+pub enum AlertVariant { Default, Destructive }
+
+/// `<Alert>` with an optional icon, `<AlertTitle>` and `<AlertDescription>`.
+pub fn alert<Msg>(mut v: ui.View<Msg>, key: str, variant: AlertVariant, symbol: str, title: str, description: str, t: Theme) {
+    let destructive = variant is .Destructive
+    let ink = if destructive { t.destructive } else { t.card_foreground }
+    let desc_ink = if destructive { t.destructive.scale_alpha(0.9) } else { t.muted_foreground }
+    let st = v.style(ui.Style {
+        bg: .Some(t.card)
+        border_w: 1.0
+        border: .Some(t.border)
+        radius: t.radius_lg()
+        corners: .Rounded
+        pad: ui.Insets.xy(16.0, 12.0)
+    })
+    v.row(key, ui.Box { style: st, gap: 12.0, align: .Start }) { mut v =>
+        if symbol != "" {
+            let nudge = v.style(ui.Style { pad: ui.Insets { left: 0.0, top: 2.0, right: 0.0, bottom: 0.0 } })
+            v.col("icon_box", ui.Box { style: nudge, w: .Hug }) { mut v => icon(mut v, "icon", symbol, 16.0, ink) }
+        }
+        v.col("text", ui.Box { gap: 2.0 }) { mut v =>
+            v.describe(0u8, "alert")
+            if title != "" {
+                let tst = v.style(ui.Style { font: t.font(14.0, ui.FACE_MEDIUM), color: .Some(ink) })
+                v.text_box("title", title, .Fill, .Hug, tst)
+            }
+            if description != "" { para(mut v, "description", description, t, 14.0, ui.FACE_REGULAR, desc_ink) }
+        }
+    }
+}

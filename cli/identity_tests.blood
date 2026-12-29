@@ -1,0 +1,51 @@
+namespace tandem
+
+test "card grammar permits exactly one local host label" {
+    let key = "1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef"
+    assert valid_card("td1.$key.Development-Mac-1")
+    for host in ["", "-a", "x-", "test.net", "a/b", "x@evil", "a:99", "foo\n", "重名", "x%20", "a?token", key.clone()] {
+        assert !valid_card("td1.$key.$host")
+    }
+    assert !valid_card("td1.${key}0.mac")
+    assert !valid_card("td2.$key.mac")
+    assert !valid_card("td1.${key[1..64]}.mac")
+}
+
+test "invalid card never traps on UTF-8 boundaries" (seed: u64, mut tape: std.Tape) {
+    let s = "td1."
+    for _i in 0..tape.pick(135) { s.push("e") }
+    s.push("设备.mac")
+    assert !valid_card(s)
+}
+
+test "host and key conflicts cannot silently retarget trust" {
+    let a = std.enc.hex_str(Vec.filled<u8>(32, 1))
+    let b = std.enc.hex_str(Vec.filled<u8>(32, 2))
+    let entries: Vec<str> = ["td1.$a.Mac"]
+    assert !conflicts(entries, "td1.$a.Mac")
+    assert conflicts(entries, "td1.$a.Other")
+    assert conflicts(entries, "td1.$b.mac")
+    assert !conflicts(entries, "td1.$b.Other")
+}
+
+test "two independent endpoints agree and the check code binds both cards" {
+    provide { Sodium } {
+        assert Sodium.init() >= 0
+        let a = Vec.filled<u8>(32, 0)
+        let b = Vec.filled<u8>(32, 0)
+        let ask = Vec.filled<u8>(64, 0)
+        let bsk = Vec.filled<u8>(64, 0)
+        defer Sodium.clear(mut ask)
+        defer Sodium.clear(mut bsk)
+        assert Sodium.derive(mut a, mut ask, Vec.filled<u8>(32, 1)) == 0
+        assert Sodium.derive(mut b, mut bsk, Vec.filled<u8>(32, 2)) == 0
+        let alice = "td1.${std.enc.hex_str(a)}.alice"
+        let bob = "td1.${std.enc.hex_str(b)}.bob"
+        let code = check_code(alice, bob)
+        assert code.is_some()
+        assert code == check_code(bob, alice)
+        assert code != check_code(alice, "${bob}x")
+        assert check_code(alice, alice).is_none()
+        assert check_code(alice, "td1.${std.enc.hex_str(Vec.filled<u8>(32, 0))}.fake").is_none()
+    }
+}

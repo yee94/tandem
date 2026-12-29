@@ -1,0 +1,95 @@
+namespace tandem
+
+priv fn fixture_key(value: u8, mut sk: [u8]) -> str needs { Sodium } {
+    let pk = Vec.filled<u8>(32, 0)
+    assert sk.len() == 64
+    assert Sodium.derive(mut pk, mut sk, Vec.filled<u8>(32, value)) == 0
+    std.enc.hex_str(pk)
+}
+
+test "account derived from signed device identity gates every peer operation" {
+    provide { Sodium } {
+        assert Sodium.init() >= 0
+        let key = Vec.filled<u8>(64, 0)
+        let other = Vec.filled<u8>(64, 0)
+        let pin = fixture_key(1, mut other)
+        let a = "td1.${fixture_key(2, mut key)}.alice"
+        let b = "td1.${fixture_key(3, mut other)}.bob"
+        let c = "td1.${fixture_key(4, mut other)}.carol"
+        let users: Vec<str> = ["alpha $a", "alpha $b", "beta $c"]
+        let now: i64 = 1800000000000000000
+        for op in ["check", "pair", "forget", "desktop", "relay"] {
+            let body = "TQ1|$pin|$a|$op:alpha|$b|$pin|$now"
+            let request = signed(key, body)?
+            assert decide(users, pin, request, now) == .Some("alpha")
+            assert decide(users, pin, request, now + 31000000000).is_none()
+            assert decide(users, pin, request, now - 31000000000).is_none()
+            assert decide(users, pin, signed(other, body)?, now).is_none()
+            assert decide(users, pin, signed(key, body.replace(b, c))?, now).is_none()
+            assert decide(users, pin, signed(key, body.replace("alpha", "beta"))?, now).is_none()
+            assert decide(users, pin, signed(key, body.replace(b, a))?, now).is_none()
+            assert decide(users, pin, request.replace(".bob", ".other"), now).is_none()
+            assert decide(["alpha $a"], pin, request, now).is_none()
+        }
+        assert decide(users, pin, "bad", now).is_none()
+        assert decide(users, pin, signed(key, "TQ1|$pin|$a|login|-|$pin|$now")?, now) == .Some("alpha")
+    }
+}
+
+test "pair offer expires, needs reciprocal consent and cannot be replayed after revocation" {
+    provide { std.sys.Host, Sodium } {
+        assert Sodium.init() >= 0
+        let tmp = std.r#test.TempDir.with_prefix("tandem")?
+        defer tmp.close_quiet()
+        let root = tmp.path()
+        let sk = Vec.filled<u8>(64, 0)
+        let a = "td1.${fixture_key(1, mut sk)}.alice"
+        let b = "td1.${fixture_key(2, mut sk)}.bob"
+        let rows: Vec<str> = ["alice $a", "alice $b"]
+        let now: i64 = 1800000000000000000
+        let send = Intent { account: "alice", mine: a.clone(), peer: b.clone(), op: "pair", issued: now }
+        let accept = Intent { account: "alice", mine: b.clone(), peer: a.clone(), op: "pair", issued: now + 1 }
+        let inbox = Intent { account: "alice", mine: b.clone(), peer: "-", op: "inbox", issued: now }
+        let desk = Intent { account: "alice", mine: a.clone(), peer: b.clone(), op: "desktop", issued: now }
+        let revoke = Intent { account: "alice", mine: b.clone(), peer: a.clone(), op: "forget", issued: now + 2 }
+        assert signal_state(root, rows, send, now)? == "offer"
+        assert signal_state(root, rows, inbox, now)? == a
+        assert signal_state(root, rows, inbox, now + 601000000000)? == "none"
+        assert (try signal_state(root, rows, desk, now)).is_err()
+        assert signal_state(root, rows, accept, now + 1)? == "ready"
+        assert signal_state(root, rows, desk, now + 1)? == "ready"
+        assert signal_state(root, rows, revoke, now + 2)? == "off"
+        assert (try signal_state(root, rows, send, now + 3)).is_err()
+        assert (try signal_state(root, rows, accept, now + 3)).is_err()
+        assert (try signal_state(root, rows, desk, now + 3)).is_err()
+    }
+}
+
+test "client only accepts HTTPS or a literal local test server" {
+    assert valid_url("https://example.org/authority")
+    assert valid_url("http://127.0.0.1:49173/account")
+    for invalid in ["http://example.org/login", "http://127.0.0.1:80@remote/login", "file:///tmp/a", "https://user@host/x", "https://host/x?token", "http://127.0.0.1:90000/x", "http://127.0.0.1:88.evil/x"] {
+        assert !valid_url(invalid)
+    }
+}
+
+test "identity persists without secret disclosure and rejects missing or linked state" {
+    provide { std.sys.Host, Sodium } {
+        assert Sodium.init() >= 0
+        let tmp = std.r#test.TempDir.with_prefix("tdstore")?
+        defer tmp.close_quiet()
+        let root = "${tmp.path()}/db"
+        let lock = lock_store(root)?
+        defer { std.sys.Fs.close(move lock) ?? () }
+        let seed = read_seed(root)?
+        defer Sodium.clear(mut seed)
+        assert seed.len() == 32
+        assert std.bytes.eq(seed, read_seed(root)?)
+        assert secure_file(std.sys.Fs.stat("$root/identity")?)
+        save_peers(root, [])?
+        std.sys.Fs.remove("$root/identity")?
+        assert (try read_seed(root)).is_err()
+        std.sys.Fs.symlink("$root/peers", "$root/identity")?
+        assert (try read_seed(root)).is_err()
+    }
+}
