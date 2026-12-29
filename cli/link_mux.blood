@@ -68,7 +68,7 @@ priv fn flush_link(mut l: Link, s: PeerSession, now: u64) needs { Windows, std.s
 }
 
 priv fn link_route(l: Link) -> str {
-    if l.lan_active { "lan" } else if l.direct.is_some() { "direct" } else { "relay" }
+    if l.lan_active { "lan" } else if l.direct.is_some() { "udp" } else { "relay" }
 }
 
 priv fn multiplex(fd: std.os.Fd, server: std.sys.SocketAddr, listener: std.os.Fd, s: PeerSession, sk: [u8], mut l: Link, attached: bool) needs { Windows, std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Clock, std.sys.Stdio, Sodium } fails { std.sys.IoError } {

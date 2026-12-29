@@ -233,6 +233,9 @@ with contextlib.ExitStack() as stack:
     local_network()
     for proc in jobs:
         until(proc, 'lan')
+    for device in ['alice', 'bob']:
+        log = cli(device, 'traffic')
+        assert (' transfer udp ' in log) == (not tcp_only), log
     for stream in streams:
         transfer(stream, 262144)
     if tcp_only:

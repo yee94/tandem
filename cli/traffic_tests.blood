@@ -24,6 +24,13 @@ test "traffic is bounded, metadata only, and consent checks are not relay sessio
         assert rows.len() == 128
         assert rows[0] == "1800000000 status direct 452 141 129 failed"
         assert rows[127] == "1800000000 status direct 452 141 2 ok"
+        let link = Link { tx: [], rx: [] }
+        link.direct = .Some(endpoint("192.0.2.1:8082")?)
+        assert link_route(link) == "udp"
+        record_transfer(root, "transfer", 1800000000000000000, Transfer { route: link_route(link), up: 123, down: 456 }, 1000000, true)?
+        assert traffic_rows(root)?[0] == "1800000000 transfer udp 123 456 1000000 ok"
+        link.lan_active = true
+        assert link_route(link) == "lan"
         assert secure_file(std.sys.Fs.stat("$root/traffic")?)
         logout(root)?
         assert traffic_rows(root)?.is_empty()
