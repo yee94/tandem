@@ -13,10 +13,15 @@ pub extern service Interfaces {
     fn ipv6(mut bytes: [u8]) -> u64 = "tandem_ipv6"
 }
 
+priv struct LanOffers {
+    interfaces: Vec<std.sys.SocketAddr> = []
+    bound: Vec<std.sys.SocketAddr> = []
+    addresses: std.bytes.Bytes = std.bytes.Bytes.with_capacity(320)
+    local: u64 = 0
+}
+
 // Keep IPv4 listeners first. While using IPv6, continue looking for LAN upgrades.
-priv fn lan_offer(fd: std.os.Fd, mut l: Link, mut listeners: Vec<std.os.Fd>) -> u64 needs { std.sys.Net, std.sys.Poll, Sodium, Interfaces } fails { std.sys.IoError } {
-    while listeners.len_linear() > 0 { close_at(mut listeners, listeners.len_linear()-1) }
-    let addresses = std.bytes.Bytes.with_capacity(320)
+priv fn lan_offer(fd: std.os.Fd, mut l: Link, mut listeners: Vec<std.os.Fd>, mut offers: LanOffers) -> u64 needs { std.sys.Net, std.sys.Poll, Sodium, Interfaces } fails { std.sys.IoError } {
     let candidates = Vec.new<std.sys.SocketAddr>()
     for ip in std.sys.Net.local_addrs() ?? [] {
         if transport.direct_ipv4(ip) && candidates.len() < 15 { candidates.push(.V4 { ip, port: 0 }) }
@@ -31,9 +36,17 @@ priv fn lan_offer(fd: std.os.Fd, mut l: Link, mut listeners: Vec<std.os.Fd>) -> 
             i += 16
         }
     }
+    if listeners.len_linear() > 0 && offers.interfaces == candidates {
+        control(mut l,fd,transport.LAN,offers.addresses)?
+        return offers.local
+    }
+    while listeners.len_linear() > 0 { close_at(mut listeners, listeners.len_linear()-1) }
+    let addresses = std.bytes.Bytes.with_capacity(320)
     let local: u64 = 0
-    for addr in candidates {
+    for interface in candidates {
         if listeners.len_linear() >= 16 { break }
+        let addr = transport.known_endpoint(offers.bound,interface) ?? interface
+        if addr.port() == 0 && offers.bound.len() >= 16 { continue }
         let options = std.sys.ListenOptions { backlog: 4 }
         if addr is .V6 { .. } { options.v6_only = .Some(true) }
         let attempt: std.Result<std.os.Fd,std.sys.IoError> = try std.sys.Net.listen(addr, options)
@@ -41,13 +54,18 @@ priv fn lan_offer(fd: std.os.Fd, mut l: Link, mut listeners: Vec<std.os.Fd>) -> 
             let port = std.sys.Net.local_port(sock) ?? 0
             if port < 1024 { std.sys.Net.close_quiet(move sock); continue }
             listeners.push_linear(move sock)
-            match addr {
-                .V4 { ip, .. } => { local += 1; transport.put_address(mut addresses, .V4 { ip, port }) }
-                .V6 { ip, .. } => transport.put_address(mut addresses, .V6 { ip, port })
+            let endpoint: std.sys.SocketAddr = match addr {
+                .V4 { ip, .. } => { local += 1; .V4 { ip, port } }
+                .V6 { ip, .. } => .V6 { ip, port }
             }
+            if addr.port() == 0 { offers.bound.push(endpoint) }
+            transport.put_address(mut addresses,endpoint)
         }
     }
     if addresses.len() > 0 { control(mut l,fd,transport.LAN,addresses)? }
+    if listeners.len_linear() == candidates.len() { offers.interfaces = move candidates } else { offers.interfaces.clear() }
+    offers.addresses = move addresses
+    offers.local = local
     local
 }
 

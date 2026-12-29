@@ -8,6 +8,8 @@ priv struct Link {
     plain: Vec<u8> = Vec.filled<u8>(PAYLOAD, 0)
     candidates: Vec<std.sys.SocketAddr> = []
     lan_candidates: Vec<std.sys.SocketAddr> = []
+    lan_endpoints: Vec<std.sys.SocketAddr> = []
+    udp_endpoints: Vec<std.sys.SocketAddr> = []
     lan_start: u64 = 0
     lan_active: bool = false
     ipv6: bool = false
@@ -39,7 +41,7 @@ priv fn offer(udp: std.os.Fd, server: std.sys.SocketAddr) -> std.bytes.Bytes nee
     let port = std.sys.Net.local_port(udp)?
     let b = std.bytes.Bytes.with_capacity(128)
     for ip in std.sys.Net.local_addrs() ?? [] {
-        if ip.octets()[0] == 127 || b.len() >= 300 { continue }
+        if !transport.direct_ipv4(ip) || b.len() >= 300 { continue }
         transport.put_address(mut b, .V4 { ip, port })
     }
     if (observe(udp, server) ?? .None) is .Some(addr) { transport.put_address(mut b, addr) }
@@ -117,9 +119,9 @@ priv fn ingest(mut l: Link, udp: Option<std.os.Fd>, packet: [u8], source: Option
         let i: u64 = 9
         while i < n {
             if transport.candidate(l.plain[i..i+transport.ADDRESS], false) is .Some(a) {
-                l.lan_candidates.push(a)
+                if transport.pin_endpoint(mut l.lan_endpoints,a) && !l.lan_candidates.contains(a) { l.lan_candidates.push(a) }
             } else if !l.lan_active && transport.candidate(l.plain[i..i+transport.ADDRESS], true) is .Some(v6) && v6 is .V6 { ip, .. } && transport.routed_v6(ip) {
-                l.lan_candidates.push(v6)
+                if transport.pin_endpoint(mut l.lan_endpoints,v6) && !l.lan_candidates.contains(v6) { l.lan_candidates.push(v6) }
             }
             i += transport.ADDRESS
         }
@@ -128,7 +130,7 @@ priv fn ingest(mut l: Link, udp: Option<std.os.Fd>, packet: [u8], source: Option
         l.candidates.clear()
         let i: u64 = 9
         while i < n {
-            if transport.candidate(l.plain[i..i+transport.ADDRESS], l.dual) is .Some(a) && !l.candidates.contains(a) { l.candidates.push(a) }
+            if transport.candidate(l.plain[i..i+transport.ADDRESS], l.dual) is .Some(a) && transport.pin_endpoint(mut l.udp_endpoints,a) && !l.candidates.contains(a) { l.candidates.push(a) }
             i += transport.ADDRESS
         }
         if !l.lan_active && udp is .Some(sock) { probes(mut l, sock, now)? }

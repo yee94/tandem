@@ -13,7 +13,27 @@ priv const MAPPED: u64 = 0x0000ffff00000000
 // is only a candidate; the session challenge establishes peer reachability.
 pub fn direct_ipv4(ip: std.sys.Ipv4Addr) -> bool {
     let o = ip.octets()
-    o[0] != 0 && o[0] != 127 && o[0] < 224 && !(o[0] == 169 && o[1] == 254)
+    // The default Docker bridge gateway can resolve to an unrelated host on the peer's network.
+    o[0] != 0 && o[0] != 127 && o[0] < 224 && !(o[0] == 169 && o[1] == 254) &&
+        !(o[0] == 172 && o[1] == 17 && o[2] == 0 && o[3] == 1)
+}
+
+pub fn known_endpoint(known: Vec<std.sys.SocketAddr>, addr: std.sys.SocketAddr) -> Option<std.sys.SocketAddr> {
+    for old in known {
+        match addr {
+            .V4 { ip, .. } => { if old is .V4 { ip: prior, .. } && prior.addr == ip.addr { return .Some(old) } }
+            .V6 { ip, .. } => { if old is .V6 { ip: prior, .. } && prior.hi == ip.hi && prior.lo == ip.lo { return .Some(old) } }
+        }
+    }
+    .None
+}
+
+// Keep one endpoint per IP for the lifetime of a link, including offers from older peers.
+pub fn pin_endpoint(mut known: Vec<std.sys.SocketAddr>, addr: std.sys.SocketAddr) -> bool {
+    if known_endpoint(known,addr) is .Some(old) { return old == addr }
+    if known.len() >= 16 { return false }
+    known.push(addr)
+    true
 }
 
 pub fn put_address(mut b: std.bytes.Bytes, addr: std.sys.SocketAddr) {
@@ -38,10 +58,33 @@ pub fn candidate(bytes: [u8], dual: bool) -> Option<std.sys.SocketAddr> {
     .Some(.V6 { ip: std.sys.Ipv6Addr { hi, lo }, port: p.to_u16() })
 }
 
+test "automatic discovery never dials the default Docker bridge across repeated offers" {
+    let accepted: u64 = 0
+    for i in 0..156 {
+        let b = std.bytes.Bytes.with_capacity(ADDRESS)
+        put_address(mut b, .V4 { ip: std.sys.Ipv4Addr.parse("172.17.0.1")?, port: (32000+i).to_u16() })
+        if candidate(b,false).is_some() || candidate(b,true).is_some() { accepted += 1 }
+    }
+    assert accepted == 0
+}
+
+test "rotating peer offers cannot change the port for a known IP" {
+    let known = Vec.new<std.sys.SocketAddr>()
+    for host in ["172.17.0.2", "10.1.2.3", "[2001:db8::1]"] {
+        for i in 0..156 {
+            let addr = std.sys.SocketAddr.parse("$host:${32000+i}")?
+            assert pin_endpoint(mut known,addr) == (i == 0)
+        }
+        assert pin_endpoint(mut known,std.sys.SocketAddr.parse("$host:32000")?)
+        assert known_endpoint(known,std.sys.SocketAddr.parse("$host:0")?) == .Some(std.sys.SocketAddr.parse("$host:32000")?)
+    }
+    assert known.len() == 3
+}
+
 test "direct IPv4 offers and received candidates agree across routed networks" {
-    let accepted: Vec<str> = ["10.1.2.3", "172.17.0.1", "192.168.1.1", "100.64.0.1", "192.0.2.2"]
+    let accepted: Vec<str> = ["10.1.2.3", "172.17.0.2", "192.168.1.1", "100.64.0.1", "192.0.2.2"]
     let cases = accepted.clone()
-    for invalid in ["0.0.0.0", "127.83.0.1", "169.254.1.1", "224.0.0.1", "255.255.255.255"] { cases.push(invalid.clone()) }
+    for invalid in ["0.0.0.0", "127.83.0.1", "169.254.1.1", "172.17.0.1", "224.0.0.1", "255.255.255.255"] { cases.push(invalid.clone()) }
     for text in cases {
         let addr = std.sys.SocketAddr.parse("$text:32001")?
         let .V4 { ip, .. } = addr else { assert false; return }

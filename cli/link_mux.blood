@@ -103,6 +103,7 @@ priv fn multiplex(fd: std.os.Fd, server: std.sys.SocketAddr, listener: std.os.Fd
     let apps = Vec.new_linear<std.os.Fd>()
     let lan = Vec.new_linear<std.os.Fd>()
     let listeners = Vec.new_linear<std.os.Fd>()
+    let offers = LanOffers {}
     defer Vec.drain_with<std.os.Fd>(move lan, |move f: std.os.Fd| { std.sys.Net.close_quiet(move f) })
     defer Vec.drain_with<std.os.Fd>(move listeners, |move f: std.os.Fd| { std.sys.Net.close_quiet(move f) })
     let advertised: u64 = 0
@@ -129,7 +130,7 @@ priv fn multiplex(fd: std.os.Fd, server: std.sys.SocketAddr, listener: std.os.Fd
         if l.lan_active && !l.window.pending.is_empty() && now >= l.window.pending[0].sent+2000000000 { fallback(mut l,fd)?; close_at(mut lan,0); advertised = 0 }
         if l.direct.is_some() && (l.window.timeout(now) || now >= l.seen+2500000000) { fallback(mut l, fd)? }
         if (!l.lan_active || l.ipv6) && !s.sending && (advertised == 0 || now >= advertised+10000000000) {
-            local_count = lan_offer(fd,mut l,mut listeners)?
+            local_count = lan_offer(fd,mut l,mut listeners,mut offers)?
             advertised = now
         }
         if (!l.lan_active || l.ipv6) && s.sending && !l.lan_candidates.is_empty() { next_ipv6 = lan_connect(mut l,mut lan) }

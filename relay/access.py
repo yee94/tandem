@@ -163,8 +163,12 @@ with contextlib.ExitStack() as stack:
                         assert stream.read(13) == b'from-terminal'
                 print('Direct TCP passed', name, port, flush=True)
                 return address
-            except OSError:
+            except OSError as error:
                 if time.monotonic() > until:
+                    if os.name == 'nt':
+                        print('TCP failed', name, port, error, flush=True)
+                        subprocess.run(['powershell.exe', '-NoProfile', '-Command',
+                                        f'Get-NetTCPConnection -LocalPort {port} -State Listen | Format-Table LocalAddress,LocalPort,OwningProcess'])
                     raise
                 time.sleep(.4)
     if system_test:

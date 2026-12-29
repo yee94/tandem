@@ -32,6 +32,8 @@ jobs:
         shell: pwsh
       - run: ./scripts/test-windows-network.ps1
         shell: pwsh
+        env:
+          TANDEM_TEST_RUNNER: ${{ runner.environment }}
       - uses: actions/upload-artifact@v4
         with:
           name: Tandem-Windows-x64
