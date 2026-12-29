@@ -4,7 +4,9 @@
 
 **Tandem** 是用 Blood 编写的跨网络设备互联工具，支持远程桌面和 TCP 服务访问，保留现有的系统代理和默认路由。
 
-![Tandem 域名分配看板](assets/screenshots/domains-light.png)
+![Mac mini 和 MacBook 共用三条域名映射。ai.tandem 和 lab.tandem 分别通往两台设备上的 Magpie，logs.tandem 通往 Runmark。](assets/tandem-routing.webp)
+
+**域名只需分配一次。** 在 Mac mini 上配置好 `logs.tandem`，换到同账号的 MacBook，打开同一个地址就能访问同一个 Runmark 服务。
 
 - **自研 TDP2 协议**：内网 TCP 优先、IPv6 TCP 直连、可选 UDP 直连、TCP 中继自动回退；单会话复用 64 条并发流，切路不掉线。
 - **零网络侵入**：不建 TUN、不改系统代理、不接管默认路由、不劫持全局 DNS、不改 `hosts`，与 Clash / FlClash 直接共存。
@@ -162,6 +164,8 @@ tandem link access dev.tandem 3000 13000
 映射建立后连接 `127.0.0.1:13000`。`ready` 只表示同账号授权有效，连通性以目标服务的响应为准。详见[设备域名与访问](SELF_HOSTING.md#设备域名与访问)。
 
 ### 3. 域名看板与 AI 操作
+
+![Tandem 域名分配看板](assets/screenshots/domains-light.png)
 
 - **服务别名**。在「域名分配 → 分配域名」选择设备，填写短名和端口即可用别名的 80 端口访问服务。HTTPS 回环地址使用 443，证书由目标服务提供。别名由用户创建。带路径、重写规则或非回环地址的配置仅支持预览。
   ```sh

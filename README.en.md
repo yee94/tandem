@@ -4,7 +4,9 @@
 
 **Tandem** connects devices across networks for remote desktop and TCP service access. It is written in Blood and preserves the system proxy and default route.
 
-![Tandem domain assignment board](assets/screenshots/domains-light.png)
+![A Mac mini and a MacBook share three domain mappings. ai.tandem and lab.tandem reach separate Magpie instances, and logs.tandem reaches Runmark.](assets/tandem-routing.webp)
+
+**Assign a name once.** Set up `logs.tandem` on your Mac mini, then open the same address on a MacBook signed in to the same account to reach the same Runmark service.
 
 - **Custom TDP2 protocol**: Direct IPv4 TCP first, then IPv6 TCP, optional UDP direct, and encrypted TCP relay fallback; multiplexes 64 concurrent streams per session without dropping connections on route change.
 - **Zero network takeover**: No TUN interface, system proxy edits, default route changes, global DNS hijack, or `hosts` edits — coexists cleanly with Clash / FlClash / existing VPNs.
@@ -162,6 +164,8 @@ tandem link access dev.tandem 3000 13000
 The mapping is available at `127.0.0.1:13000`. `ready` confirms account membership. Verify connectivity with a request to the service. See the [deployment guide](SELF_HOSTING.md#设备域名与访问) for prerequisites and troubleshooting.
 
 ### 3. Domain Board & AI Control
+
+![Tandem domain assignment board](assets/screenshots/domains-light.png)
 
 - **Optional service aliases**. In **Domains → Assign Domain**, choose a device and enter a short name and a target port to use port 80 on the alias. HTTPS loopback targets use port 443 and the target service provides the certificate. Paths, rewrite rules and non-loopback targets support URL previews only.
   ```sh
