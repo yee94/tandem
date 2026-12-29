@@ -61,46 +61,26 @@ Per-binary breakdown:
 
 ## Network Strategy
 
+Regular traffic keeps using your existing proxy or VPN. Tandem handles only its own requests, so the two paths stay separate.
+
 ```text
-+-------------------------------------------------------------------------+
-|                           Your Computer (Host)                          |
-|                                                                         |
-|  Ordinary Apps / Browser                                                |
-|    |                                                                    |
-|    +--> System DNS / Proxy / Route ---> Clash / FlClash / Existing VPN  |
-|    |    (UNCHANGED by Tandem)           (Normal internet traffic)       |
-|    |                                                                    |
-|  Tandem (app-layer only, NO TUN, NO global DNS, NO hosts edit)          |
-|    |                                                                    |
-|    |-- [Control Plane - LIVE] ---------------------------------------+  |
-|    |     tandem / tandem-ui                                          |  |
-|    |       -- HTTPS POST (<= 768 B, Ed25519 signed) -->              |  |
-|    |                                                                 v  |
-|    |                                          [Tandem Relay]            |
-|    |                                          - Account & pubkey check  |
-|    |                                          - Pairing invite relay    |
-|    |                                          - NO business payload     |
-|    |                                                                    |
-|    |-- [AI Local RPC - LIVE, opt-in] --------------------------------+  |
-|    |     ~/.tandem/agent.sock (Unix Socket, NO TCP port)                |
-|    |                                                                    |
-|    |-- [Desktop Handoff - LIVE] -------------------------------------+  |
-|    |     macOS: system Screen Sharing / Windows: system mstsc.exe (RDP) |
-|    |     (Uses short hostname; system verifies target & credentials)    |
-|    |                                                                    |
-|    +-- [Service Domain & Data Plane - PLANNED] ----------------------+  |
-|          *.tandem (Split DNS, NOT .local)                               |
-|            --> Local HTTP Gateway (no root CA needed)                   |
-|            --> E2EE Direct Peer Link (optional self-hosted relay)       |
-|                                                                         |
-+-------------------------------------------------------------------------+
+Existing network
+  Browser / Apps  --->  System DNS & Proxy  --->  Clash / FlClash / VPN  --->  Internet
+
+Tandem
+  Login / Pair    --->  HTTPS /account      --->  Relay server
+  Remote desktop  --->  Screen Sharing / RDP
+  AI control      --->  ~/.tandem/agent.sock
+  *.tandem        --->  Local HTTP gateway  --->  Peer device (planned)
 ```
 
-| System Resource | Policy |
+| Item | Behavior |
 | --- | --- |
-| TUN / Proxy / Default Route / Global DNS / `hosts` | Unchanged |
-| Local AI RPC | `~/.tandem/agent.sock` only, off by default, no TCP port |
-| Account Endpoint | `POST /account` (≤ 768 B), behind any existing HTTPS proxy |
+| TUN, system proxy, routes, global DNS, `hosts` | Untouched |
+| Login & pairing | Sends HTTPS `POST /account` to Relay, max 768 B, no app payloads |
+| Remote desktop | Hands off to macOS Screen Sharing or Windows RDP after verification |
+| AI control | Uses local `~/.tandem/agent.sock` only, off by default, no TCP port |
+| Custom domains | Planned `*.tandem` split DNS and local HTTP gateway, leaving `.local` alone |
 
 ---
 

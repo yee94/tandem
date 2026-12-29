@@ -61,46 +61,26 @@ Tandem 是基于 **Blood 0.0.26** 原生开发的轻量跨设备互联工具。�
 
 ## 网络策略
 
+普通上网继续走系统原有的代理或 VPN，Tandem 只处理自己的请求，两路互不干扰。
+
 ```text
-+-------------------------------------------------------------------------+
-|                           Your Computer (Host)                          |
-|                                                                         |
-|  Ordinary Apps / Browser                                                |
-|    |                                                                    |
-|    +--> System DNS / Proxy / Route ---> Clash / FlClash / Existing VPN  |
-|    |    (UNCHANGED by Tandem)           (Normal internet traffic)       |
-|    |                                                                    |
-|  Tandem (app-layer only, NO TUN, NO global DNS, NO hosts edit)          |
-|    |                                                                    |
-|    |-- [Control Plane - LIVE] ---------------------------------------+  |
-|    |     tandem / tandem-ui                                          |  |
-|    |       -- HTTPS POST (<= 768 B, Ed25519 signed) -->              |  |
-|    |                                                                 v  |
-|    |                                          [Tandem Relay]            |
-|    |                                          - Account & pubkey check  |
-|    |                                          - Pairing invite relay    |
-|    |                                          - NO business payload     |
-|    |                                                                    |
-|    |-- [AI Local RPC - LIVE, opt-in] --------------------------------+  |
-|    |     ~/.tandem/agent.sock (Unix Socket, NO TCP port)                |
-|    |                                                                    |
-|    |-- [Desktop Handoff - LIVE] -------------------------------------+  |
-|    |     macOS: system Screen Sharing / Windows: system mstsc.exe (RDP) |
-|    |     (Uses short hostname; system verifies target & credentials)    |
-|    |                                                                    |
-|    +-- [Service Domain & Data Plane - PLANNED] ----------------------+  |
-|          *.tandem (Split DNS, NOT .local)                               |
-|            --> Local HTTP Gateway (no root CA needed)                   |
-|            --> E2EE Direct Peer Link (optional self-hosted relay)       |
-|                                                                         |
-+-------------------------------------------------------------------------+
+Existing network
+  Browser / Apps  --->  System DNS & Proxy  --->  Clash / FlClash / VPN  --->  Internet
+
+Tandem
+  Login / Pair    --->  HTTPS /account      --->  Relay server
+  Remote desktop  --->  Screen Sharing / RDP
+  AI control      --->  ~/.tandem/agent.sock
+  *.tandem        --->  Local HTTP gateway  --->  Peer device (planned)
 ```
 
-| 系统资源 | 策略 |
+| 项目 | 做法 |
 | --- | --- |
-| TUN / 系统代理 / 默认路由 / 全局 DNS / `hosts` | 均不修改 |
-| 本机 AI RPC | 仅 `~/.tandem/agent.sock`，默认关闭，无 TCP 端口 |
-| 账号服务 | `POST /account`（≤ 768 B），可挂在已有 HTTPS 反代后 |
+| 虚拟网卡、系统代理、路由、全局 DNS、`hosts` | 全部不改 |
+| 账号和配对 | 只向 Relay 发 HTTPS `POST /account`，单次不超过 768 B，不经过业务流量 |
+| 远程桌面 | 核验后交给 macOS 屏幕共享或 Windows RDP |
+| AI 操作 | 只用本机 `~/.tandem/agent.sock`，默认关闭，不开 TCP 端口 |
+| 自定义域名 | 后续通过 `*.tandem` 分域解析和本地 HTTP 转发连接对端设备，不碰 `.local` |
 
 ---
 
