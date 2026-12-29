@@ -32,16 +32,27 @@ export function directory(sql) {
       requireValid(stamp > device.stamp)
       run('UPDATE devices SET stamp=? WHERE key=?', stamp, key)
     }
+    if (op === 'leave') {
+      requireValid(target === '-' && (device?.name == null || device.name === account))
+      if (device?.card) {
+        advance()
+        run('DELETE FROM links WHERE a=? OR b=?', device.card, device.card)
+        // Keep the timestamp to reject stale joins. Revoked keys retain their account.
+        run('UPDATE devices SET name=NULL, host=NULL, card=NULL WHERE key=?', key)
+      }
+      return respond('left')
+    }
     if (op === 'join' || op === 'revoke') {
       const [owner] = run('SELECT public FROM accounts WHERE name=?', account)
       requireValid(owner)
       const peer = prove(owner.public)
       if (op === 'join') {
-        requireValid(peer === '-' && (!device || member))
+        requireValid(peer === '-' && (!device || member || (device.name === null && stamp > device.stamp)))
         if (member) advance()
         else {
           requireValid(run('SELECT count(*) AS n FROM devices WHERE name=? AND card IS NOT NULL', account)[0].n < 256)
-          run('INSERT INTO devices VALUES (?,?,?,?,?)', key, account, mine, mine.slice(69), stamp)
+          if (device) run('UPDATE devices SET name=?, card=?, host=?, stamp=? WHERE key=?', account, mine, mine.slice(69), stamp, key)
+          else run('INSERT INTO devices VALUES (?,?,?,?,?)', key, account, mine, mine.slice(69), stamp)
         }
       } else {
         requireValid(member && peer !== mine && run('SELECT 1 FROM devices WHERE name=? AND card=?', account, peer).length)

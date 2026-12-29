@@ -244,7 +244,7 @@ pub fn cli_whoami(cli_path: str) -> std.Result<str, CliError> needs { std.sys.Pr
     }
 }
 
-/// 调用 `tandem logout` 移除本地登录配置并清空本地同账号清单。
+/// 调用 `tandem logout` 从账号移除本机，确认后再清理本地配置。
 pub fn cli_logout(cli_path: str) -> std.Result<str, CliError> needs { std.sys.Process } {
     let args: Vec<str> = ["logout"]
     run_cli_action(cli_path, "退出登录", move args, CLI_TIMEOUT_NS)

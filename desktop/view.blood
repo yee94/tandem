@@ -712,18 +712,6 @@ priv fn draw_identity_view(s: AppState, t: shadcn.Theme, sc: SemanticColors, mut
             v.row("id_tb_l", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 8.0 }) { mut v =>
                 shadcn.text(mut v, "id_h", "本机身份", t, 23.0, ui.FACE_SEMIBOLD, t.foreground)
             }
-            v.row("id_tb_r", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 6.0 }) { mut v =>
-                if s.account is .Some(_) {
-                    shadcn.button(
-                        mut v,
-                        "logout_btn",
-                        "退出登录",
-                        shadcn.ButtonProps { variant: .Ghost, size: .Sm, icon: "rectangle.portrait.and.arrow.right", disabled: !cli_ok },
-                        t,
-                        .RequestLogout,
-                    )
-                }
-            }
         }
 
         v.scroll("id_scroll", ui.Box { w: .Fill, h: .Fill }) { mut v =>
@@ -854,7 +842,7 @@ priv fn draw_modals(s: AppState, t: shadcn.Theme, sc: SemanticColors, mut v: ui.
     // 确认退出登录
     let logout_open = s.modal is .ConfirmLogout
     shadcn.alert_dialog(mut v, "logout_confirm_dialog", logout_open, t, .CloseModal) { mut v =>
-        shadcn.dialog_header(mut v, "logout_hdr", "退出当前账号？", "将清空本机登录信息、域名配置和流量日志。", t)
+        shadcn.dialog_header(mut v, "logout_hdr", "退出登录并移除这台设备？", "本机连接将断开，登录信息、域名配置和流量日志将清空。其他设备保持登录。再次加入需要完整的账号登录信息。", t)
         shadcn.dialog_footer(mut v, "logout_actions") { mut v =>
             shadcn.button(mut v, "cancel_logout", "取消", shadcn.ButtonProps { variant: .Ghost }, t, .CloseModal)
             shadcn.button(mut v, "submit_logout", "退出登录", shadcn.ButtonProps { variant: .Destructive }, t, .ConfirmLogoutSubmit)

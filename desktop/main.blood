@@ -9,6 +9,11 @@ priv const MIN_W: f32 = 740.0
 priv const MIN_H: f32 = 580.0
 priv const SCENE_CAPACITY: u64 = 1280u64
 
+priv extern service DesktopPermissions {
+    fn status() -> i32 = "tandem_desktop_permissions"
+    fn request(kind: u32) = "tandem_rd_request_permission"
+}
+
 priv extern service MenuBar {
     fn open_web(url: [u8]) = "tandem_open_web"
     fn enabled() -> i32 = "tandem_menu_enabled"
@@ -31,7 +36,7 @@ priv fn window_spec(theme: ui.tokens.Theme) -> ui.app.WindowSpec {
 priv fn declare_window(s: AppState, mut sh: ui.app.Shell<ui.app.Main, Msg>) {
     sh.window_with(ui.app.MAIN, WINDOW_TITLE, window_spec(s.theme))
     if s.remote_desktop.active || s.access.active { sh.every("link_io", std.time.Duration { ns: 250000000 }, .Noop) }
-    if std.os.macos() && s.menu_enabled { sh.every("menu", std.time.Duration { ns: 1_000_000_000 }, .Noop) }
+    if std.os.macos() && (s.menu_enabled || s.nav is .Settings) { sh.every("menu", std.time.Duration { ns: 1_000_000_000 }, .Noop) }
     if s.account.is_some() && (s.nav is .Devices || s.nav is .Domains) && s.modal is .None {
         sh.every("discovery", std.time.Duration { ns: 15_000_000_000 }, .ScanDevices)
         if s.scanning { sh.every("discovery_io", std.time.Duration { ns: 100_000_000 }, .Noop) }
@@ -71,7 +76,7 @@ priv fn check_update(manual: bool) -> bool needs { std.sys.Process } {
 priv fn flush_pending(
     mut r: ui.app.Runner<ui.app.Main, Msg>,
     mut s: AppState,
-) -> bool needs { ui.WindowHost, std.sys.Process, std.sys.Fs, std.sys.Clock, WinShell } {
+) -> bool needs { ui.WindowHost, std.sys.Process, std.sys.Fs, std.sys.Clock, WinShell, DesktopPermissions } {
     let action = take_pending(mut s)
     match move action {
         .OpenDeployment => { open_page(mut s, DEPLOYMENT_URL); true }
@@ -94,6 +99,10 @@ priv fn flush_pending(
             let _ = r.with_window(ui.app.MAIN) { mut w => ok = w.clipboard_write(prompt) }
             s.agent_copied = ok
             if !ok { s.notice = .Some(Notice { tone: .Warn, title: "未能复制 AI 操作说明", detail: "请稍后重试。" }) }
+            true
+        }
+        .RequestPermission(kind) => {
+            if std.os.macos() { DesktopPermissions.request(kind) }
             true
         }
         .CheckUpdate => {
@@ -143,7 +152,7 @@ priv fn udp_marker() -> Option<str> needs { std.sys.Env } {
     .Some(std.path.join(home, ".tandem/desktop-no-udp"))
 }
 
-priv fn run_desktop() -> u8 needs { ui.WindowHost, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Env, WinShell, MenuBar } {
+priv fn run_desktop() -> u8 needs { ui.WindowHost, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Env, WinShell, MenuBar, DesktopPermissions } {
     let r = ui.app.Runner.open<ui.app.Main, Msg>()
     defer r.close()
 
@@ -175,6 +184,7 @@ priv fn run_desktop() -> u8 needs { ui.WindowHost, std.sys.Process, std.sys.Fs, 
     let access: Option<std.sys.IoChild> = .None
     let hosts: Option<std.sys.IoChild> = .None
     let hosting = LinkJob {}
+    let permission_check: u64 = 0
     let scan_buffer = std.bytes.Bytes.with_capacity(4096)
     let scan = scan_devices(.None, mut scan_buffer, mut state)
 
@@ -196,11 +206,7 @@ priv fn run_desktop() -> u8 needs { ui.WindowHost, std.sys.Process, std.sys.Fs, 
             r.wake_now()
         }
         let was_enabled = agent.is_some()
-        if state.pending is .ApplyServer { .. } | .Logout {
-            state.remote_desktop = LinkJob {}
-            state.access = LinkJob {}
-            state.agent_enabled = false
-        }
+        let logging_out = state.pending is .Logout
         if !state.agent_enabled { stop_agent(agent.take()) }
         if state.pending is .OpenWeb { url } {
             if std.os.macos() && hosting.active && hosting.status == "ready" && hosts.is_some() {
@@ -211,6 +217,17 @@ priv fn run_desktop() -> u8 needs { ui.WindowHost, std.sys.Process, std.sys.Fs, 
             state.pending = .None
         }
         let changed = flush_pending(mut r, mut state)
+        if logging_out && state.account.is_none() {
+            if move scan.take() is .Some(child) { child.abort() }
+        }
+        if std.os.macos() && state.nav is .Settings && state.account.is_some() {
+            let now = std.perf.now_ns()
+            if permission_check == 0 || now - permission_check >= 950000000 {
+                permission_check = now
+                let status = DesktopPermissions.status()
+                if status != state.desktop_permissions { state.desktop_permissions = status; changed = true }
+            }
+        } else { permission_check = 0 }
         if state.udp_enabled != udp_enabled {
             let saved = if marker is .Some(path) {
                 if state.udp_enabled { (try std.sys.Fs.remove(path)).is_ok() }
@@ -276,7 +293,7 @@ priv fn run_desktop() -> u8 needs { ui.WindowHost, std.sys.Process, std.sys.Fs, 
 
 pub fn main() -> u8 {
     provide { ui.WindowHost } {
-        provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live, WinShell, MenuBar } {
+        provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live, WinShell, MenuBar, DesktopPermissions } {
             if std.os.windows() && std.os.args() == ["--check-package"] {
                 let .Ok(path) = resolve_sibling_cli() else { return 3 }
                 if cli_identity(path).is_err() { return 4 }

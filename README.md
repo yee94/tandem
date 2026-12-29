@@ -132,7 +132,7 @@ Tandem
 
 ### 1. 登录或自建服务器
 
-- **试用节点**：登录页或设置中点「试用节点」，或直接[申请个人账号](https://tandem.useyuri.top/)（浏览器生成密钥，只提交公钥与签名）。该节点仅支持开户和设备发现。跨机访问需要在支持 TDP2 的自部署节点开户。
+- **试用节点**：在登录页点「试用节点」，或直接[申请个人账号](https://tandem.useyuri.top/)（浏览器生成密钥，只提交公钥与签名）。该节点仅支持开户和设备发现。跨机访问需要在支持 TDP2 的自部署节点开户。
 - **已有服务器**：管理员开户一次，把完整登录信息通过加密渠道交付；设备登录后自动发现同账号设备。
 - **自己部署**：用 [Docker Compose](SELF_HOSTING.md#docker-compose-部署) 部署 `ghcr.io/yee94/tandem-relay:latest`（`amd64` / `arm64`），启用设备间传输加 `--profile transport up -d relay link`（发布 `8082/TCP` 与 `8082/UDP`，纯 TCP 模式叠加 `compose.tcp.yaml`）；也可用 [For AI 部署指令](SELF_HOSTING.md#for-ai--复制给你的-ai-助手)。
 - **Web 后台**：按需[临时开启 `tandem-web`](SELF_HOSTING.md#临时开启-web-管理后台)创建账号、重置密钥或撤销设备。

@@ -13,10 +13,15 @@ build = pathlib.Path(__file__).resolve().parents[1] / 'build'
 
 
 class Authority(http.server.BaseHTTPRequestHandler):
+    drop_reply = False
+
     def do_POST(self):
         size = self.headers['Content-Length']
         reply = subprocess.check_output([build / 'authority.cgi'], input=self.rfile.read(int(size)),
                                         env=dict(env, REQUEST_METHOD='POST', CONTENT_LENGTH=size))
+        if self.drop_reply:
+            self.send_error(503)
+            return
         self.send_response(int(reply.split()[1]))
         self.end_headers()
         self.wfile.write(reply.split(b'\r\n\r\n')[1])
@@ -93,6 +98,19 @@ with contextlib.ExitStack() as stack:
     for name in ('Alice', 'Bob'):
         run(name, 'login', data=line)
     bob = run('Bob', 'identity')
+    Authority.drop_reply = True
+    try:
+        run('Bob', 'logout')
+        raise AssertionError('logout succeeded without a signed reply')
+    except subprocess.CalledProcessError:
+        pass
+    finally:
+        Authority.drop_reply = False
+    assert run('Bob', 'settings') and 'leave' in run('Bob', 'traffic')
+    assert not run('Alice', 'discover')
+    run('Bob', 'logout')
+    assert not run('Alice', 'discover') and not run('Bob', 'settings')
+    run('Bob', 'login', data=line)
     assert run('Alice', 'discover') == 'ready ' + bob
     assert 'bob.tandem ' + bob in run('Alice', 'domain', 'machines').splitlines()
     run('admin', 'link', 'serve', endpoint, job=True)

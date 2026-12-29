@@ -57,33 +57,12 @@ priv fn load_settings(mut s: AppState) needs { std.sys.Process } {
     }
 }
 
-priv fn apply_server(mut s: AppState, url: str, pin: str) needs { std.sys.Process, std.sys.Fs } {
-    let .Some(path) = s.cli_path.clone() else { return }
-    match login_device(mut s, path, url, pin) {
-        .Ok(account) => {
-            let theme = s.theme
-            let light = s.light_art
-            let dark = s.dark_art
-            s = AppState { theme, menu_enabled: s.menu_enabled, udp_enabled: s.udp_enabled, light_art: light, dark_art: dark, pending: .None, nav: .Settings, account: .Some(account) }
-            execute_refresh(mut s)
-            if s.account.is_some() { s.notice = .Some(Notice { tone: .Ok, title: "服务器已切换", detail: "" }) }
-        }
-        .Err(_) => s.notice = .Some(Notice { tone: .Danger, title: "未能切换服务器", detail: "请检查地址、公钥及本机登记状态。" })
-    }
-}
-
 priv fn draw_settings(s: AppState, t: shadcn.Theme, sc: SemanticColors, mut v: ui.View<Msg>) {
     let group = v.style(ui.Style { bg: .Some(sc.surface_soft), radius: 18.0, corners: .Rounded, pad: ui.Insets.all(18.0) })
     let items = split_ascii_tokens(s.server.saved)
-    let parsed = parse_login_input(s.login_input.value)
-    let active = if parsed is .Ok(next) { !s.credential.is_empty() || "${next.url} ${next.pin}" != s.server.saved } else { false }
     v.col("settings", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.xy(26.0, 0.0) }) { mut v =>
-        v.row("toolbar", ui.Box { h: .Fixed { pt: 72.0 }, align: .Center, justify: .SpaceBetween, pad: ui.Insets { top: 6.0 } }) { mut v =>
+        v.row("toolbar", ui.Box { h: .Fixed { pt: 72.0 }, align: .Center, pad: ui.Insets { top: 6.0 } }) { mut v =>
             shadcn.text(mut v, "title", "设置", t, 23.0, ui.FACE_SEMIBOLD, t.foreground)
-            v.row("nodes", ui.Box { w: .Hug, h: .Hug, gap: 12.0 }) { mut v =>
-                trial_button(mut v, t)
-                help_link(mut v, "help", "自己部署", t, .SelfHost)
-            }
         }
         v.scroll("scroll", ui.Box.fill()) { mut v =>
             v.col("body", ui.Box { h: .Hug, gap: 16.0, pad: ui.Insets.xy(0.0, 14.0) }) { mut v =>
@@ -95,6 +74,22 @@ priv fn draw_settings(s: AppState, t: shadcn.Theme, sc: SemanticColors, mut v: u
                             shadcn.para(mut v, "detail", "统计账号请求与设备传输。点击菜单栏图标查看同账号服务。", t, 12.5, ui.FACE_REGULAR, t.muted_foreground)
                         }
                         settings_switch(mut v, s.menu_enabled, t, "在菜单栏显示 Tandem 速率", .ToggleMenu)
+                    }
+                    v.col("permissions", ui.Box { h: .Hug, style: group, gap: 10.0 }) { mut v =>
+                        shadcn.text(mut v, "title", "远程桌面授权", t, 16.0, ui.FACE_SEMIBOLD, t.foreground)
+                        shadcn.para(mut v, "hint", "仅在其他设备需要控制这台 Mac 时授权。若授权后未生效，请重新打开 Tandem。", t, 12.5, ui.FACE_REGULAR, t.muted_foreground)
+                        for (key, label, detail, kind, mask) in [("screen", "屏幕录制", "让对方看到这台 Mac 的屏幕", 0u32, 1i32), ("input", "辅助功能", "让对方使用鼠标和键盘", 1u32, 2i32)] {
+                            let granted = (s.desktop_permissions & mask) != 0
+                            v.row(key, ui.Box { h: .Hug, align: .Center, gap: 12.0 }) { mut v =>
+                                shadcn.text(mut v, "label", label, t, 14.0, ui.FACE_MEDIUM, t.foreground)
+                                shadcn.para(mut v, "detail", detail, t, 12.5, ui.FACE_REGULAR, t.muted_foreground)
+                                if granted {
+                                    shadcn.text(mut v, "granted", "已授权", t, 13.0, ui.FACE_MEDIUM, t.primary)
+                                } else {
+                                    shadcn.button(mut v, "request", "去授权", shadcn.ButtonProps { variant: .Secondary, size: .Sm }, t, .RequestPermission(kind))
+                                }
+                            }
+                        }
                     }
                     v.row("updates", ui.Box { h: .Hug, style: group, align: .Center }) { mut v =>
                         shadcn.para(mut v, "name", "启动时自动检查新版本", t, 14.0, ui.FACE_MEDIUM, t.foreground)
@@ -117,24 +112,6 @@ priv fn draw_settings(s: AppState, t: shadcn.Theme, sc: SemanticColors, mut v: u
                         }
                     }
                 }
-                v.col("switch", ui.Box { h: .Hug, gap: 12.0, style: group }) { mut v =>
-                    shadcn.text(mut v, "label", "切换服务器", t, 15.0, ui.FACE_SEMIBOLD, t.foreground)
-                    v.row("line", ui.Box { h: .Hug, align: .Center, gap: 8.0 }) { mut v =>
-                        v.col("input", ui.Box { w: .Fill, h: .Hug }) { mut v =>
-                            flat_text_field(mut v, "server", "粘贴账号登录信息", s.login_input, !s.login_input.value.is_empty() && parsed.is_err(), false, t, sc, |move c| Msg.LoginInputChanged { change: move c })
-                        }
-                        shadcn.button(mut v, "paste", "粘贴", shadcn.ButtonProps { variant: .Ghost, size: .Sm, icon: "doc.on.clipboard" }, t, .PasteLoginFromClipboard)
-                    }
-                    if parsed is .Ok(new) {
-                        shadcn.para(mut v, "destination", if active { "${new.url}   ${short_fingerprint(new.pin)}" } else { "当前已使用这台服务器。" }, t, 13.0, ui.FACE_MEDIUM, t.primary)
-                    } else if parsed is .Err(issue) && !(issue is .Empty) {
-                        shadcn.para(mut v, "error", login_error_text(issue), t, 12.5, ui.FACE_MEDIUM, t.destructive)
-                    }
-                    v.row("actions", ui.Box { h: .Hug, justify: .SpaceBetween, align: .Center }) { mut v =>
-                        help_link(mut v, "help", "如何获取登录信息", t, .JoinHelp)
-                        shadcn.button(mut v, "apply", "验证并切换", shadcn.ButtonProps { size: .Sm, disabled: !active }, t, .ApplyServer)
-                    }
-                }
                 if std.os.macos() {
                     v.row("rpc", ui.Box { h: .Hug, style: group, align: .Center, gap: 14.0 }) { mut v =>
                         shadcn.para(mut v, "label", "AI 操作", t, 15.0, ui.FACE_SEMIBOLD, t.foreground)
@@ -151,6 +128,10 @@ priv fn draw_settings(s: AppState, t: shadcn.Theme, sc: SemanticColors, mut v: u
                         shadcn.para(mut v, "state", "优先局域网直连，其次 IPv6 直连。关闭后跳过 UDP，最后使用中继。仅影响新连接。", t, 12.5, ui.FACE_REGULAR, t.muted_foreground)
                     }
                     settings_switch(mut v, s.udp_enabled, t, "允许 UDP 直连", .ToggleUdp)
+                }
+                v.row("logout", ui.Box { h: .Hug, style: group, align: .Center, gap: 14.0 }) { mut v =>
+                    shadcn.para(mut v, "detail", "退出后，这台设备会从当前账号的设备列表中移除。", t, 13.0, ui.FACE_REGULAR, t.muted_foreground)
+                    shadcn.button(mut v, "logout_btn", "退出登录", shadcn.ButtonProps { variant: .Destructive, size: .Sm }, t, .RequestLogout)
                 }
             }
         }
@@ -195,13 +176,6 @@ priv fn join_action(first: bool, t: shadcn.Theme, mut v: ui.View<Msg>) {
 }
 
 priv fn draw_server_modals(s: AppState, t: shadcn.Theme, sc: SemanticColors, mut v: ui.View<Msg>) {
-    shadcn.alert_dialog(mut v, "change_server", s.modal is .ChangeServer, t, .CloseModal) { mut v =>
-        shadcn.dialog_header(mut v, "title", "切换账号服务器？", "新服务器验证通过后，将清空本机域名配置和流量日志。请先核对服务器地址及公钥指纹。", t)
-        if parse_login_input(s.login_input.value) is .Ok(next) {
-            shadcn.para(mut v, "destination", "${next.url}\n${short_fingerprint(next.pin)}", t, 13.5, ui.FACE_MEDIUM, t.primary)
-        }
-        shadcn.alert_dialog_footer(mut v, "buttons", "取消", "验证并切换", false, t, .CloseModal, .ConfirmServer)
-    }
     shadcn.dialog(mut v, "join_guide", s.modal is .JoinHelp, 488.0, t, .CloseModal) { mut v =>
         shadcn.text(mut v, "title", "获取登录信息", t, 18.0, ui.FACE_SEMIBOLD, t.foreground)
         draw_exchange(s, t, sc, mut v)

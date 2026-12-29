@@ -31,7 +31,7 @@ priv fn traffic_rows(root: str) -> Vec<str> needs { Windows, std.sys.Fs } fails 
     if rows.len() > 128 { fail refused() }
     for row in rows {
         let f = row.split(" ")
-        if f.len() != 7 || !(f[1] == "login" || f[1] == "discover" || f[1] == "inbox" || f[1] == "check" || f[1] == "pair" || f[1] == "forget" || f[1] == "desktop" || f[1] == "status" || f[1] == "transfer") { fail refused() }
+        if f.len() != 7 || !(f[1] == "login" || f[1] == "leave" || f[1] == "discover" || f[1] == "inbox" || f[1] == "check" || f[1] == "pair" || f[1] == "forget" || f[1] == "desktop" || f[1] == "status" || f[1] == "transfer") { fail refused() }
         if !(f[2] == "direct" || f[2] == "udp" || f[2] == "ipv6" || f[2] == "lan" || f[2] == "loopback" || f[2] == "proxy" || f[2] == "unknown" || f[2] == "relay") { fail refused() }
         if f[6] != "ok" && f[6] != "failed" { fail refused() }
         for i in [0u64, 3u64, 4u64, 5u64] {

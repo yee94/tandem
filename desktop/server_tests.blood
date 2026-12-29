@@ -1,6 +1,6 @@
 namespace tandem_ui
 
-test "trial node button opens the application page from login and settings without switching account" {
+test "trial and deployment links stay on login and are absent from the settings toolbar" {
     let login = ui.key("root").child("lo_layout").child("lo_stage").child("lo_col").child("lo_login_zone").child("login_help")
     let settings = ui.key("root").child("ws_root").child("ws_main").child("settings").child("toolbar").child("nodes")
     for signed_in in [false, true] {
@@ -10,11 +10,55 @@ test "trial node button opens the application page from login and settings witho
         let scene = ui.Scene.open<Msg>(1280u64, 740.0, 580.0)
         let sh = ui.FakeShell {}
         let _ = scene.step_outline_with(s, mut sh, ui.OutlineText {}, draw_app)
+        if signed_in {
+            assert scene.rect_of(button).is_none() && scene.rect_of(settings.child("help")).is_none()
+            continue
+        }
+        assert scene.rect_of(login.child("host")).is_some()
         let .Some(rect) = scene.rect_of(button) else { assert false; return }
         assert rect.x >= 0.0 && rect.x + rect.w <= 740.0 && rect.y >= 0.0 && rect.y + rect.h <= 580.0
         scene.input_with(mut s, .Activate { id: button }, draw_app, workspace_input)
         assert s.pending is .OpenTrial && s.account.is_some() == signed_in
     }
+}
+
+test "desktop permission rows independently request missing access on macOS" {
+    if !std.os.macos() { return }
+    let panel = ui.key("root").child("ws_root").child("ws_main").child("settings").child("scroll").child("body").child("permissions")
+    for status in [0i32, 1i32, 2i32, 3i32] {
+        let s = AppState { account: .Some("studio"), nav: .Settings, pending: .None, desktop_permissions: status }
+        let scene = ui.Scene.open<Msg>(1280u64, 740.0, 580.0)
+        let sh = ui.FakeShell {}
+        let _ = scene.step_outline_with(s, mut sh, ui.OutlineText {}, draw_app)
+        assert s.pending is .None
+        for (key, kind, mask) in [("screen", 0u32, 1i32), ("input", 1u32, 2i32)] {
+            let button = panel.child(key).child("request")
+            if (status & mask) != 0 {
+                assert scene.rect_of(button).is_none() && scene.rect_of(panel.child(key).child("granted")).is_some()
+            } else {
+                let .Some(rect) = scene.rect_of(button) else { assert false; return }
+                assert rect.x + rect.w <= 740.0 && rect.y + rect.h <= 580.0
+                scene.input_with(mut s, .Activate { id: button }, draw_app, workspace_input)
+                assert s.pending == .RequestPermission(kind)
+                s.pending = .None
+            }
+        }
+    }
+}
+
+test "settings ends with logout and requires confirmation" {
+    let body = ui.key("root").child("ws_root").child("ws_main").child("settings").child("scroll").child("body")
+    let s = AppState { account: .Some("studio"), nav: .Settings, pending: .None }
+    let scene = ui.Scene.open<Msg>(1280u64, 980.0, 1600.0)
+    let sh = ui.FakeShell {}
+    let _ = scene.step_outline_with(s, mut sh, ui.OutlineText {}, draw_app)
+    assert scene.rect_of(body.child("switch")).is_none()
+    let button = body.child("logout").child("logout_btn")
+    let .Some(rect) = scene.rect_of(button) else { assert false; return }
+    let .Some(relay) = scene.rect_of(body.child("relay")) else { assert false; return }
+    assert rect.y >= relay.y + relay.h
+    scene.input_with(mut s, .Activate { id: button }, draw_app, workspace_input)
+    assert s.modal is .ConfirmLogout && s.pending is .None
 }
 
 test "settings stays at the bottom of the sidebar and opens at both window sizes" {
@@ -46,19 +90,6 @@ test "join guide actions return to one login input and self hosting opens the pr
     reduce(mut s, .Trial, mut cmds)
     assert s.pending is .OpenTrial && s.modal is .None
     assert TRIAL_URL == "https://tandem.useyuri.top/"
-}
-
-test "server switch needs a valid combined line and explicit confirmation" {
-    let s = AppState { pending: .None, nav: .Settings, account: .Some("studio") }
-    let cmds = ui.Cmds.new<Msg>()
-    apply_paste_login_result(mut s, .Some("https://auth.example/account"))
-    reduce(mut s, .ApplyServer, mut cmds)
-    assert s.modal is .None
-    apply_paste_login_result(mut s, .Some("https://auth.example/account $SAMPLE_SERVER_PIN"))
-    reduce(mut s, .ApplyServer, mut cmds)
-    assert s.pending is .None && s.modal is .ChangeServer
-    reduce(mut s, .ConfirmServer, mut cmds)
-    assert s.pending == .ApplyServer { url: "https://auth.example/account", pin: SAMPLE_SERVER_PIN }
 }
 
 priv layer TrafficClock: std.sys.Clock {
