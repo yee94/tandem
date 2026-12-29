@@ -97,6 +97,10 @@ test "device icons distinguish platform hints and Mac form factors" {
 }
 
 priv fn device_mark(mut v: ui.View<Msg>, key: str, s: AppState, card: PairCard, size: f32, t: shadcn.Theme) {
+    device_mark_on(mut v, key, s, card, size, t.background, t)
+}
+
+priv fn device_mark_on(mut v: ui.View<Msg>, key: str, s: AppState, card: PairCard, size: f32, ring_bg: ui.Color, t: shadcn.Theme) {
     let state = availability(s,card)
     let label = match state { .Online => "在线", .Offline => "离线", .Unknown => "状态未知" }
     let dot = std.num.max<f32>(6.0, size*0.30)
@@ -105,7 +109,7 @@ priv fn device_mark(mut v: ui.View<Msg>, key: str, s: AppState, card: PairCard, 
     v.stack(key,ui.Box { w: .Fixed { pt: side }, h: .Fixed { pt: side } }) { mut v =>
         draw_device_illustration(mut v, "machine", machine_icon(s,card), size, t.foreground, t.muted_foreground, t.primary)
         v.row("corner",ui.Box { w: .Fill, h: .Fill, align: .End, justify: .End }) { mut v =>
-            let ring = v.style(ui.Style { bg: .Some(t.background), radius: 20.0, corners: .Rounded })
+            let ring = v.style(ui.Style { bg: .Some(ring_bg), radius: 20.0, corners: .Rounded })
             v.row("ring",ui.Box { w: .Fixed { pt: dot+3.0 }, h: .Fixed { pt: dot+3.0 }, align: .Center, justify: .Center, style: ring }) { mut v =>
                 let badge = v.style(ui.Style { bg: if state is .Unknown { .None } else { .Some(color) }, border: .Some(color), border_w: 1.0, radius: 20.0, corners: .Rounded })
                 v.rect("status", ui.Box { w: .Fixed { pt: dot }, h: .Fixed { pt: dot }, style: badge })

@@ -17,6 +17,37 @@ pub struct Notice {
 }
 
 @derive(Copy, Eq, Show)
+pub enum ThemeMode {
+    System
+    Light
+    Dark
+}
+
+pub fn resolve_theme(mode: ThemeMode, system: ui.tokens.Theme) -> ui.tokens.Theme {
+    match mode {
+        .System => system
+        .Light => .Light
+        .Dark => .Dark
+    }
+}
+
+pub fn parse_theme_mode(raw: str) -> ThemeMode {
+    match std.text.lower(raw.trim()) {
+        "light" => .Light
+        "dark" => .Dark
+        _ => .System
+    }
+}
+
+pub fn theme_mode_key(mode: ThemeMode) -> str {
+    match mode {
+        .System => "system"
+        .Light => "light"
+        .Dark => "dark"
+    }
+}
+
+@derive(Copy, Eq, Show)
 pub enum NavTab {
     Devices
     Domains
@@ -95,6 +126,7 @@ pub enum Msg {
     ConfirmClearTraffic
     RefreshAll
     ToggleTheme
+    SetThemeMode(ThemeMode)
     DismissNotice
     CopyIdentity
     LoginInputChanged { pub change: ui.FieldChange }
@@ -130,6 +162,8 @@ pub struct AppState {
     pub agent_copied: bool = false
     pub light_art: Artwork = Artwork {}
     pub dark_art: Artwork = Artwork {}
+    pub theme_mode: ThemeMode = .System
+    pub system_theme: ui.tokens.Theme = .Dark
     pub theme: ui.tokens.Theme = .Dark
     pub nav: NavTab = .Devices
     pub cli_path: Option<str> = .None
@@ -262,10 +296,16 @@ pub fn reduce(mut s: AppState, move msg: Msg, mut _cmds: ui.Cmds<Msg>) {
             }
         }
         .ToggleTheme => {
-            s.theme = match s.theme {
+            s.theme_mode = match s.theme_mode {
+                .System => .Light
                 .Light => .Dark
-                .Dark => .Light
+                .Dark => .System
             }
+            s.theme = resolve_theme(s.theme_mode, s.system_theme)
+        }
+        .SetThemeMode(mode) => {
+            s.theme_mode = mode
+            s.theme = resolve_theme(s.theme_mode, s.system_theme)
         }
         .DismissNotice => {
             s.notice = .None
@@ -662,7 +702,7 @@ pub fn execute_cli_action(mut s: AppState, move action: PendingAction) needs { s
             s.cli_error = .None
             match cli_logout(cli_path) {
                 .Ok(_) => {
-                    s = AppState { theme: s.theme, menu_enabled: s.menu_enabled, udp_enabled: s.udp_enabled, light_art: s.light_art, dark_art: s.dark_art, pending: .None }
+                    s = AppState { theme: s.theme, theme_mode: s.theme_mode, system_theme: s.system_theme, menu_enabled: s.menu_enabled, udp_enabled: s.udp_enabled, light_art: s.light_art, dark_art: s.dark_art, pending: .None }
                     execute_refresh(mut s)
                     s.notice = .Some(Notice {
                         tone: .Ok

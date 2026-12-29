@@ -527,7 +527,7 @@ test "domain headers align with data and the search field filters and clears at 
         let .Some(add) = scene.rect_of(page.child("toolbar").child("add")) else { assert false; return }
         assert root.h == add.h && root.y == add.y && root.x + root.w < add.x && add.x + add.w <= width
         assert scene.rect_of(page.child("scroll").child("body").child("zone")).is_none()
-        for column in ["service", "domain", "device", "url"] {
+        for column in ["service", "domain", "target"] {
             let .Some(header) = scene.rect_of(table.child("headers").child(column)) else { assert false; return }
             let .Some(cell) = scene.rect_of(table.child(id).child(if column == "domain" { "name" } else { column })) else { assert false; return }
             assert(header.x == cell.x && header.w == cell.w)
@@ -551,10 +551,80 @@ test "domain headers align with data and the search field filters and clears at 
         reduce(mut s, .CloseModal, mut cmds)
         scene.invalidate()
         let _ = scene.step_outline_with(s, mut sh, text, draw_app)
-        scene.input_with(mut s, .Activate { id: table.child(id).child("edit") }, draw_app, workspace_input)
+        scene.input_with(mut s, .Activate { id: table.child(id).child("actions").child("open") }, draw_app, workspace_input)
+        assert take_pending(mut s) == .OpenBrowser { url: "http://preview.tandem/" }
+        let _ = scene.step_outline_with(s, mut sh, text, draw_app)
+        scene.input_with(mut s, .Activate { id: table.child(id).child("actions").child("edit") }, draw_app, workspace_input)
         let _ = scene.step_outline_with(s, mut sh, text, draw_app)
         scene.input_with(mut s, .Key { key: .Char { ch: 'r' }, mods: ui.Mods { cmd: true } }, draw_app, workspace_input)
         assert(s.modal is .DomainDrawer && s.pending is .None)
         assert(s.domains.draft.name.value == "preview" && draft_domain(s.domains) == s.domains.rows[0].name)
+    }
+}
+
+test "theme mode supports system, light, dark, persistence, logout preservation, and settings selector" {
+    assert parse_theme_mode("system") == .System
+    assert parse_theme_mode("LIGHT\n") == .Light
+    assert parse_theme_mode("  Dark ") == .Dark
+    assert parse_theme_mode("invalid") == .System
+    assert theme_mode_key(.System) == "system"
+    assert theme_mode_key(.Light) == "light"
+    assert theme_mode_key(.Dark) == "dark"
+    assert resolve_theme(.System, .Light) is .Light
+    assert resolve_theme(.System, .Dark) is .Dark
+    assert resolve_theme(.Light, .Dark) is .Light
+    assert resolve_theme(.Dark, .Light) is .Dark
+
+    // 持久化读写（含自动建目录）
+    provide { std.sys.MemFs } {
+        let path = "/mock-home/.tandem/desktop-theme"
+        assert load_theme_mode(.Some(path.clone())) == .System
+        assert save_theme_mode(.Some(path.clone()), .Light)
+        assert load_theme_mode(.Some(path.clone())) == .Light
+        assert save_theme_mode(.Some(path.clone()), .Dark)
+        assert load_theme_mode(.Some(path.clone())) == .Dark
+        assert save_theme_mode(.Some(path.clone()), .System)
+        assert load_theme_mode(.Some(path)) == .System
+    }
+
+    // 三态切换与登出保留外观偏好
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        seed_mock_cli_fs()?
+        provide { MockLoggedInProcess } {
+            let s = AppState.initial()
+            s.system_theme = .Light
+            s.theme = resolve_theme(s.theme_mode, s.system_theme)
+            execute_refresh(mut s)
+            let cmds = ui.Cmds.new<Msg>()
+            assert s.theme_mode == .System && s.theme is .Light
+            reduce(mut s, .ToggleTheme, mut cmds)
+            assert s.theme_mode == .Light && s.theme is .Light
+            reduce(mut s, .ToggleTheme, mut cmds)
+            assert s.theme_mode == .Dark && s.theme is .Dark
+            reduce(mut s, .RequestLogout, mut cmds)
+            reduce(mut s, .ConfirmLogoutSubmit, mut cmds)
+            let act_logout = std.mem.replace(mut s.pending, .None)
+            execute_cli_action(mut s, move act_logout)
+            assert s.theme_mode == .Dark && s.system_theme is .Light && s.theme is .Dark
+            reduce(mut s, .ToggleTheme, mut cmds)
+            assert s.theme_mode == .System && s.theme is .Light
+        }
+    }
+
+    // 设置页外观分段选择器在双尺寸窗口下无越界且可点击切换
+    let mode_seg = ui.key("root").child("ws_root").child("ws_main").child("settings").child("scroll").child("body").child("general_sec").child("general").child("appearance").child("mode")
+    for (width, height) in [(740.0f32, 580.0f32), (980.0f32, 720.0f32)] {
+        let s = AppState { account: .Some("studio"), nav: .Settings, pending: .None, system_theme: .Light, theme: .Light }
+        let scene = ui.Scene.open<Msg>(1280u64, width, height)
+        let sh = ui.FakeShell {}
+        let _ = scene.step_outline_with(s, mut sh, ui.OutlineText {}, draw_app)
+        for (key, expected_mode, expect_dark) in [("dark", ThemeMode.Dark, true), ("light", ThemeMode.Light, false), ("system", ThemeMode.System, false)] {
+            let btn = mode_seg.child(key)
+            let .Some(rect) = scene.rect_of(btn) else { assert false; return }
+            assert rect.x >= 0.0 && rect.x + rect.w <= width && rect.y >= 0.0 && rect.y + rect.h <= height
+            scene.input_with(mut s, .Activate { id: btn }, draw_app, workspace_input)
+            assert s.theme_mode == expected_mode && (s.theme is .Dark) == expect_dark
+            let _ = scene.step_outline_with(s, mut sh, ui.OutlineText {}, draw_app)
+        }
     }
 }

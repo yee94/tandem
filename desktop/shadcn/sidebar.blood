@@ -69,14 +69,32 @@ pub fn sidebar_group<Msg>(mut v: ui.View<Msg>, key: str, label: str, expanded: b
 pub fn sidebar_menu_button<Msg>(mut v: ui.View<Msg>, key: str, symbol: str, label: str, badge: str, active: bool, expanded: bool, t: Theme, move msg: Msg) {
     let st = v.style(ui.Style {
         bg: .Some(if active { t.sidebar_accent } else { ui.Color.clear() })
-        hover_bg: .Some(t.sidebar_accent)
+        hover_bg: .Some(if active { t.sidebar_accent } else { t.sidebar_accent.scale_alpha(0.55) })
         pressed_bg: .Some(t.sidebar_accent)
+        glass: if active { .Pill } else { .Flat }
+        frost: if active { 0.7 } else { 0.0 }
+        border_w: if active { 0.75 } else { 0.0 }
+        border: if active { .Some(ui.Color.from_rgb(0xffffffu32, if t.dark { 0.20 } else { 0.86 })) } else { .None }
+        glass_rim: if active {
+            .Some(ui.GlassRim {
+                width: 1.0
+                glow_spread: 5.0
+                glow: if t.dark { 0.08 } else { 0.12 }
+                prism: 0.14
+                sheen: if t.dark { 0.65 } else { 0.84 }
+                corner: 0.65
+                wash: 0.04
+            })
+        } else { .None }
+        shadow_blur: if active { 10.0 } else { 0.0 }
+        shadow_dy: if active { 3.0 } else { 0.0 }
+        shadow_alpha: if active { if t.dark { 0.24 } else { 0.07 } } else { 0.0 }
         radius: t.radius_md()
-        corners: .Rounded
-        pad: ui.Insets.all(8.0)
+        corners: .Capsule
+        pad: ui.Insets.xy(10.0, 0.0)
     })
     let fg = if active { t.sidebar_accent_foreground } else { t.sidebar_foreground }
-    v.row(key, ui.Box { style: st, h: .Fixed { pt: 32.0 }, gap: 8.0, align: .Center }) { mut v =>
+    v.row(key, ui.Box { style: st, h: .Fixed { pt: 36.0 }, gap: 8.0, align: .Center }) { mut v =>
         v.on_click(move msg)
         v.describe(if active { ui.SELECTED } else { 0u8 }, label)
         if symbol != "" { icon(mut v, "icon", symbol, 16.0, fg) }

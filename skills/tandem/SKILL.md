@@ -40,6 +40,6 @@ tandem rpc call domain.add '{"service":"Magpie","card":"替换成完整设备标
 tandem rpc call domain.preview '{"name":"magpie.tandem","path":"/api/users?page=1"}'
 ```
 
-编辑用 `domain.edit`，以列表中的完整记录为基础，保留 `id`、`card` 和未指定的字段。省略重写规则会清空规则，`keep_query` 默认为 `true`。填写匹配前缀后，替换为空或 `/` 会移除前缀。迁移设备需重新分配，先确认是否移除原记录。`domain.remove` 只传用户明确要移除的记录 `id`。
+编辑用 `domain.edit`，以列表中的完整记录为基础，保留 `id` 和未指定的字段。更换所在设备时，将 `card` 改为同账号目标设备的卡片。省略重写规则会清空规则，`keep_query` 默认为 `true`。填写匹配前缀后，替换为空或 `/` 会移除前缀。`domain.remove` 只传用户明确要移除的记录 `id`。
 
 写入后回读列表。用 `domain.preview` 检查代表性请求，上例应返回 `http://127.0.0.1:3456/magpie/v1/users?page=1`。`rpc.info` 中的 `forwarding=false` 指自定义规则仅供预览。验证实际服务时使用设备域名、服务端口和预览得到的路径。

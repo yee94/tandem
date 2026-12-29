@@ -56,6 +56,7 @@ pub enum DomainMsg {
     ClearSearch
     Page(u64)
     Copy(u64)
+    Open(u64)
     Save
     AskRemove
     CancelRemove
@@ -166,9 +167,7 @@ priv fn update_domain(mut s: AppState, move event: DomainMsg) {
             s.domains.draft = move draft
             s.modal = .DomainDrawer
         }
-        .Select(card) => {
-            if s.domains.draft.id.is_empty() { s.domains.draft.device = .Some(move card) }
-        }
+        .Select(card) => s.domains.draft.device = .Some(move card)
         .Service(c) => { let _ = s.domains.draft.service.apply_change(c) }
         .Url(c) => { let _ = s.domains.draft.url.apply_change(c) }
         .ToggleAdvanced => { s.domains.draft.advanced = !s.domains.draft.advanced }
@@ -194,6 +193,9 @@ priv fn update_domain(mut s: AppState, move event: DomainMsg) {
         .Page(n) => { if n <= s.domains.rows.len() && n * DOMAINS_PER_PAGE < matching_domains(s.domains).len() { s.domains.page = n } }
         .Copy(i) => {
             if i < s.domains.rows.len() { s.pending = .CopyDomain { name: service_url(s.domains.rows[i]) } }
+        }
+        .Open(i) => {
+            if i < s.domains.rows.len() { s.pending = .OpenBrowser { url: service_url(s.domains.rows[i]) } }
         }
         .Save => {
             if !(s.modal is .DomainDrawer) || !ready_to_save(s.domains) { return }

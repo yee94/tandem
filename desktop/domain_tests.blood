@@ -33,7 +33,7 @@ test "domain board searches individual fields and saves a canonical alias for th
     assert s.pending == .Domains { args: ["domain", "add", "文档", SAMPLE_PEER_CARD, "http://127.0.0.1:3456/magpie", "docs.tandem"] }
 }
 
-test "domain editor requires removal confirmation and keeps the saved device on edits" {
+test "domain editor preselects the saved device and can move the alias without removing it" {
     let s = AppState { nav: .Domains, account: .Some("studio"), pending: .None }
     let id = "0123456789abcdef0123456789abcdef"
     let .Ok(rows) = parse_domains("$id\t网页预览\t$SAMPLE_PEER_CARD\t5173\tpreview.tandem") else { assert false; return }
@@ -47,6 +47,19 @@ test "domain editor requires removal confirmation and keeps the saved device on 
     reduce(mut s, .Domain(.Save), mut cmds)
     assert s.pending == .Domains { args: ["domain", "edit", id.clone(), "网页预览", SAMPLE_PEER_CARD, "5174", "preview.tandem"] }
     s.pending = .None
+    let .Ok(local) = parse_card(SAMPLE_LOCAL_CARD) else { assert false; return }
+    let .Ok(peer) = parse_card(SAMPLE_PEER_CARD) else { assert false; return }
+    s.identity = .Some(local.clone())
+    s.peers = [peer.clone()]
+    let devices = ui.key("root").child("domain_sheet").child("edge").child("content").child("body").child("fields").child("form").child("target").child("devices")
+    let scene = ui.Scene.open<Msg>(1280u64, 980.0, 720.0)
+    let sh = ui.FakeShell {}
+    let _ = scene.step_outline_with(s, mut sh, ui.OutlineText {}, draw_app)
+    assert scene.rect_of(devices.child(peer.key_hex).child("selected")).is_some()
+    scene.input_with(mut s, .Activate { id: devices.child(local.key_hex) }, draw_app, workspace_input)
+    assert s.domains.draft.device == s.identity && s.domains.rows[0].device.raw == SAMPLE_PEER_CARD
+    reduce(mut s, .Domain(.Save), mut cmds)
+    assert take_pending(mut s) == .Domains { args: ["domain", "edit", id.clone(), "网页预览", SAMPLE_LOCAL_CARD, "5174", "preview.tandem"] }
     reduce(mut s, .Domain(.Remove), mut cmds)
     assert s.pending is .None
     reduce(mut s, .Domain(.AskRemove), mut cmds)

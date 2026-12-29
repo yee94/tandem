@@ -140,6 +140,18 @@ void tandem_menu_rate(uint64_t up, uint64_t down) {
     }
 }
 
+int32_t tandem_system_dark(void) {
+    CFPropertyListRef style = CFPreferencesCopyAppValue(CFSTR("AppleInterfaceStyle"), kCFPreferencesAnyApplication);
+    int32_t dark = 0;
+    if (style) {
+        if (CFGetTypeID(style) == CFStringGetTypeID()) {
+            dark = CFStringCompare((CFStringRef)style, CFSTR("Dark"), kCFCompareCaseInsensitive) == kCFCompareEqualTo ? 1 : 0;
+        }
+        CFRelease(style);
+    }
+    return dark;
+}
+
 int32_t tandem_menu_enabled(void) {
     return ![NSUserDefaults.standardUserDefaults boolForKey:@"HideTandemMenu"];
 }

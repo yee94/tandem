@@ -61,7 +61,7 @@ test "domain names and service endpoints are unambiguous" {
     assert !valid_service("a\tb")
 }
 
-test "domain edits preserve identity, reject duplicates and never silently move devices" {
+test "domain edits preserve the alias ID across device changes and reject duplicates" {
     provide { Sodium } {
         assert Sodium.init() >= 0
         let a = "td1.${std.enc.hex_str(Vec.filled<u8>(32, 1))}.dev"
@@ -70,7 +70,8 @@ test "domain edits preserve identity, reject duplicates and never silently move 
         let id = rows[0].split("\t")[0].clone()
         assert rows[0] == "$id\t网页预览\t$a\thttp://127.0.0.1:5173\tpreview.tandem"
         assert change_domains(rows, ["domain", "add", "其他服务", b.clone(), "8000", "Preview.Tandem"]).is_err()
-        assert change_domains(rows, ["domain", "edit", id.clone(), "同名设备", b, "80", "preview"]).is_err()
+        let .Ok(moved) = change_domains(rows, ["domain", "edit", id.clone(), "网页预览", b.clone(), "5173", "preview"]) else { assert false; return }
+        assert moved.len() == 1 && moved[0] == "$id\t网页预览\t$b\thttp://127.0.0.1:5173\tpreview.tandem"
         assert change_domains(rows, ["domain", "edit"]).is_err()
         assert change_domains(rows, ["domain", "remove", "unknown"]).is_err()
         let .Ok(after) = change_domains(rows, ["domain", "edit", id.clone(), "预览", a.clone(), "5174", "preview.site.test"]) else { assert false; return }

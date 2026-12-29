@@ -2,7 +2,7 @@ namespace tandem_ui
 
 test "the settings switch reveals copy only when enabled at both window sizes" {
     if !std.os.macos() { return }
-    let row = ui.key("root").child("ws_root").child("ws_main").child("settings").child("scroll").child("body").child("rpc")
+    let row = ui.key("root").child("ws_root").child("ws_main").child("settings").child("scroll").child("body").child("network_sec").child("network").child("rpc")
     for (width, height) in [(740.0f32, 580.0f32), (980.0f32, 720.0f32)] {
         let s = AppState { account: .Some("studio"), pending: .None, nav: .Settings }
         let scene = ui.Scene.open<Msg>(1280u64, width, height)

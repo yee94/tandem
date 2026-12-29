@@ -47,7 +47,7 @@ test "domain rows and quick access give the device status dot a visible frame" {
     let shell = ui.FakeShell {}
     let _ = scene.step_outline_with(s,mut shell,ui.OutlineText {},draw_app)
     let root = ui.key("root")
-    let icon = root.child("ws_root").child("ws_main").child("domains").child("scroll").child("body").child("local_domain").child("icon")
+    let icon = root.child("ws_root").child("ws_main").child("domains").child("scroll").child("body").child("machines").child("local_domain").child("icon")
     let .Some(dot) = scene.rect_of(icon.child("corner").child("ring").child("status")) else { assert false; return }
     let .Some(mark) = scene.rect_of(icon) else { assert false; return }
     assert dot.w >= 6.0 && dot.w == dot.h && dot.x > mark.x+mark.w/2.0 && dot.y > mark.y+mark.h/2.0

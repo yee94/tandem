@@ -115,11 +115,12 @@ with contextlib.ExitStack() as stack:
     finally:
         store.write_text(snapshot)
     assert run('Bob', 'domain', 'root') == 'team.test'
-    run('Bob', 'domain', 'edit', alias_id, 'Portal', bob, '8080', 'updated')
-    assert 'updated.team.test' in run('Alice', 'domain', 'snapshot')
+    alice = run('Alice', 'identity')
+    run('Bob', 'domain', 'edit', alias_id, 'Portal', alice, '8080', 'updated')
+    assert f'{alias_id}\tPortal\t{alice}\thttp://127.0.0.1:8080\tupdated.team.test' in run('Alice', 'domain', 'snapshot')
     for file in [store, base / 'Alice' / '.tandem' / 'domain-cache']:
         raw = file.read_bytes()
-        assert all(token not in raw for token in (b'team.test', b'Portal', bob.encode(), line.split()[-1]))
+        assert all(token not in raw for token in (b'team.test', b'Portal', alice.encode(), line.split()[-1]))
     rotated = run('admin', 'server', 'rotate', 'lab', 'https://example.org/account')
     line = (rotated.replace('https://example.org', f'http://127.0.0.1:{account}') + '\n').encode()
     run('Alice', 'domain', 'unlock', data=line)

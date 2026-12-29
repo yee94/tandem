@@ -24,7 +24,7 @@ test "trial and deployment links stay on login and are absent from the settings 
 
 test "desktop permission rows independently request missing access on macOS" {
     if !std.os.macos() { return }
-    let panel = ui.key("root").child("ws_root").child("ws_main").child("settings").child("scroll").child("body").child("permissions")
+    let panel = ui.key("root").child("ws_root").child("ws_main").child("settings").child("scroll").child("body").child("permissions_sec").child("permissions")
     for status in [0i32, 1i32, 2i32, 3i32] {
         let s = AppState { account: .Some("studio"), nav: .Settings, pending: .None, desktop_permissions: status }
         let scene = ui.Scene.open<Msg>(1280u64, 740.0, 580.0)
@@ -55,7 +55,7 @@ test "settings ends with logout and requires confirmation" {
     assert scene.rect_of(body.child("switch")).is_none()
     let button = body.child("logout").child("logout_btn")
     let .Some(rect) = scene.rect_of(button) else { assert false; return }
-    let .Some(relay) = scene.rect_of(body.child("relay")) else { assert false; return }
+    let .Some(relay) = scene.rect_of(body.child("network_sec").child("network").child("relay")) else { assert false; return }
     assert rect.y >= relay.y + relay.h
     scene.input_with(mut s, .Activate { id: button }, draw_app, workspace_input)
     assert s.modal is .ConfirmLogout && s.pending is .None

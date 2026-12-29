@@ -161,12 +161,12 @@ priv fn link_row(job: LinkJob, t: shadcn.Theme, mut v: ui.View<Msg>) {
     v.row("in", ui.Box { h: .Hug, align: .Center, gap: 8.0 }) { mut v =>
         shadcn.para(mut v, "state", job.status, t, 13.0, ui.FACE_MEDIUM, t.foreground)
         if !job.route.is_empty() { shadcn.badge(mut v, "route", job.route, .Secondary, t) }
-        if job.active { shadcn.button(mut v, "stop", "停止", shadcn.ButtonProps { size: .Sm, variant: .Outline }, t, .Link(.Stop)) }
+        if job.active { shadcn.button(mut v, "stop", "停止", shadcn.ButtonProps { size: .Sm, variant: .Secondary }, t, .Link(.Stop)) }
     }
 }
 
 priv fn draw_access_service(row: DomainRow, t: shadcn.Theme, sc: SemanticColors, mut v: ui.View<Msg>) {
-    let style = v.style(ui.Style { hover_bg: .Some(sc.surface_hover), radius: 10.0, corners: .Rounded, pad: ui.Insets.xy(10.0,8.0) })
+    let style = v.style(ui.Style { hover_bg: .Some(sc.surface_hover), radius: 10.0, corners: .Rounded, pad: ui.Insets.xy(12.0, 10.0) })
     v.row(row.id, ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 10.0, style }) { mut v =>
         v.on_click(.Link(.OpenService(row.id.clone())))
         v.describe(0u8,"在浏览器打开 ${row.service} ${row.name}")
@@ -175,13 +175,14 @@ priv fn draw_access_service(row: DomainRow, t: shadcn.Theme, sc: SemanticColors,
             let title = v.style(ui.Style { font: t.font(14.0,ui.FACE_MEDIUM), color: .Some(t.foreground) })
             let name = v.style(ui.Style { font: t.font(12.5,ui.FACE_REGULAR), color: .Some(t.muted_foreground) })
             v.text_box("service",row.service,.Fill,.Hug,title)
-            v.text_box("domain",row.name,.Fill,.Hug,name)
+            v.text_box("domain","http://${row.name}",.Fill,.Hug,name)
         }
         if (try std.url.parse_view(row.target.url)) is .Ok(url) {
             let port = url.port ?? (if url.scheme == "https" { 443u16 } else { 80u16 })
             shadcn.text(mut v,"port",":$port",t,12.0,ui.FACE_MONO,t.muted_foreground)
         }
         shadcn.text(mut v,"open","打开",t,13.0,ui.FACE_MEDIUM,t.primary)
+        shadcn.icon(mut v,"open_ic","arrow.up.right",11.5,t.primary)
     }
 }
 
@@ -194,20 +195,28 @@ priv fn draw_access_services(s: AppState, card: PairCard, t: shadcn.Theme, sc: S
     for i in 0..s.domains.rows.len() {
         if s.domains.rows[i].device.raw == card.raw { indices.push(i) }
     }
-    let group = v.style(ui.Style { bg: .Some(sc.surface_soft), radius: 14.0, corners: .Rounded, pad: ui.Insets.all(4.0) })
+    let group = v.style(ui.Style { pad: ui.Insets.all(4.0), ..glass_card_style(t, sc, 14.0) })
     if !indices.is_empty() {
         v.row("section",ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween }) { mut v =>
             shadcn.text(mut v,"label","服务与域名",t,14.0,ui.FACE_SEMIBOLD,t.foreground)
             shadcn.text(mut v,"count","${indices.len()} 项",t,12.0,ui.FACE_REGULAR,t.muted_foreground)
         }
-        let height = if indices.len() == 1 { 64.0f32 } else if indices.len() == 2 { 120.0f32 } else if indices.len() == 3 { 176.0f32 } else { 232.0f32 }
+        let height = if indices.len() == 1 { 68.0f32 } else if indices.len() == 2 { 128.0f32 } else if indices.len() == 3 { 188.0f32 } else { 244.0f32 }
         v.scroll("services",ui.Box { w: .Fill, h: .Fixed { pt: height }, style: group }) { mut v =>
             v.col("list",ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
                 for i in indices { draw_access_service(s.domains.rows[i],t,sc,mut v) }
             }
         }
     }
-    let add = v.style(ui.Style { bg: .Some(sc.accent_soft), hover_bg: .Some(t.primary.scale_alpha(0.18)), radius: 12.0, corners: .Rounded, pad: ui.Insets.xy(14.0,13.0) })
+    let add = v.style(ui.Style {
+        bg: .Some(sc.accent_soft)
+        hover_bg: .Some(t.primary.scale_alpha(0.18))
+        border_w: 1.0
+        border: .Some(t.primary.scale_alpha(if t.dark { 0.22 } else { 0.16 }))
+        radius: 12.0
+        corners: .Rounded
+        pad: ui.Insets.xy(14.0, 12.0)
+    })
     v.row("assign",ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center, style: add }) { mut v =>
         v.on_click(.Link(.Assign))
         v.describe(0u8,"分配服务与域名")
@@ -228,17 +237,17 @@ priv fn draw_links(s: AppState, t: shadcn.Theme, sc: SemanticColors, mut v: ui.V
             v.row("device",ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 16.0 }) { mut v =>
                 let tile = v.style(ui.Style { bg: .Some(sc.accent_soft), radius: 16.0, corners: .Rounded })
                 v.row("icon",ui.Box { w: .Fixed { pt: 58.0 }, h: .Fixed { pt: 58.0 }, align: .Center, justify: .Center, style: tile }) { mut v =>
-                    device_mark(mut v,"machine",s,card,34.0,t)
+                    device_mark_on(mut v, "machine", s, card, 34.0, sc.accent_soft, t)
                 }
-                v.col("summary",ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
-                    v.col("heading", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { right: 22.0 } }) { mut v =>
+                v.col("summary",ui.Box { w: .Fill, h: .Hug, gap: 9.0 }) { mut v =>
+                    v.col("heading", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { right: 30.0 } }) { mut v =>
                         let title = v.style(ui.Style { font: t.font(16.0,ui.FACE_SEMIBOLD), color: .Some(t.foreground) })
                         v.text_box("title",domain,.Fill,.Hug,title)
                         v.describe_heading()
                     }
-                    v.row("actions",ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 6.0 }) { mut v =>
-                        shadcn.button(mut v,"copy",if copied { "已复制" } else { "复制链接" },shadcn.ButtonProps { size: .Xs, variant: .Secondary, icon: if copied { "checkmark" } else { "doc.on.doc" } },t,.Link(.Copy))
-                        if std.os.macos() { shadcn.button(mut v,"http","打开 HTTP",shadcn.ButtonProps { size: .Xs, variant: .Ghost, icon: "globe" },t,.Link(.Web(false))) }
+                    v.row("actions",ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 8.0 }) { mut v =>
+                        shadcn.button(mut v,"copy",if copied { "已复制" } else { "复制链接" },shadcn.ButtonProps { size: .Sm, variant: .Secondary, icon: if copied { "checkmark" } else { "doc.on.doc" } },t,.Link(.Copy))
+                        if std.os.macos() { shadcn.button(mut v,"http","打开 HTTP",shadcn.ButtonProps { size: .Sm, variant: .Secondary, icon: "globe" },t,.Link(.Web(false))) }
                     }
                 }
             }
@@ -249,16 +258,17 @@ priv fn draw_links(s: AppState, t: shadcn.Theme, sc: SemanticColors, mut v: ui.V
     shadcn.dialog(mut v, "links", s.modal is .Link { .. }, 478.0, t, .CloseModal) { mut v =>
         if s.modal is .Link { card } {
             shadcn.dialog_header(mut v, "title", "TCP 端口转发", "", t)
-            let height = if s.access.active || s.peers.len() <= 1 { 40.0f32 } else if s.peers.len() == 2 { 80.0f32 } else { 120.0f32 }
-            v.scroll("targets",ui.Box { w: .Fill, h: .Fixed { pt: height } }) { mut v =>
-                v.col("devices",ui.Box { w: .Fill, h: .Hug }) { mut v =>
+            let targets_st = v.style(ui.Style { pad: ui.Insets.all(4.0), ..glass_card_style(t, sc, 14.0) })
+            let height = if s.access.active || s.peers.len() <= 1 { 48.0f32 } else if s.peers.len() == 2 { 88.0f32 } else { 128.0f32 }
+            v.scroll("targets",ui.Box { w: .Fill, h: .Fixed { pt: height }, style: targets_st }) { mut v =>
+                v.col("devices",ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
                     for peer in s.peers {
                         let selected = peer.raw == card.raw
                         if s.access.active && !selected { continue }
                         let style = v.style(ui.Style { bg: if selected { .Some(sc.accent_soft) } else { .None }, hover_bg: .Some(sc.surface_hover), radius: 10.0, corners: .Rounded, pad: ui.Insets.xy(10.0,0.0) })
                         v.row(peer.key_hex,ui.Box { h: .Fixed { pt: 40.0 }, align: .Center, gap: 8.0, style }) { mut v =>
                             if !selected { v.on_click(.ConfigurePorts(peer.clone())); v.describe(0u8,peer.host) }
-                            device_mark(mut v,"icon",s,peer,21.0,t)
+                            device_mark_on(mut v, "icon", s, peer, 21.0, if selected { sc.accent_soft } else { sc.surface_soft }, t)
                             shadcn.para(mut v,"name","${peer.host}.${s.domains.zone}",t,14.0,ui.FACE_MEDIUM,t.foreground)
                             if selected { shadcn.icon(mut v,"selected","checkmark",14.0,t.primary) }
                         }
@@ -266,17 +276,19 @@ priv fn draw_links(s: AppState, t: shadcn.Theme, sc: SemanticColors, mut v: ui.V
                 }
             }
             link_row(s.access, t, mut v)
+            let service_bad = !s.service_port.is_empty() && !valid_link_port(s.service_port)
+            let bind_bad = !s.bind_port.is_empty() && !valid_link_port(s.bind_port)
             v.row("ports", ui.Box { h: .Hug, gap: 8.0 }) { mut v =>
-                shadcn.input(mut v, "port", "服务端口", s.service_port, shadcn.InputProps { placeholder: "服务端口，如 3000" }, t, |move value| Msg.Link(.Service(move value)))
-                shadcn.input(mut v, "bind", "本地访问端口", s.bind_port, shadcn.InputProps { placeholder: "本地访问端口，默认自动" }, t, |move value| Msg.Link(.Bind(move value)))
+                flat_str_field(mut v, "port", "服务端口", s.service_port, shadcn.InputProps { placeholder: "服务端口，如 3000", invalid: service_bad }, t, sc, |move value| Msg.Link(.Service(move value)))
+                flat_str_field(mut v, "bind", "本地访问端口", s.bind_port, shadcn.InputProps { placeholder: "本地访问端口，默认自动", invalid: bind_bad }, t, sc, |move value| Msg.Link(.Bind(move value)))
             }
             let invalid = !valid_link_port(s.service_port)
-            v.row("port_actions", ui.Box { h: .Hug, gap: 8.0 }) { mut v =>
+            v.row("port_actions", ui.Box { h: .Hug, gap: 8.0, justify: .End, align: .Center }) { mut v =>
                 if std.os.macos() {
-                    shadcn.button(mut v, "http", "打开 HTTP", shadcn.ButtonProps { variant: .Outline, disabled: invalid }, t, .Link(.Web(false)))
-                    shadcn.button(mut v, "https", "打开 HTTPS", shadcn.ButtonProps { variant: .Outline, disabled: invalid }, t, .Link(.Web(true)))
+                    shadcn.button(mut v, "http", "打开 HTTP", shadcn.ButtonProps { variant: .Secondary, disabled: invalid }, t, .Link(.Web(false)))
+                    shadcn.button(mut v, "https", "打开 HTTPS", shadcn.ButtonProps { variant: .Secondary, disabled: invalid }, t, .Link(.Web(true)))
                 }
-                shadcn.button(mut v, "connect", "访问对方服务", shadcn.ButtonProps { disabled: invalid || s.access.active || (!s.bind_port.is_empty() && !valid_link_port(s.bind_port)) }, t, .Link(.Start))
+                shadcn.button(mut v, "connect", "访问对方服务", shadcn.ButtonProps { disabled: invalid || s.access.active || bind_bad }, t, .Link(.Start))
             }
         }
     }

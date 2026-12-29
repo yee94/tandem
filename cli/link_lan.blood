@@ -20,6 +20,11 @@ priv struct LanOffers {
     local: u64 = 0
 }
 
+// Routed intranets can take 150–200 ms per round trip. A VPN may report
+// connect success locally before the remote TCP handshake has finished.
+priv const DIRECT_CONNECT_NS: u64 = 250_000_000
+priv const DIRECT_AUTH_NS: u64 = 600_000_000
+
 // Keep IPv4 listeners first. While using IPv6, continue looking for LAN upgrades.
 priv fn lan_offer(fd: std.os.Fd, mut l: Link, mut listeners: Vec<std.os.Fd>, mut offers: LanOffers) -> u64 needs { std.sys.Net, std.sys.Poll, Sodium, Interfaces } fails { std.sys.IoError } {
     let candidates = Vec.new<std.sys.SocketAddr>()
@@ -79,7 +84,7 @@ priv fn lan_read(sock: std.os.Fd, mut l: Link, kind: u8, until: u64) needs { std
 
 // Each TCP path must prove possession of both session keys with fresh nonces.
 priv fn lan_auth(sock: std.os.Fd, mut l: Link, dialing: bool) needs { std.sys.Net, std.sys.Poll, Sodium } fails { std.sys.IoError } {
-    let until = std.perf.now_ns()+250000000
+    let until = std.perf.now_ns() + DIRECT_AUTH_NS
     let nonce = Vec.filled<u8>(16,0)
     Sodium.random(mut nonce)
     if dialing {
@@ -107,16 +112,18 @@ priv fn lan_connect(mut l: Link, mut lan: Vec<std.os.Fd>) -> bool needs { std.sy
     let candidates = std.mem.replace(mut l.lan_candidates, [])
     for ipv6 in [false,true] {
       if ipv6 && l.lan_active { break }
-      let until = std.perf.now_ns()+if ipv6 { 600000000u64 } else { 300000000u64 }
+      let until = std.perf.now_ns() + 600_000_000
       // A slow bridge or VPN interface must not exhaust every retry's TCP budget.
       let start = if ipv6 { 0u64 } else { l.lan_start }
       for i in 0..candidates.len() {
         let index = (start+i)%candidates.len()
         let addr = candidates[index]
         if (addr is .V6 { .. }) != ipv6 { continue }
-        if std.perf.now_ns() >= until { break }
+        let now = std.perf.now_ns()
+        if now >= until { break }
         if !ipv6 { l.lan_start = index+1 }
-        let attempt: std.Result<std.os.Fd,std.sys.IoError> = try std.sys.Net.connect(addr,.Some(std.os.Timespec { sec: 0, nsec: if ipv6 { 250000000 } else { 80000000 } }))
+        let timeout = std.num.min<u64>(DIRECT_CONNECT_NS, until - now)
+        let attempt: std.Result<std.os.Fd,std.sys.IoError> = try std.sys.Net.connect(addr,.Some(std.os.Timespec { sec: 0, nsec: timeout.to_i64() }))
         if move attempt is .Ok(sock) {
             if (try std.sys.Net.set_nonblocking(sock,true)).is_ok() && (try lan_auth(sock,mut l,true)).is_ok() {
                 l.lan_remote = addr.text()

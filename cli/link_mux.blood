@@ -112,6 +112,13 @@ priv fn link_route(l: Link) -> str {
     if l.lan_active { if l.ipv6 { "ipv6" } else { "lan" } } else if l.direct.is_some() { "udp" } else { "relay" }
 }
 
+// The peer may still be validating its account before advertising TCP addresses.
+priv fn path_ready(l: Link, s: PeerSession, elapsed: u64) -> bool {
+    if l.lan_active { return true }
+    if s.sending && l.lan_endpoints.is_empty() && elapsed < 2_000_000_000 { return false }
+    l.direct.is_some() || elapsed >= if s.udp_enabled { 700_000_000u64 } else { 350_000_000u64 }
+}
+
 priv fn multiplex(fd: std.os.Fd, server: std.sys.SocketAddr, listener: std.os.Fd, s: PeerSession, sk: [u8], mut l: Link, attached: bool) needs { Interfaces, Screen, Windows, std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Clock, std.sys.Stdio, Sodium } fails { std.sys.IoError } {
     let udp: Option<std.os.Fd> = .None
     defer { if move udp is .Some(sock) { std.sys.Net.close_quiet(move sock) } }
@@ -175,7 +182,7 @@ priv fn multiplex(fd: std.os.Fd, server: std.sys.SocketAddr, listener: std.os.Fd
         }
         if !l.lan_active && udp is .Some(sock) && now >= l.tick+1000000000 { probes(mut l, sock, now)? }
         if l.measure.route != link_route(l) || now >= l.started+1000000000 || l.services.len() >= 128 { flush_link(mut l, s, server, now) }
-        if !ready && (l.lan_active || l.direct.is_some() || now >= start+if s.udp_enabled { 700000000u64 } else { 350000000u64 }) {
+        if !ready && path_ready(l, s, now - start) {
             ready = true
             if !l.lan_active && l.direct.is_none() { std.sys.Stdio.write_out("relay\n")? }
             if s.screen != 0 {

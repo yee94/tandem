@@ -113,11 +113,10 @@ priv fn change_domains(rows: Vec<str>, args: Vec<str>) -> std.Result<Vec<str>, s
     let next = Vec.new<str>()
     let replacement = ""
     let domain = ""
-    let target = ""
     if !remove {
         let base: u64 = if add { 2 } else { 3 }
         let service = args[base].trim()
-        target = args[base + 1].clone()
+        let target = args[base + 1]
         domain = canonical_domain(args[base + 3])
         if !valid_card(target) { return .Err("请选择有效设备。") }
         if !valid_service(service) { return .Err("请填写简短的单行服务名称。") }
@@ -136,7 +135,7 @@ priv fn change_domains(rows: Vec<str>, args: Vec<str>) -> std.Result<Vec<str>, s
     for row in rows {
         let f = row.split("\t")
         if f[0] == id {
-            if add || (!remove && f[2] != target) { return .Err("目标设备已变更，请重新分配域名。") }
+            if add { return .Err("域名记录 ID 重复，请重试。") }
             found = true
             if !remove { next.push(replacement.clone()) }
         } else {

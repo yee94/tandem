@@ -63,9 +63,11 @@ priv fn apply_settings(mut s: AppState, move result: std.Result<str, CliError>) 
 }
 
 priv fn permission_row(mut v: ui.View<Msg>, key: str, label: str, detail: str, granted: bool, move action: Msg, t: shadcn.Theme) {
-    v.row(key, ui.Box { h: .Fixed { pt: 40.0 }, align: .Center, gap: 14.0 }) { mut v =>
-        shadcn.text(mut v, "label", label, t, 14.0, ui.FACE_MEDIUM, t.foreground)
-        shadcn.para(mut v, "detail", detail, t, 13.0, ui.FACE_REGULAR, t.muted_foreground)
+    v.row(key, ui.Box { h: .Hug, align: .Center, gap: 14.0, pad: ui.Insets.xy(0.0, 10.0) }) { mut v =>
+        v.col("info", ui.Box { w: .Fill, h: .Hug, gap: 3.0 }) { mut v =>
+            shadcn.text(mut v, "label", label, t, 14.0, ui.FACE_MEDIUM, t.foreground)
+            shadcn.para(mut v, "detail", detail, t, 12.0, ui.FACE_REGULAR, t.muted_foreground)
+        }
         if granted {
             shadcn.text(mut v, "granted", "已授权", t, 13.0, ui.FACE_MEDIUM, t.primary)
         } else {
@@ -76,81 +78,127 @@ priv fn permission_row(mut v: ui.View<Msg>, key: str, label: str, detail: str, g
 
 priv fn desktop_permission_rows(s: AppState, t: shadcn.Theme, mut v: ui.View<Msg>) {
     permission_row(mut v, "screen", "屏幕录制", "允许远程查看这台 Mac 的屏幕", (s.desktop_permissions & 1) != 0, .RequestPermission(0), t)
+    shadcn.separator(mut v, "perm_sep", t)
     permission_row(mut v, "input", "辅助功能", "允许远程控制鼠标和键盘", (s.desktop_permissions & 2) != 0, .RequestPermission(1), t)
 }
 
 priv fn draw_settings(s: AppState, t: shadcn.Theme, sc: SemanticColors, mut v: ui.View<Msg>) {
-    let group = v.style(ui.Style { bg: .Some(sc.surface_soft), radius: 18.0, corners: .Rounded, pad: ui.Insets.all(18.0) })
+    let compact = v.width() < 916.0
+    let margin: f32 = if compact { 16.0 } else { 26.0 }
+    let card_st = v.style(ui.Style { pad: ui.Insets.xy(16.0, 4.0), ..glass_card_style(t, sc, 16.0) })
+    let logout_st = v.style(ui.Style { pad: ui.Insets.xy(16.0, 13.0), ..glass_card_style(t, sc, 16.0) })
     let items = split_ascii_tokens(s.server.saved)
-    v.col("settings", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.xy(26.0, 0.0) }) { mut v =>
+    v.col("settings", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.xy(margin, 0.0) }) { mut v =>
         v.row("toolbar", ui.Box { h: .Fixed { pt: 72.0 }, align: .Center, pad: ui.Insets { top: 6.0 } }) { mut v =>
             shadcn.text(mut v, "title", "设置", t, 23.0, ui.FACE_SEMIBOLD, t.foreground)
         }
         v.scroll("scroll", ui.Box.fill()) { mut v =>
-            v.col("body", ui.Box { h: .Hug, gap: 16.0, pad: ui.Insets.xy(0.0, 14.0) }) { mut v =>
+            v.col("body", ui.Box { h: .Hug, gap: 16.0, pad: ui.Insets { top: 10.0, bottom: 24.0 } }) { mut v =>
                 draw_feedback_strip(s, t, sc, mut v)
-                if std.os.macos() {
-                    v.row("menu", ui.Box { h: .Hug, style: group, align: .Center, gap: 12.0 }) { mut v =>
-                        v.col("info", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
-                            shadcn.text(mut v, "title", "在菜单栏显示 Tandem 速率", t, 14.0, ui.FACE_MEDIUM, t.foreground)
-                            shadcn.para(mut v, "detail", "统计账号请求与设备传输。点击菜单栏图标查看同账号服务。", t, 12.5, ui.FACE_REGULAR, t.muted_foreground)
+                v.col("general_sec", ui.Box { h: .Hug, gap: 7.0 }) { mut v =>
+                    section_heading(mut v, "general_title", "常规", t)
+                    v.col("general", ui.Box { h: .Hug, style: card_st }) { mut v =>
+                        v.row("appearance", ui.Box { h: .Hug, align: .Center, gap: 14.0, pad: ui.Insets.xy(0.0, 10.0) }) { mut v =>
+                            shadcn.para(mut v, "label", "外观", t, 14.0, ui.FACE_MEDIUM, t.foreground)
+                            let seg_st = v.style(glass_segment_well(t))
+                            v.row("mode", ui.Box { w: .Hug, h: .Hug, gap: 2.0, align: .Center, style: seg_st }) { mut v =>
+                                for (k, lbl, mode) in [("system", "跟随系统", ThemeMode.System), ("light", "浅色", ThemeMode.Light), ("dark", "深色", ThemeMode.Dark)] {
+                                    shadcn.button(mut v, k, lbl, shadcn.ButtonProps { variant: if s.theme_mode == mode { .Default } else { .Ghost }, size: .Sm }, t, .SetThemeMode(mode))
+                                }
+                            }
                         }
-                        settings_switch(mut v, s.menu_enabled, t, "在菜单栏显示 Tandem 速率", .ToggleMenu)
-                    }
-                    v.col("permissions", ui.Box { h: .Hug, style: group, gap: 8.0 }) { mut v =>
-                        shadcn.text(mut v, "title", "远程桌面授权", t, 16.0, ui.FACE_SEMIBOLD, t.foreground)
-                        desktop_permission_rows(s, t, mut v)
-                    }
-                    v.row("updates", ui.Box { h: .Hug, style: group, align: .Center }) { mut v =>
-                        shadcn.para(mut v, "name", "启动时自动检查新版本", t, 14.0, ui.FACE_MEDIUM, t.foreground)
-                        shadcn.button(mut v, "check", "检查更新", shadcn.ButtonProps { variant: .Secondary, size: .Sm }, t, .CheckUpdate)
-                    }
-                }
-                v.col("server", ui.Box { h: .Hug, gap: 14.0, style: group }) { mut v =>
-                    v.row("head", ui.Box { h: .Hug, gap: 9.0, align: .Center }) { mut v =>
-                        shadcn.icon(mut v, "icon", "server.rack", 18.0, t.primary)
-                        shadcn.para(mut v, "label", "账号认证与设备发现", t, 16.0, ui.FACE_SEMIBOLD, t.foreground)
-                        shadcn.button(mut v, "copy", if s.server.copied { "已复制" } else { "复制服务器信息" }, shadcn.ButtonProps { variant: .Ghost, size: .Sm, icon: "doc.on.doc", disabled: items.len() != 2 }, t, .CopyServer)
-                    }
-                    if s.loading.is_some() && items.is_empty() {
-                        shadcn.text(mut v, "loading", "正在读取服务器信息…", t, 13.0, ui.FACE_REGULAR, t.muted_foreground)
-                    } else if items.len() == 2 {
-                        for (title, value) in [("服务器地址", items[0].clone()), ("公钥指纹", short_fingerprint(items[1])), ("当前账号", (s.account ?? "").clone())] {
-                            v.row(title, ui.Box { h: .Hug, gap: 12.0, align: .Center }) { mut v =>
-                                let st = v.style(ui.Style { font: t.font(13.0, ui.FACE_MEDIUM), color: .Some(t.muted_foreground) })
-                                v.text_box("label", title, .Fixed { pt: 86.0 }, .Hug, st)
-                                shadcn.para(mut v, "value", value, t, 13.5, ui.FACE_MEDIUM, t.foreground)
+                        if std.os.macos() {
+                            shadcn.separator(mut v, "appearance_sep", t)
+                            v.row("menu", ui.Box { h: .Hug, align: .Center, gap: 14.0, pad: ui.Insets.xy(0.0, 11.0) }) { mut v =>
+                                v.col("info", ui.Box { w: .Fill, h: .Hug, gap: 3.0 }) { mut v =>
+                                    shadcn.text(mut v, "title", "在菜单栏显示 Tandem 速率", t, 14.0, ui.FACE_MEDIUM, t.foreground)
+                                    shadcn.para(mut v, "detail", "显示实时速率并快速查看同账号服务", t, 12.0, ui.FACE_REGULAR, t.muted_foreground)
+                                }
+                                settings_switch(mut v, s.menu_enabled, t, "在菜单栏显示 Tandem 速率", .ToggleMenu)
+                            }
+                            shadcn.separator(mut v, "general_sep", t)
+                            v.row("updates", ui.Box { h: .Hug, align: .Center, gap: 14.0, pad: ui.Insets.xy(0.0, 10.0) }) { mut v =>
+                                shadcn.para(mut v, "name", "启动时自动检查新版本", t, 14.0, ui.FACE_MEDIUM, t.foreground)
+                                shadcn.button(mut v, "check", "检查更新", shadcn.ButtonProps { variant: .Secondary, size: .Sm }, t, .CheckUpdate)
                             }
                         }
                     }
                 }
                 if std.os.macos() {
-                    v.row("rpc", ui.Box { h: .Hug, style: group, align: .Center, gap: 14.0 }) { mut v =>
-                        shadcn.para(mut v, "label", "AI 操作", t, 15.0, ui.FACE_SEMIBOLD, t.foreground)
-                        if s.agent_enabled {
-                            shadcn.button(mut v, "copy", if s.agent_copied { "已复制" } else { "复制给 AI" }, shadcn.ButtonProps { variant: .Ghost, size: .Sm, icon: if s.agent_copied { "checkmark" } else { "doc.on.doc" } }, t, .CopyAgent)
+                    v.col("permissions_sec", ui.Box { h: .Hug, gap: 7.0 }) { mut v =>
+                        section_heading(mut v, "permissions_title", "远程桌面授权", t)
+                        v.col("permissions", ui.Box { h: .Hug, style: card_st }) { mut v =>
+                            desktop_permission_rows(s, t, mut v)
                         }
-                        settings_switch(mut v, s.agent_enabled, t, "AI 操作", .ToggleAgent)
                     }
                 }
-                if !s.peers.is_empty() {
-                    v.row("forwarding", ui.Box { h: .Hug, style: group, align: .Center, gap: 9.0 }) { mut v =>
-                        shadcn.para(mut v,"label","TCP 端口转发",t,14.0,ui.FACE_MEDIUM,t.foreground)
-                        let target = s.peers[0].clone()
-                        for peer in s.peers { if s.access.active && s.access.peer == peer.raw { target = peer.clone() } }
-                        shadcn.button(mut v,"ports",if s.access.active { "管理转发" } else { "配置转发" },shadcn.ButtonProps { size: .Sm, variant: .Secondary },t,.ConfigurePorts(move target))
+                v.col("network_sec", ui.Box { h: .Hug, gap: 7.0 }) { mut v =>
+                    section_heading(mut v, "network_title", "网络与工具", t)
+                    v.col("network", ui.Box { h: .Hug, style: card_st }) { mut v =>
+                        v.row("relay", ui.Box { h: .Hug, align: .Center, gap: 14.0, pad: ui.Insets.xy(0.0, 11.0) }) { mut v =>
+                            v.col("udp", ui.Box { w: .Fill, h: .Hug, gap: 3.0 }) { mut v =>
+                                shadcn.text(mut v, "name", "允许 UDP 直连", t, 14.0, ui.FACE_MEDIUM, t.foreground)
+                                shadcn.para(mut v, "state", "优先内网与 IPv6 直连，关闭后回退至中继（仅影响新连接）", t, 12.0, ui.FACE_REGULAR, t.muted_foreground)
+                            }
+                            settings_switch(mut v, s.udp_enabled, t, "允许 UDP 直连", .ToggleUdp)
+                        }
+                        if !s.peers.is_empty() {
+                            shadcn.separator(mut v, "fwd_sep", t)
+                            v.row("forwarding", ui.Box { h: .Hug, align: .Center, gap: 14.0, pad: ui.Insets.xy(0.0, 10.0) }) { mut v =>
+                                shadcn.para(mut v, "label", "TCP 端口转发", t, 14.0, ui.FACE_MEDIUM, t.foreground)
+                                let target = s.peers[0].clone()
+                                for peer in s.peers { if s.access.active && s.access.peer == peer.raw { target = peer.clone() } }
+                                shadcn.button(mut v, "ports", if s.access.active { "管理转发" } else { "配置转发" }, shadcn.ButtonProps { size: .Sm, variant: .Secondary }, t, .ConfigurePorts(move target))
+                            }
+                        }
+                        if std.os.macos() {
+                            shadcn.separator(mut v, "rpc_sep", t)
+                            v.row("rpc", ui.Box { h: .Hug, align: .Center, gap: 12.0, pad: ui.Insets.xy(0.0, 11.0) }) { mut v =>
+                                shadcn.para(mut v, "label", "AI 操作", t, 14.0, ui.FACE_MEDIUM, t.foreground)
+                                if s.agent_enabled {
+                                    shadcn.button(mut v, "copy", if s.agent_copied { "已复制" } else { "复制给 AI" }, shadcn.ButtonProps { variant: .Ghost, size: .Sm, icon: if s.agent_copied { "checkmark" } else { "doc.on.doc" } }, t, .CopyAgent)
+                                }
+                                settings_switch(mut v, s.agent_enabled, t, "AI 操作", .ToggleAgent)
+                            }
+                        }
                     }
                 }
-                v.row("relay", ui.Box { h: .Hug, style: group, align: .Center, gap: 9.0 }) { mut v =>
-                    shadcn.icon(mut v, "relay_icon", "arrow.left.arrow.right", 17.0, t.muted_foreground)
-                    v.col("udp", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
-                        shadcn.para(mut v, "name", "允许 UDP 直连", t, 14.0, ui.FACE_MEDIUM, t.foreground)
-                        shadcn.para(mut v, "state", "优先内网直连，其次 IPv6 直连。关闭后跳过 UDP，最后使用中继。仅影响新连接。", t, 12.5, ui.FACE_REGULAR, t.muted_foreground)
+                v.col("account_sec", ui.Box { h: .Hug, gap: 7.0 }) { mut v =>
+                    section_heading(mut v, "account_title", "账号与服务", t)
+                    v.col("server", ui.Box { h: .Hug, style: card_st }) { mut v =>
+                        v.row("head", ui.Box { h: .Hug, gap: 12.0, align: .Center, pad: ui.Insets.xy(0.0, 10.0) }) { mut v =>
+                            shadcn.para(mut v, "label", "账号与服务器信息", t, 14.0, ui.FACE_MEDIUM, t.foreground)
+                            shadcn.button(mut v, "copy", if s.server.copied { "已复制" } else { "复制服务器信息" }, shadcn.ButtonProps { variant: .Ghost, size: .Sm, icon: "doc.on.doc", disabled: items.len() != 2 }, t, .CopyServer)
+                        }
+                        if s.loading.is_some() && items.is_empty() {
+                            shadcn.separator(mut v, "server_sep", t)
+                            v.row("loading_row", ui.Box { h: .Hug, pad: ui.Insets.xy(0.0, 11.0) }) { mut v =>
+                                shadcn.text(mut v, "loading", "正在读取服务器信息…", t, 12.5, ui.FACE_REGULAR, t.muted_foreground)
+                            }
+                        } else if items.len() == 2 {
+                            shadcn.separator(mut v, "server_sep", t)
+                            v.col("details", ui.Box { h: .Hug, gap: 10.0, pad: ui.Insets.xy(0.0, 12.0) }) { mut v =>
+                                for (title, value, is_mono) in [("服务器地址", items[0].clone(), false), ("公钥指纹", short_fingerprint(items[1]), true), ("当前账号", (s.account ?? "").clone(), false)] {
+                                    v.row(title, ui.Box { h: .Hug, gap: 12.0, align: .Center }) { mut v =>
+                                        let st = v.style(ui.Style { font: t.font(12.5, ui.FACE_MEDIUM), color: .Some(t.muted_foreground) })
+                                        v.text_box("label", title, .Fixed { pt: 80.0 }, .Hug, st)
+                                        if is_mono {
+                                            let mst = v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_MONO), color: .Some(t.foreground) })
+                                            v.text_box("value", value, .Fill, .Hug, mst)
+                                        } else {
+                                            shadcn.para(mut v, "value", value, t, 13.0, ui.FACE_MEDIUM, t.foreground)
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
-                    settings_switch(mut v, s.udp_enabled, t, "允许 UDP 直连", .ToggleUdp)
                 }
-                v.row("logout", ui.Box { h: .Hug, style: group, align: .Center, gap: 14.0 }) { mut v =>
-                    shadcn.para(mut v, "detail", "退出后，这台设备会从当前账号的设备列表中移除。", t, 13.0, ui.FACE_REGULAR, t.muted_foreground)
+                v.row("logout", ui.Box { h: .Hug, style: logout_st, align: .Center, gap: 14.0 }) { mut v =>
+                    v.col("info", ui.Box { w: .Fill, h: .Hug, gap: 3.0 }) { mut v =>
+                        shadcn.text(mut v, "title", "退出登录", t, 14.0, ui.FACE_MEDIUM, t.foreground)
+                        shadcn.para(mut v, "detail", "退出后，这台设备会从当前账号的设备列表中移除。", t, 12.0, ui.FACE_REGULAR, t.muted_foreground)
+                    }
                     shadcn.button(mut v, "logout_btn", "退出登录", shadcn.ButtonProps { variant: .Destructive, size: .Sm }, t, .RequestLogout)
                 }
             }

@@ -1,5 +1,16 @@
 namespace tandem
 
+test "a delayed LAN offer gets a chance before the first stream falls back" {
+    let session = PeerSession { root: "", mine: "", peer: "", pin: "", account: "", sending: true, udp_enabled: false }
+    let link = Link { tx: [], rx: [] }
+    assert !path_ready(link, session, 900_000_000)
+    assert path_ready(link, session, 2_000_000_000)
+    link.lan_endpoints.push(endpoint("10.0.0.1:4040")?)
+    assert path_ready(link, session, 900_000_000)
+    link.lan_active = true
+    assert path_ready(link, session, 10_000_000)
+}
+
 test "one device link reports each service separately and retains its actual route endpoint" {
     let peer = "td1.${std.enc.hex_str(Vec.filled<u8>(32, 1))}.Mac"
     let s = PeerSession { root: "", mine: "", peer, pin: "", account: "", sending: true, service: "host-v1", zone: "studio.test" }

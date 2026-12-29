@@ -15,6 +15,7 @@ priv extern service DesktopPermissions {
 }
 
 priv extern service MenuBar {
+    fn system_dark() -> i32 = "tandem_system_dark"
     fn open_web(url: [u8]) = "tandem_open_web"
     fn enabled() -> i32 = "tandem_menu_enabled"
     fn set_visible(value: i32) = "tandem_menu_set"
@@ -40,6 +41,7 @@ priv fn declare_window(s: AppState, mut sh: ui.app.Shell<ui.app.Main, Msg>) {
     if s.account.is_some() { sh.every("presence", std.time.Duration { ns: if s.presence.probing.is_empty() { 3000000000 } else { 400000000 } }, .Noop) }
     if s.remote_desktop.active || s.access.active { sh.every("link_io", std.time.Duration { ns: 250000000 }, .Noop) }
     if std.os.macos() && (s.menu_enabled || s.nav is .Settings) { sh.every("menu", std.time.Duration { ns: 1_000_000_000 }, .Noop) }
+    if std.os.macos() && s.theme_mode is .System { sh.every("theme", std.time.Duration { ns: 1_000_000_000 }, .Noop) }
     if s.account.is_some() && s.nav is .Devices { sh.every("system_domains", std.time.Duration { ns: 1_000_000_000 }, .Noop) }
     if s.account.is_some() && (s.nav is .Devices || s.nav is .Domains) && s.modal is .None {
         sh.every("discovery", std.time.Duration { ns: 15_000_000_000 }, .ScanDevices)
@@ -52,7 +54,7 @@ priv fn apply_glass(mut r: ui.app.Runner<ui.app.Main, Msg>, theme: ui.tokens.The
     let knobs = ui.GlassKnobs {
         appearance: if theme is .Dark { .Dark } else { .Light }
         tint_rgb: if theme is .Dark { 0x05080du32 } else { 0x0077ccu32 }
-        tint_alpha: 0.12
+        tint_alpha: if theme is .Dark { 0.14 } else { 0.10 }
         ..ui.GlassKnobs.glass(.Regular, 0.0)
     }
     let _ = r.with_window(ui.app.MAIN) { mut w =>
@@ -163,6 +165,23 @@ priv fn desktop_marker(name: str) -> Option<str> needs { std.sys.Env } {
     .Some(std.path.join(home, ".tandem/$name"))
 }
 
+priv fn load_theme_mode(marker: Option<str>) -> ThemeMode needs { std.sys.Fs } {
+    let .Some(path) = marker else { return .System }
+    let text: Option<str> = try std.sys.Fs.read_text(path)
+    match text {
+        .Some(raw) => parse_theme_mode(raw)
+        .None => .System
+    }
+}
+
+priv fn save_theme_mode(marker: Option<str>, mode: ThemeMode) -> bool needs { std.sys.Fs } {
+    let .Some(path) = marker else { return false }
+    if (try std.path.parent(path)) is .Ok(dir) && !dir.is_empty() {
+        if (try std.sys.Fs.make_dir_all(dir)).is_err() { return false }
+    }
+    (try std.sys.write_text(path, theme_mode_key(mode))).is_ok()
+}
+
 priv fn permissions_missing(s: AppState) -> bool {
     s.system_domains is .Off || (std.os.macos() && s.desktop_permissions != 3)
 }
@@ -182,10 +201,17 @@ priv fn run_desktop() -> u8 needs { ui.WindowHost, std.sys.Process, std.sys.Fs, 
     let state = AppState.initial()
     let marker = desktop_marker("desktop-no-udp")
     let guide_marker = desktop_marker("desktop-permission-guide")
+    let theme_marker = desktop_marker("desktop-theme")
     let guide_seen = if guide_marker is .Some(path) { std.sys.Fs.exists(path) ?? false } else { false }
     if marker is .Some(path) { state.udp_enabled = !(std.sys.Fs.exists(path) ?? true) }
     let udp_enabled = state.udp_enabled
-    if std.os.macos() { state.menu_enabled = MenuBar.enabled() != 0 }
+    state.theme_mode = load_theme_mode(theme_marker)
+    if std.os.macos() {
+        state.system_theme = if MenuBar.system_dark() != 0 { .Dark } else { .Light }
+        state.menu_enabled = MenuBar.enabled() != 0
+    }
+    state.theme = resolve_theme(state.theme_mode, state.system_theme)
+    let saved_theme_mode = state.theme_mode
     let menu_visible = state.menu_enabled
     let meter = MenuMeter {}
 
@@ -216,6 +242,7 @@ priv fn run_desktop() -> u8 needs { ui.WindowHost, std.sys.Process, std.sys.Fs, 
     let probe: Option<std.sys.IoChild> = .None
     let hosting = LinkJob {}
     let permission_check: u64 = 0
+    let theme_check: u64 = 0
     let scan_buffer = std.bytes.Bytes.with_capacity(4096)
     let tab_load = TabLoad {}
     let scan = scan_devices(.None, mut scan_buffer, mut state)
@@ -230,6 +257,21 @@ priv fn run_desktop() -> u8 needs { ui.WindowHost, std.sys.Process, std.sys.Fs, 
             reduce(mut s, move msg, mut cmds)
         },
     ) {
+        if state.theme_mode != saved_theme_mode {
+            let _ = save_theme_mode(theme_marker, state.theme_mode)
+            saved_theme_mode = state.theme_mode
+        }
+        if std.os.macos() && state.theme_mode is .System {
+            let now = std.perf.now_ns()
+            if theme_check == 0 || now - theme_check >= 950000000 {
+                theme_check = now
+                let sys_dark = MenuBar.system_dark() != 0
+                if sys_dark != (state.system_theme is .Dark) {
+                    state.system_theme = if sys_dark { .Dark } else { .Light }
+                    state.theme = resolve_theme(state.theme_mode, state.system_theme)
+                }
+            }
+        } else { theme_check = 0 }
         let dark = state.theme is .Dark
         if glass_dark != dark {
             apply_glass(mut r, state.theme)
