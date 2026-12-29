@@ -1,0 +1,78 @@
+namespace tandem
+
+test "RPC discovery is bound to the login which opened the socket" {
+    if std.os.windows() { return }
+    provide { std.sys.Host, Windows, Sodium } {
+        let tmp = std.r#test.TempDir.with_prefix("tdgrant")?
+        defer tmp.close_quiet()
+        let root = tmp.path()
+        std.sys.write_text("$root/login", "original")?
+        let session = RpcSession { root: root.clone(), login: std.sys.Fs.stat("$root/login")? }
+        let text = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"rpc.info\"}"
+        let .Ok(reply) = try std.json.decode<RpcReply>(rpc_dispatch(session, text)) else { assert false; return }
+        let .Ok(info) = try std.json.decode<RpcInfo>(reply.result) else { assert false; return }
+        assert !info.forwarding && info.methods.contains("device.list") && info.methods.contains("domain.list")
+        std.sys.write_text("$root/login", "new session")?
+        let .Ok(denied) = try std.json.decode<RpcReply>(rpc_dispatch(session, text)) else { assert false; return }
+        assert denied.result.is_empty() && denied.error.is_some()
+    }
+}
+
+test "RPC restricts the method set, binds response ids and rejects invalid parameters before changes" {
+    provide { std.sys.Host, Windows, Sodium } {
+        let tmp = std.r#test.TempDir.with_prefix("tdrpc")?
+        defer tmp.close_quiet()
+        let root = tmp.path()
+        let session = RpcSession { root: root.clone(), login: std.sys.Fs.stat(root)? }
+        let card = "td1.${std.enc.hex_str(Vec.filled<u8>(32, 1))}.dev"
+        for (method, params, code) in [
+            ("server.init", "{}", -32601i32), ("login", "{}", -32601), ("desktop", "{}", -32601),
+            ("device.list", "{\"write\":true}", -32602), ("device.pair", "{\"card\":\"$card\"}", -32602),
+            ("domain.add", "{\"card\":\"$card\",\"url\":\"3456\",\"name\":\"app\",\"service\":\"Web\",\"keep_query\":1}", -32602),
+            ("domain.edit", "{\"card\":\"$card\",\"url\":\"3456\",\"name\":\"app\",\"service\":\"Web\"}", -32602),
+            ("domain.remove", "{\"id\":\"short\"}", -32602),
+            ("device.forget", "{\"card\":\"bad\"}", -32602),
+            ("device.pair", "{\"card\":\"$card\",\"confirmed_code\":\"bad\"}", -32602),
+        ] {
+            let text = std.json.encode(RpcRequest { jsonrpc: "2.0", id: "\"trace-7\"", method: method.clone(), params: params.clone() })
+            let .Ok(reply) = try std.json.decode<RpcReply>(rpc_dispatch(session, text)) else { assert false; return }
+            assert reply.id == "\"trace-7\"" && reply.result.is_empty()
+            let .Some(err) = reply.error else { assert false; return }
+            assert err.code == code
+        }
+        for text in ["{", "[]", "{\"jsonrpc\":\"2.0\",\"method\":\"device.list\"}", "{\"jsonrpc\":\"2.0\",\"id\":1,\"id\":2,\"method\":\"device.list\"}"] {
+            let .Ok(reply) = try std.json.decode<RpcReply>(rpc_dispatch(session, text)) else { assert false; return }
+            assert reply.id == "null" && reply.error.is_some()
+        }
+        assert !std.sys.Fs.exists("$root/store.lock")?
+    }
+}
+
+test "RPC represents existing domains as editable typed objects and protects the rewrite options" {
+    let card = "td1.${std.enc.hex_str(Vec.filled<u8>(32, 1))}.dev"
+    let id = "0123456789abcdef0123456789abcdef"
+    let text = rpc_domains("$id\t工具 \"test\"\t$card\t3456\tapp.tandem\t/api\t/v1\tdrop")?
+    let .Ok(rows) = try std.json.decode<Vec<RpcDomain>>(text) else { assert false; return }
+    assert rows.len() == 1
+    let req = RpcRequest { jsonrpc: "2.0", id: "1", method: "domain.edit", params: std.json.encode(rows[0]) }
+    let .Ok(action) = rpc_action(req) else { assert false; return }
+    assert action.domain == ["domain", "edit", id, "工具 \"test\"", card, "http://127.0.0.1:3456", "app.tandem", "--rewrite", "/api", "/v1", "--drop-query"]
+}
+
+test "RPC local transport checks both endpoints and discards incomplete and oversized requests" {
+    if std.os.windows() { return }
+    provide { std.sys.Host } {
+        let (a, b) = std.sys.Unix.pair()?
+        defer std.sys.Net.close_quiet(move a)
+        defer std.sys.Net.close_quiet(move b)
+        rpc_peer(a)?
+        rpc_peer(b)?
+        rpc_send(a, "测试")?
+        assert rpc_receive(b, 6, 1000000000)? == "测试"
+        rpc_send(b, "12345")?
+        assert (try rpc_receive(a, 4, 1000000000)).is_err()
+        std.sys.Net.send(a, "partial")?
+        std.sys.Net.shutdown_write(a)?
+        assert (try rpc_receive(b, 64, 1000000000)).is_err()
+    }
+}

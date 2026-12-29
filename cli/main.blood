@@ -45,11 +45,24 @@ priv fn run_demo() -> u8 needs { std.sys.Stdio, std.sys.Process } fails { std.sy
     print_line(out.stdout.trim())?
 }
 
+priv fn local_card(pk: [u8]) -> str needs { std.sys.Process, std.sys.Env } fails { std.sys.IoError } {
+    let host = if std.os.macos() {
+        let sc = std.sys.command("/usr/sbin/scutil")
+        sc.args = ["--get", "LocalHostName"]
+        sc.timeout_ns = 2000000000
+        let out = std.sys.Process.run_status(sc)?
+        if out.status != (.Code { code: 0 }) { fail refused() }
+        out.stdout.trim()
+    } else { std.sys.Env.hostname()?.split(".").get_cloned(0) ?? "" }
+    if !valid_host(host) { fail refused() }
+    "td1.${std.enc.hex_str(pk)}.$host"
+}
+
 priv fn run(args: Vec<str>, lab: bool) -> u8 needs { Windows, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Env, std.sys.Clock, Sodium } fails { std.sys.IoError } {
     let op = args.get_cloned(0) ?? "help"
     if op == "help" || op == "--help" {
         let extras = if lab { " | demo | bench-account CARD" } else { "" }
-        return print_line("Tandem 0.1  •  identity | login URL PIN | settings | traffic [clear] | whoami | logout | list | inbox | check CARD | pair CARD | forget CARD | desktop CARD | status CARD$extras\n${domain_help()}\n管理端  tandem server init [HTTPS_URL] | list | add ACCOUNT CARD | remove ACCOUNT CARD")?
+        return print_line("Tandem 0.1  •  identity | login URL PIN | settings | traffic [clear] | whoami | logout | list | inbox | check CARD | pair CARD | forget CARD | desktop CARD | status CARD$extras\n${domain_help()}\nAI 操作  tandem rpc serve | rpc call METHOD [JSON]\n管理端  tandem server init [HTTPS_URL] | list | add ACCOUNT CARD | remove ACCOUNT CARD")?
     }
     if op == "server" { return admin(args)? }
     if lab && op == "demo" && args.len() == 1 { return run_demo()? }
@@ -93,16 +106,7 @@ priv fn run(args: Vec<str>, lab: bool) -> u8 needs { Windows, std.sys.Fs, std.sy
     let sk = Vec.filled<u8>(64, 0)
     defer Sodium.clear(mut sk)
     if Sodium.derive(mut pk, mut sk, seed) != 0 { return error("设备身份生成失败。") }
-    let host = if std.os.macos() {
-        let sc = std.sys.command("/usr/sbin/scutil")
-        sc.args = ["--get", "LocalHostName"]
-        sc.timeout_ns = 2000000000
-        let result: Option<std.sys.Output> = try std.sys.Process.run(sc)
-        let .Some(out) = result else { return error("无法读取本机局域网名称。") }
-        out.stdout.trim()
-    } else { std.sys.Env.hostname()?.split(".").get_cloned(0) ?? "" }
-    if !valid_host(host) { return error("本机局域网名称不合法。") }
-    let mine = "td1.${std.enc.hex_str(pk)}.$host"
+    let mine = local_card(pk) catch { std.sys.IoError { .. } => return error("无法读取有效的本机局域网名称。") }
     if op == "identity" { return print_line(mine)? }
     if op == "login" {
         let result = try query(root, AccountServer { url: args[1].clone(), pin: args[2].clone() }, mine, sk, "login", "-")
@@ -117,8 +121,7 @@ priv fn run(args: Vec<str>, lab: bool) -> u8 needs { Windows, std.sys.Fs, std.sy
     }
     if !std.sys.Fs.exists("$root/login")? { return error("请先登录账号。") }
     if op == "domain" { return domain_command(args, root, mine, sk, entries)? }
-    if op == "pair" && (conflicts(entries, card) || (!entries.contains(card) && entries.len() >= 256)) { return error("本地设备名称或公钥冲突，或设备列表已满。") }
-    if (op == "desktop" || op == "status" || op == "bench-account") && !entries.contains(card) { return error("请先核验并配对。") }
+    if (op == "desktop" || op == "bench-account") && !entries.contains(card) { return error("请先核验并配对。") }
     if op == "bench-account" {
         let samples = Vec.with_capacity<u64>(100)
         for i in 0..105u64 {
@@ -130,33 +133,28 @@ priv fn run(args: Vec<str>, lab: bool) -> u8 needs { Windows, std.sys.Fs, std.sy
         std.slice.sort_u64(mut samples.view_of_mut())
         return print_line("account_admission warmup=5 requests=100 p50_ns=${samples[49]} p95_ns=${samples[94]} p99_ns=${samples[98]}")?
     }
-    let action = if op == "whoami" { "login" } else if op == "status" { "relay" } else { op.clone() }
-    let target = if simple { "-" } else { card.clone() }
-    let result = try authorize(root, mine, sk, action, target)
-    if op == "forget" {
-        let remaining = entries.filter { item => item != card }
-        save_peers(root, remaining)?
-        if result.is_err() { return error("仅本机已移除，服务端撤销未确认。") }
-        return print_line("已解除配对。")?
-    }
-    let .Ok(state) = result else { return error("未获准。请检查服务器、同账号归属及双方配对状态。") }
-    if simple || op == "status" { return print_line(state)? }
-    let .Some(code) = check_code(mine, card) else { return error("不能使用本机或无效的设备身份。") }
-    if op == "check" { return print_line(code)? }
     if op == "desktop" {
+        if check_code(mine, card).is_none() { return error("不能使用本机或无效的设备身份。") }
+        let state = authorize(root, mine, sk, "desktop", card) catch { std.sys.IoError { .. } => return error("未获准。请检查服务器、同账号归属及双方配对状态。") }
         if state != "ready" { return error("等待对端确认。") }
         return desktop(card)?
     }
-    if !entries.contains(card) {
-        entries.push(card.clone())
-        save_peers(root, entries)?
+    let state = match device_result(root, mine, sk, entries, op, card, .AllowLocalForget)? {
+        .Ok(value) => move value
+        .Err(msg) => return error(msg)
     }
+    if op == "forget" { return print_line("已解除配对。")? }
+    if op != "pair" { return print_line(state)? }
+    let .Some(code) = check_code(mine, card) else { fail refused() }
     if state == "ready" { return print_line("已双向配对，核验码 $code")? }
     print_line("已发送邀请，等待对端确认。核验码 $code")?
 }
 
-pub fn client(args: Vec<str>, lab: bool) -> u8 needs { Windows, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Env, std.sys.Clock, Sodium } {
+pub fn client(args: Vec<str>, lab: bool) -> u8 needs { Windows, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Unix, std.sys.Net, std.sys.Poll, Sodium } {
     if Sodium.init() < 0 { return error("无法初始化系统密码库。") }
+    if args.get_cloned(0) == .Some("rpc") {
+        return rpc_command(args)
+    }
     run(args, lab) catch { std.sys.IoError { .. } => error("操作失败。请检查本机身份文件和用户目录的完整性及权限。") }
 }
 

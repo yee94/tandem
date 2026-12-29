@@ -1,0 +1,75 @@
+namespace tandem_ui
+
+priv fn agent_prompt(cli: str) -> str {
+    let path = cli.replace("'", "'\\''")
+    "请通过这台电脑上已开启的 Tandem RPC 帮我管理设备和服务域名。\n先运行 '$path' rpc call rpc.info 查看可用方法。将 rpc.info 换成方法名，参数作为一个 JSON 对象传在最后。\n用 device.list 和 domain.list 确认目标，只执行我指定的操作。配对前让我核对核验码，写入后回读验证。\n完整 Skill 见 https://github.com/yee94/tandem/blob/main/skills/tandem/SKILL.md"
+}
+
+priv fn agent_switch(mut v: ui.View<Msg>, enabled: bool, t: shadcn.Theme) {
+    let track = v.style(ui.Style {
+        bg: .Some(if enabled { t.primary } else { t.muted_foreground.scale_alpha(0.34) })
+        radius: 11.0
+        corners: .Rounded
+        pad: ui.Insets.all(2.0)
+    })
+    v.row("toggle", ui.Box { w: .Fixed { pt: 36.0 }, h: .Fixed { pt: 22.0 }, style: track, align: .Center, justify: if enabled { .End } else { .Start } }) { mut v =>
+        v.on_click(.ToggleAgent)
+        v.describe_label("AI 操作")
+        v.describe_switch(enabled)
+        let thumb = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0xffffffu32, 1.0)), radius: 9.0, corners: .Rounded, shadow_blur: 2.0, shadow_dy: 1.0, shadow_alpha: 0.12 })
+        v.rect("thumb", ui.Box { w: .Fixed { pt: 18.0 }, h: .Fixed { pt: 18.0 }, style: thumb })
+        v.decorative()
+    }
+}
+
+// Keeping the child's stdin open ties its grant to the lifetime of this window process.
+priv fn start_agent(path: str) -> Option<std.sys.IoChild> from {} needs { std.sys.Process } {
+    if !std.path.is_abs(path) || path.contains("\n") || path.contains("\r") { return .None }
+    let cmd = std.sys.command(path)
+    cmd.args = ["rpc", "serve", "--attached"]
+    let opts = std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Null, own_group: true, reset_sigpipe: true }
+    let spawned: std.Result<std.sys.IoChild, std.sys.IoError> = try std.sys.spawn_io(cmd, opts)
+    let .Ok(child) = move spawned else { return .None }
+    let ready = std.bytes.Bytes.with_capacity(16)
+    if (child.read_stdout_within(mut ready, 1500000000) ?? 0) == 6 && (ready.to_str() ?? "") == "ready\n" {
+        return .Some(move child)
+    }
+    std.sys.IoChild.abort(move child)
+    .None
+}
+
+priv fn stop_agent(move agent: Option<std.sys.IoChild>) needs { std.sys.Process } {
+    match move agent {
+        .None => {}
+        .Some(child) => {
+            child.close_stdin()
+            if (child.wait_within(250000000) ?? .None).is_some() {
+                let _ = std.sys.IoChild.close_exit(move child) ?? .Unknown
+            } else { std.sys.IoChild.abort(move child) }
+        }
+    }
+}
+
+priv fn sync_agent(move agent: Option<std.sys.IoChild>, mut s: AppState) -> Option<std.sys.IoChild> from {} needs { std.sys.Process } {
+    if !s.agent_enabled || s.account.is_none() {
+        stop_agent(move agent)
+        s.agent_enabled = false
+        return .None
+    }
+    match move agent {
+        .Some(child) => {
+            if (child.try_wait() ?? .Some(.Unknown)).is_none() { return .Some(move child) }
+            std.sys.IoChild.abort(move child)
+            s.notice = .Some(Notice { tone: .Warn, title: "AI 操作已关闭", detail: "请检查登录状态后重新开启。" })
+        }
+        .None => {
+            match start_agent(s.cli_path ?? "") {
+                .Some(child) => return .Some(move child)
+                .None => {}
+            }
+            s.notice = .Some(Notice { tone: .Warn, title: "无法开启 AI 操作", detail: "请确认已登录，且没有其他 Tandem 进程占用接口。" })
+        }
+    }
+    s.agent_enabled = false
+    .None
+}

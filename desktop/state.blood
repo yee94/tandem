@@ -42,6 +42,7 @@ pub enum ActiveModal {
 
 @derive(Eq, Show)
 pub enum PendingAction {
+    CopyAgent
     CheckUpdate
     None
     RefreshAll
@@ -66,8 +67,10 @@ pub enum PendingAction {
 }
 
 pub enum Msg {
+    CopyAgent
     CheckUpdate
     Noop
+    ToggleAgent
     Domain(DomainMsg)
     JoinHelp
     SelfHost
@@ -109,6 +112,8 @@ pub enum Msg {
 }
 
 pub struct AppState {
+    pub agent_enabled: bool = false
+    pub agent_copied: bool = false
     pub light_art: Artwork = Artwork {}
     pub dark_art: Artwork = Artwork {}
     pub theme: ui.tokens.Theme = .Dark
@@ -165,6 +170,15 @@ pub fn is_local_card(identity: Option<PairCard>, raw: str) -> bool {
 pub fn reduce(mut s: AppState, move msg: Msg, mut _cmds: ui.Cmds<Msg>) {
     match move msg {
         .Noop => ()
+        .CopyAgent => {
+            if s.nav is .Settings && s.account.is_some() && s.agent_enabled { s.pending = .CopyAgent }
+        }
+        .ToggleAgent => {
+            if s.nav is .Settings && s.account.is_some() && std.os.macos() {
+                s.agent_enabled = !s.agent_enabled
+                s.agent_copied = false
+            }
+        }
         .Domain(event) => update_domain(mut s, move event)
         .JoinHelp => { s.modal = .JoinHelp }
         .SelfHost => {
@@ -561,6 +575,7 @@ pub fn execute_refresh(mut s: AppState) needs { std.sys.Process, std.sys.Fs } {
     }
 
     if s.account.is_none() || previous != s.account {
+        s.agent_enabled = false
         s.domains = DomainBoard {}
         s.traffic = TrafficBoard {}
         s.server = ServerSettings {}
@@ -590,7 +605,7 @@ pub fn execute_cli_action(mut s: AppState, move action: PendingAction) needs { s
         .LoadSettings => load_settings(mut s)
         .ApplyServer { url, pin } => apply_server(mut s, url, pin)
         .Traffic { clear } => load_traffic(mut s, clear)
-        .OpenDeployment | .CheckUpdate | .CopyServer | .CopyDomain { .. } | .CopyIdentity { .. } | .PasteIntoLoginField | .PasteIntoPairField => {
+        .CopyAgent | .OpenDeployment | .CheckUpdate | .CopyServer | .CopyDomain { .. } | .CopyIdentity { .. } | .PasteIntoLoginField | .PasteIntoPairField => {
             s.busy_label = ""
         }
         .Inbox => {

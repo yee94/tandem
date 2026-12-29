@@ -62,6 +62,16 @@ priv fn flush_pending(
     match move action {
         .OpenDeployment => { open_deployment(mut s); true }
         .None => false
+        .CopyAgent => {
+            let .Some(path) = s.cli_path else { return false }
+            if !s.agent_enabled { return false }
+            let prompt = agent_prompt(path)
+            let ok = false
+            let _ = r.with_window(ui.app.MAIN) { mut w => ok = w.clipboard_write(prompt) }
+            s.agent_copied = ok
+            if !ok { s.notice = .Some(Notice { tone: .Warn, title: "未能复制 AI 操作说明", detail: "请稍后重试。" }) }
+            true
+        }
         .CheckUpdate => {
             if !check_update(true) { s.notice = .Some(Notice { tone: .Warn, title: "无法启动更新检查", detail: "请从完整的 Tandem.app 打开。" }) }
             true
@@ -131,6 +141,8 @@ priv fn run_desktop() -> u8 needs { ui.WindowHost, std.sys.Process, std.sys.Fs, 
     state.dark_art = attach_art(mut r, true)
     let _ = check_update(false)
 
+    let agent: Option<std.sys.IoChild> = .None
+
     while r.next(
         mut state,
         declare_window,
@@ -148,11 +160,18 @@ priv fn run_desktop() -> u8 needs { ui.WindowHost, std.sys.Process, std.sys.Fs, 
             r.invalidate(ui.app.MAIN)
             r.wake_now()
         }
-        if flush_pending(mut r, mut state) {
+        let was_enabled = agent.is_some()
+        if state.pending is .ApplyServer { .. } | .Logout { state.agent_enabled = false }
+        if !state.agent_enabled { stop_agent(agent.take()) }
+        let changed = flush_pending(mut r, mut state)
+        let requested = state.agent_enabled
+        agent = sync_agent(move agent, mut state)
+        if changed || requested != was_enabled || state.agent_enabled != was_enabled {
             r.invalidate(ui.app.MAIN)
             r.wake_now()
         }
     }
+    stop_agent(move agent)
     0u8
 }
 

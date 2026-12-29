@@ -1,0 +1,44 @@
+namespace tandem_ui
+
+test "the settings switch reveals copy only when enabled at both window sizes" {
+    if !std.os.macos() { return }
+    let row = ui.key("root").child("ws_root").child("ws_main").child("settings").child("scroll").child("body").child("rpc")
+    for (width, height) in [(740.0f32, 580.0f32), (980.0f32, 720.0f32)] {
+        let s = AppState { account: .Some("studio"), pending: .None, nav: .Settings }
+        let scene = ui.Scene.open<Msg>(1280u64, width, height)
+        let sh = ui.FakeShell {}
+        let _ = scene.step_outline_with(s, mut sh, ui.OutlineText {}, draw_app)
+        assert scene.rect_of(row.child("copy")).is_none()
+        scene.input_with(mut s, .Activate { id: row.child("toggle") }, draw_app, workspace_input)
+        let _ = scene.step_outline_with(s, mut sh, ui.OutlineText {}, draw_app)
+        let .Some(copy) = scene.rect_of(row.child("copy")) else { assert false; return }
+        let .Some(toggle) = scene.rect_of(row.child("toggle")) else { assert false; return }
+        assert copy.x + copy.w < toggle.x && toggle.x + toggle.w <= width
+        scene.input_with(mut s, .Activate { id: row.child("copy") }, draw_app, workspace_input)
+        assert s.pending is .CopyAgent
+    }
+}
+
+test "agent access starts disabled and only the signed-in settings page can request it" {
+    let s = AppState { pending: .None, nav: .Settings }
+    let cmds = ui.Cmds.new<Msg>()
+    reduce(mut s, .ToggleAgent, mut cmds)
+    assert !s.agent_enabled
+    s.account = .Some("studio")
+    s.nav = .Devices
+    reduce(mut s, .ToggleAgent, mut cmds)
+    assert !s.agent_enabled
+    if !std.os.macos() { return }
+    s.nav = .Settings
+    reduce(mut s, .CopyAgent, mut cmds)
+    assert s.pending is .None
+    reduce(mut s, .ToggleAgent, mut cmds)
+    assert s.agent_enabled
+    reduce(mut s, .CopyAgent, mut cmds)
+    assert s.pending is .CopyAgent
+    reduce(mut s, .ToggleAgent, mut cmds)
+    assert !s.agent_enabled
+    let prompt = agent_prompt("/Apps/Alice's Tandem.app/Contents/MacOS/tandem")
+    assert prompt.contains("'/Apps/Alice'\\''s Tandem.app/Contents/MacOS/tandem' rpc call rpc.info")
+    assert prompt.contains("skills/tandem/SKILL.md")
+}

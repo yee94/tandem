@@ -1,0 +1,133 @@
+namespace tandem
+
+priv const RPC_REQUEST_LIMIT: u64 = 16384
+priv const RPC_REPLY_LIMIT: u64 = 4194304
+
+priv fn rpc_peer(fd: std.os.Fd) needs { std.sys.Unix, std.sys.Net } fails { std.sys.IoError } {
+    let .Some(uid) = std.os.current_euid() else { fail refused() }
+    if std.sys.Unix.peer(fd)?.uid() != uid { fail refused() }
+    std.sys.Net.set_nonblocking(fd, true)?
+}
+
+priv fn rpc_wait(mut poll: std.sys.Poller, until: u64) needs { std.sys.Poll } fails { std.sys.IoError } {
+    let now = std.perf.now_ns()
+    if now >= until { fail refused() }
+    let events = Vec.new<std.sys.PollEvent>()
+    if std.sys.Poll.wait(mut poll, mut events, .Some(until - now))? == 0 { fail refused() }
+}
+
+// Exactly one newline-delimited request per connection. Neither a slow writer nor an
+// unread response may keep the server busy indefinitely. No store lock during socket I/O.
+priv fn rpc_receive(fd: std.os.Fd, limit: u64, timeout: u64) -> str needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    let poll = std.sys.Poll.open()?
+    defer { std.sys.Poll.close(mut poll) ?? () }
+    std.sys.Poll.register_fd(mut poll, fd.borrow(), std.sys.Token { raw: 1 }, std.sys.Interest.of(.Readable))?
+    let until = std.perf.now_ns() + timeout
+    let data = std.bytes.Bytes.with_capacity(4096)
+    while data.len() <= limit {
+        rpc_wait(mut poll, until)?
+        let start = data.len()
+        if std.sys.Net.recv_upto(fd, mut data, std.num.min<u64>(65536, limit + 1 - start))? == 0 { fail refused() }
+        for i in start..data.len() {
+            if data.byte(i) == 10 {
+                if i + 1 != data.len() { fail refused() }
+                return data.to_str_range(0, i) catch { _ => fail refused() }
+            }
+        }
+    }
+    fail refused()
+}
+
+priv fn rpc_send(fd: std.os.Fd, text: str) needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    let poll = std.sys.Poll.open()?
+    defer { std.sys.Poll.close(mut poll) ?? () }
+    std.sys.Poll.register_fd(mut poll, fd.borrow(), std.sys.Token { raw: 1 }, std.sys.Interest.of(.Writable))?
+    let until = std.perf.now_ns() + 2000000000
+    let data = std.bytes.Bytes.with_capacity(text.len() + 1)
+    data.push_str(text)
+    data.push_str("\n")
+    let sent: u64 = 0
+    while sent < data.len() {
+        rpc_wait(mut poll, until)?
+        let n = std.sys.Net.send_from(fd, data, sent)?
+        if n == 0 { fail refused() }
+        sent += n
+    }
+}
+
+priv fn rpc_handle(session: RpcSession, fd: std.os.Fd) needs { Windows, std.sys.Net, std.sys.Poll, std.sys.Unix, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process, Sodium } fails { std.sys.IoError } {
+    rpc_peer(fd)?
+    let text = rpc_receive(fd, RPC_REQUEST_LIMIT, 2000000000)?
+    rpc_send(fd, rpc_dispatch(session, text))?
+}
+
+priv fn rpc_socket(path: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    let info = std.sys.Fs.stat(path)?
+    info.kind == .Other && (info.mode & 0xf000) == 0xc000 && (info.mode & 511) == 384 && info.nlink == 1
+}
+
+priv fn rpc_serve(session: RpcSession, path: str, attached: bool) -> u8 needs { Windows, std.sys.Net, std.sys.Poll, std.sys.Unix, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process, std.sys.Stdio, Sodium } fails { std.sys.IoError } {
+    let .Some(guard) = std.sys.Fs.try_lock_path(path)? else { return error("本机已有 Tandem RPC 进程。") }
+    defer std.sys.Fs.Lock.release(move guard)
+    if std.sys.Fs.exists(path)? {
+        if !rpc_socket(path)? { fail refused() }
+        std.sys.Fs.remove(path)?
+    }
+    let listener = std.sys.Unix.listen_with_mode(path, 8, 384)?
+    defer { std.sys.Fs.remove(path) ?? () }
+    defer std.sys.Net.close_quiet(move listener)
+    let poll = std.sys.Poll.open()?
+    defer { std.sys.Poll.close(mut poll) ?? () }
+    let read = std.sys.Interest.of(.Readable)
+    std.sys.Poll.register_fd(mut poll, listener.borrow(), std.sys.Token { raw: 1 }, read)?
+    if attached { std.sys.Poll.register(mut poll, 0, std.sys.Token { raw: 2 }, read)? }
+    std.sys.Stdio.write_out("ready\n")?
+    let events = Vec.new<std.sys.PollEvent>()
+    loop {
+        let count = std.sys.Poll.wait(mut poll, mut events, .None)?
+        for event in events { if event.token.raw == 2 { return 0 } }
+        if count == 0 { continue }
+        let fd = std.sys.Unix.accept(listener)?
+        rpc_handle(session, fd) ?? ()
+        std.sys.Net.close_quiet(move fd)
+        if (try std.sys.Fs.stat("${session.root}/login")) != .Ok(session.login) { return 0 }
+    }
+}
+
+priv fn rpc_call(path: str, method: str, params: str) -> u8 needs { std.sys.Net, std.sys.Poll, std.sys.Unix, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    if params.len() > RPC_REQUEST_LIMIT || params.contains("\n") || (try std.json.decode<std.json.Value>(params)).is_err() { return error("参数需要单行 JSON。") }
+    let request = std.json.encode(RpcRequest { jsonrpc: "2.0", id: "1", method: method.clone(), params: params.clone() })
+    if request.len() > RPC_REQUEST_LIMIT || !rpc_socket(path)? { fail refused() }
+    let fd = std.sys.Unix.connect(path)?
+    defer std.sys.Net.close_quiet(move fd)
+    rpc_peer(fd)?
+    rpc_send(fd, request)?
+    let text = rpc_receive(fd, RPC_REPLY_LIMIT, 12000000000)?
+    let .Ok(reply) = try std.json.decode<RpcReply>(text) else { fail refused() }
+    if reply.jsonrpc != "2.0" || reply.id != "1" || reply.error.is_some() == !reply.result.is_empty() { fail refused() }
+    let _ = print_line(text)?
+    if reply.error.is_some() { 1 } else { 0 }
+}
+
+priv fn rpc_run(args: Vec<str>) -> u8 needs { Windows, std.sys.Net, std.sys.Poll, std.sys.Unix, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process, std.sys.Stdio, Sodium } fails { std.sys.IoError } {
+    let .Some(home) = std.sys.Env.var("HOME") else { fail refused() }
+    let root = std.path.join(home, ".tandem")
+    let path = "$root/agent.sock"
+    if !std.path.is_abs(home) || std.os.current_euid().is_none() { return error("本机 RPC 需要 macOS 或 Linux。") }
+    if path.len() > std.os.UNIX_PATH_MAX { return error("本机 RPC 路径过长。") }
+    let info = std.sys.Fs.stat(root)?
+    if info.kind != .Dir || (info.mode & 511) != 448 { fail refused() }
+    let op = args.get_cloned(1) ?? ""
+    if op == "call" && (args.len() == 3 || args.len() == 4) { return rpc_call(path, args[2], args.get_cloned(3) ?? "{}")? }
+    let attached = args.len() == 3 && args[2] == "--attached"
+    if op != "serve" || (args.len() != 2 && !attached) {
+        return error("用法  tandem rpc serve | tandem rpc call METHOD [JSON]")
+    }
+    let login = std.sys.Fs.stat("$root/login")?
+    let _ = login_config(root)?
+    rpc_serve(RpcSession { root, login }, path, attached)?
+}
+
+priv fn rpc_command(args: Vec<str>) -> u8 needs { Windows, std.sys.Net, std.sys.Poll, std.sys.Unix, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process, std.sys.Stdio, Sodium } {
+    rpc_run(args) catch { std.sys.IoError { .. } => error("Tandem RPC 不可用。请检查登录、接口开关和本机目录权限。写入中断时请先回读。") }
+}

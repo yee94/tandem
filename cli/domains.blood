@@ -113,6 +113,13 @@ priv fn change_domains(rows: Vec<str>, args: Vec<str>) -> std.Result<Vec<str>, s
 }
 
 priv fn domain_command(args: Vec<str>, root: str, mine: str, sk: [u8], entries: Vec<str>) -> u8 needs { Windows, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock, Sodium } fails { std.sys.IoError } {
+    match domain_result(args, root, mine, sk, entries)? {
+        .Err(msg) => error(msg)
+        .Ok(text) => if text.is_empty() { 0 } else { print_line(text)? }
+    }
+}
+
+priv fn domain_result(args: Vec<str>, root: str, mine: str, sk: [u8], entries: Vec<str>) -> std.Result<str, str> needs { Windows, std.sys.Fs, std.sys.Process, std.sys.Clock, Sodium } fails { std.sys.IoError } {
     let op = args.get_cloned(1) ?? ""
     let listing = op == "list" && args.len() == 2
     let preview = op == "preview" && args.len() == 4
@@ -120,14 +127,14 @@ priv fn domain_command(args: Vec<str>, root: str, mine: str, sk: [u8], entries: 
     let next = if listing || preview { move rows } else {
         match change_domains(rows, args) {
             .Ok(updated) => updated
-            .Err(msg) => return error(msg)
+            .Err(msg) => return .Err(move msg)
         }
     }
     let target = if op == "add" { args[3].clone() } else if op == "edit" { args[4].clone() } else { mine.clone() }
     if target == mine {
-        if (try authorize(root, mine, sk, "login", "-")).is_err() { return error("账号核验失败，请刷新后重试。") }
+        if (try authorize(root, mine, sk, "login", "-")).is_err() { return .Err("账号核验失败，请刷新后重试。") }
     } else if !entries.contains(target) || (authorize(root, mine, sk, "relay", target) ?? "") != "ready" {
-        return error("无法确认双方配对，请检查设备与账号服务。")
+        return .Err("无法确认双方配对，请检查设备与账号服务。")
     }
     if preview {
         let name = canonical_domain(args[2])
@@ -135,14 +142,13 @@ priv fn domain_command(args: Vec<str>, root: str, mine: str, sk: [u8], entries: 
             let fields = row.split("\t")
             if fields[4] == name {
                 let .Some(t) = routes.read_target(fields) else { fail refused() }
-                let .Some(url) = t.resolve(args[3]) else { return error("请输入 / 开头的请求路径。") }
-                return print_line(url)?
+                let .Some(url) = t.resolve(args[3]) else { return .Err("请输入 / 开头的请求路径。") }
+                return .Ok(move url)
             }
         }
-        return error("未找到该域名。")
+        return .Err("未找到该域名。")
     }
     let text = std.text.join(next, "\n")
     if !listing { std.sys.write_text("$root/domains", text)? }
-    if text.is_empty() { return 0 }
-    print_line(text)?
+    .Ok(move text)
 }

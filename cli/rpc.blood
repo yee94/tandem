@@ -1,0 +1,197 @@
+namespace tandem
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct RpcRequest {
+    jsonrpc: str
+    @std.Json(raw) id: str
+    method: str
+    @std.Json(raw) params: str = "{}"
+}
+
+@derive(std.Json)
+priv struct RpcError { code: i32, message: str }
+
+@derive(std.Json)
+priv struct RpcReply {
+    jsonrpc: str = "2.0"
+    @std.Json(raw) id: str
+    @std.Json(raw, omit_empty) result: str = ""
+    @std.Json(omit_empty) error: Option<RpcError> = .None
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct CardParams { card: str }
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct PairParams { card: str, confirmed_code: str }
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct RemoveParams { id: str }
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct PreviewParams { name: str, path: str }
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct RpcDomain {
+    id: str = ""
+    service: str
+    card: str
+    url: str
+    name: str
+    match_path: str = ""
+    replace_path: str = ""
+    keep_query: bool = true
+}
+
+@derive(std.Json)
+priv struct DeviceList { local: str, peers: Vec<str> }
+
+@derive(std.Json)
+priv struct RpcInfo {
+    version: u64 = 1
+    forwarding: bool = false
+    methods: Vec<str> = [
+        "device.list", "device.inbox", "device.check {card}", "device.status {card}",
+        "device.pair {card,confirmed_code}", "device.forget {card}", "domain.list",
+        "domain.add {service,card,name,url,match_path?,replace_path?,keep_query?}",
+        "domain.edit {id,service,card,name,url,match_path?,replace_path?,keep_query?}",
+        "domain.preview {name,path}", "domain.remove {id}",
+    ]
+    hint: str = "使用 device.list 返回的完整配对卡。编辑时保留原 id、card 和未修改的字段。keep_query 是布尔值，默认 true。目标路径仅预览。"
+}
+
+priv struct RpcAction {
+    op: str
+    card: str = ""
+    confirmed_code: str = ""
+    domain: Vec<str> = []
+}
+
+// The method table is closed. No client-supplied command, executable or authority URL is run.
+priv fn rpc_action(req: RpcRequest) -> std.Result<RpcAction, RpcError> {
+    let invalid = RpcError { code: -32602, message: "请求参数有误，请核对字段、类型和必填项。" }
+    let params = req.params
+    match req.method {
+        "rpc.info" | "device.list" | "device.inbox" | "domain.list" => {
+            let .Ok(fields) = try std.json.decode<Map<str, str>>(params) else { return .Err(move invalid) }
+            if fields.len() != 0 { return .Err(move invalid) }
+            if req.method == "rpc.info" { return .Ok(RpcAction { op: "info" }) }
+            if req.method == "device.list" { return .Ok(RpcAction { op: "whoami" }) }
+            if req.method == "device.inbox" { return .Ok(RpcAction { op: "inbox" }) }
+            .Ok(RpcAction { op: "domain", domain: ["domain", "list"] })
+        }
+        "device.check" | "device.status" | "device.forget" => {
+            let .Ok(p) = try std.json.decode<CardParams>(params) else { return .Err(move invalid) }
+            if !valid_card(p.card) { return .Err(move invalid) }
+            let op = if req.method == "device.check" { "check" } else if req.method == "device.status" { "status" } else { "forget" }
+            .Ok(RpcAction { op, card: p.card.clone() })
+        }
+        "device.pair" => {
+            let .Ok(p) = try std.json.decode<PairParams>(params) else { return .Err(move invalid) }
+            if !valid_card(p.card) || p.confirmed_code.len() != 16 { return .Err(move invalid) }
+            .Ok(RpcAction { op: "pair", card: p.card.clone(), confirmed_code: p.confirmed_code.clone() })
+        }
+        "domain.preview" => {
+            let .Ok(p) = try std.json.decode<PreviewParams>(params) else { return .Err(move invalid) }
+            .Ok(RpcAction { op: "domain", domain: ["domain", "preview", p.name.clone(), p.path.clone()] })
+        }
+        "domain.remove" => {
+            let .Ok(p) = try std.json.decode<RemoveParams>(params) else { return .Err(move invalid) }
+            if p.id.len() != 32 { return .Err(move invalid) }
+            .Ok(RpcAction { op: "domain", domain: ["domain", "remove", p.id.clone()] })
+        }
+        "domain.add" | "domain.edit" => {
+            let .Ok(p) = try std.json.decode<RpcDomain>(params) else { return .Err(move invalid) }
+            let edit = req.method == "domain.edit"
+            if (edit && p.id.len() != 32) || (!edit && !p.id.is_empty()) || (p.match_path.is_empty() && !p.replace_path.is_empty()) { return .Err(move invalid) }
+            let args: Vec<str> = if edit { ["domain", "edit", p.id.clone()] } else { ["domain", "add"] }
+            args.push(p.service.clone())
+            args.push(p.card.clone())
+            args.push(p.url.clone())
+            args.push(p.name.clone())
+            if !p.match_path.is_empty() {
+                args.push("--rewrite")
+                args.push(p.match_path.clone())
+                args.push(if p.replace_path.is_empty() { "/" } else { p.replace_path.clone() })
+            }
+            if !p.keep_query { args.push("--drop-query") }
+            .Ok(RpcAction { op: "domain", domain: move args })
+        }
+        _ => .Err(RpcError { code: -32601, message: "未开放此方法。" })
+    }
+}
+
+priv fn rpc_domains(text: str) -> str fails { std.sys.IoError } {
+    let list = Vec.new<RpcDomain>()
+    for row in text.lines() {
+        let f = row.split("\t")
+        let .Some(t) = routes.read_target(f) else { fail refused() }
+        list.push(RpcDomain { id: f[0].clone(), service: f[1].clone(), card: f[2].clone(), url: t.url.clone(), name: f[4].clone(), match_path: t.match_path.clone(), replace_path: t.replace_path.clone(), keep_query: t.keep_query })
+    }
+    std.json.encode(list)
+}
+
+priv struct RpcSession { root: str, login: std.sys.Stat }
+
+priv fn rpc_execute(session: RpcSession, action: RpcAction) -> std.Result<str, str> needs { Windows, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process, Sodium } fails { std.sys.IoError } {
+    let root = session.root
+    let lock = lock_store(root)?
+    defer std.sys.Fs.close_quiet(move lock)
+    // Login is atomically replaced even on re-login. Never transfer a grant to the new session.
+    if std.sys.Fs.stat("$root/login")? != session.login { fail refused() }
+    if action.op == "info" { return .Ok(std.json.encode(RpcInfo {})) }
+    let entries = peers(root)?
+    let seed = read_seed(root)?
+    defer Sodium.clear(mut seed)
+    let pk = Vec.filled<u8>(32, 0)
+    let sk = Vec.filled<u8>(64, 0)
+    defer Sodium.clear(mut sk)
+    if Sodium.derive(mut pk, mut sk, seed) != 0 { fail refused() }
+    let mine = local_card(pk)?
+    if action.op == "domain" {
+        let text = match domain_result(action.domain, root, mine, sk, entries)? {
+            .Err(msg) => return .Err(move msg)
+            .Ok(value) => move value
+        }
+        if action.domain[1] == "preview" { return .Ok(std.json.encode(text)) }
+        return .Ok(rpc_domains(text)?)
+    }
+    if action.op == "pair" && check_code(mine, action.card) != .Some(action.confirmed_code.clone()) { return .Err("核验码不匹配。") }
+    if action.op == "forget" && !entries.contains(action.card) { return .Err("未找到该设备。") }
+    match device_result(root, mine, sk, entries, action.op, action.card, .RequireServer)? {
+        .Err(msg) => .Err(move msg)
+        .Ok(state) => {
+            if action.op == "whoami" { return .Ok(std.json.encode(DeviceList { local: mine, peers: entries })) }
+            .Ok(std.json.encode(state))
+        }
+    }
+}
+
+priv fn rpc_failure(id: str, code: i32, message: str) -> str {
+    std.json.encode(RpcReply { id: id.clone(), error: .Some(RpcError { code, message: message.clone() }) })
+}
+
+priv fn rpc_dispatch(session: RpcSession, text: str) -> str needs { Windows, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process, Sodium } {
+    let .Ok(req) = try std.json.decode<RpcRequest>(text) else {
+        if (try std.json.decode<std.json.Value>(text)).is_err() { return rpc_failure("null", -32700, "JSON 无效。") }
+        return rpc_failure("null", -32600, "需要单个带 id 的 JSON-RPC 2.0 请求。")
+    }
+    if req.jsonrpc != "2.0" || ((try std.json.decode<i64>(req.id)).is_err() && (try std.json.decode<str>(req.id)).is_err()) {
+        return rpc_failure("null", -32600, "请使用 JSON-RPC 2.0 和整数或字符串 id。")
+    }
+    let action = match rpc_action(req) {
+        .Err(e) => return rpc_failure(req.id, e.code, e.message)
+        .Ok(value) => move value
+    }
+    let result = rpc_execute(session, action) catch { std.sys.IoError { .. } => return rpc_failure(req.id, -32002, "登录状态已变化或本机存储不可用，请检查后重新开启接口。") }
+    match result {
+        .Err(msg) => rpc_failure(req.id, -32003, msg)
+        .Ok(value) => std.json.encode(RpcReply { id: req.id.clone(), result: move value })
+    }
+}

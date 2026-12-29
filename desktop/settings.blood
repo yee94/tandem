@@ -119,6 +119,15 @@ priv fn draw_settings(s: AppState, t: shadcn.Theme, sc: SemanticColors, mut v: u
                         shadcn.button(mut v, "apply", "验证并切换", shadcn.ButtonProps { size: .Sm, disabled: !active }, t, .ApplyServer)
                     }
                 }
+                if std.os.macos() {
+                    v.row("rpc", ui.Box { h: .Hug, style: group, align: .Center, gap: 14.0 }) { mut v =>
+                        shadcn.para(mut v, "label", "AI 操作", t, 15.0, ui.FACE_SEMIBOLD, t.foreground)
+                        if s.agent_enabled {
+                            shadcn.button(mut v, "copy", if s.agent_copied { "已复制" } else { "复制给 AI" }, shadcn.ButtonProps { variant: .Ghost, size: .Sm, icon: if s.agent_copied { "checkmark" } else { "doc.on.doc" } }, t, .CopyAgent)
+                        }
+                        agent_switch(mut v, s.agent_enabled, t)
+                    }
+                }
                 v.row("relay", ui.Box { h: .Hug, style: group, align: .Center, gap: 9.0 }) { mut v =>
                     shadcn.icon(mut v, "relay_icon", "arrow.left.arrow.right", 17.0, t.muted_foreground)
                     shadcn.para(mut v, "name", "设备间流量中继", t, 14.0, ui.FACE_MEDIUM, t.foreground)
