@@ -25,6 +25,7 @@ pub struct DomainDraft {
 }
 
 pub struct DomainBoard {
+    pub paired_only: bool = false
     pub rows: Vec<DomainRow> = []
     pub search: ui.TextField = ui.TextField {}
     pub page: u64 = 0
@@ -206,6 +207,21 @@ priv fn parse_domains(text: str) -> std.Result<Vec<DomainRow>, str> {
     .Ok(move rows)
 }
 
+priv fn open_paired_services(mut s: AppState) {
+    s.nav = .Domains
+    s.modal = .None
+    s.notice = .None
+    s.login_input.set("")
+    s.credential = ""
+    s.domains.paired_only = true
+    s.domains.search.set("")
+    s.domains.page = 0
+}
+
+priv fn paired_services(rows: Vec<DomainRow>, peers: [PairCard]) -> Vec<DomainRow> {
+    rows.filter { row => has_paired_card(peers, row.device.raw) }
+}
+
 priv fn execute_domain(mut s: AppState, move args: Vec<str>) needs { std.sys.Process } {
     let .Some(path) = s.cli_path else { return }
     let action = args[1].clone()
@@ -217,14 +233,16 @@ priv fn execute_domain(mut s: AppState, move args: Vec<str>) needs { std.sys.Pro
     match move result {
         .Err(problem) => {
             if action == "list" {
-                s.domains = DomainBoard { problem: move problem }
+                s.domains = DomainBoard { paired_only: s.domains.paired_only, problem: move problem }
             } else {
                 s.domains.draft.problem = move problem
                 s.modal = .DomainDrawer
             }
         }
         .Ok(rows) => {
-            s.domains.rows = move rows
+            if s.domains.paired_only {
+                s.domains.rows = paired_services(rows, s.peers)
+            } else { s.domains.rows = move rows }
             s.domains.problem = ""
             s.domains.copied = ""
             if action != "list" {

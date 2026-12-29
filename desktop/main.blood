@@ -9,6 +9,13 @@ priv const MIN_W: f32 = 740.0
 priv const MIN_H: f32 = 580.0
 priv const SCENE_CAPACITY: u64 = 1280u64
 
+priv extern service MenuBar {
+    fn enabled() -> i32 = "tandem_menu_enabled"
+    fn set_visible(value: i32) = "tandem_menu_set"
+    fn clicked() -> i32 = "tandem_menu_clicked"
+    fn rate(up: u64, down: u64) = "tandem_menu_rate"
+}
+
 priv fn window_spec(theme: ui.tokens.Theme) -> ui.app.WindowSpec {
     ui.app.WindowSpec {
         kind: .Standard {
@@ -22,6 +29,7 @@ priv fn window_spec(theme: ui.tokens.Theme) -> ui.app.WindowSpec {
 
 priv fn declare_window(s: AppState, mut sh: ui.app.Shell<ui.app.Main, Msg>) {
     sh.window_with(ui.app.MAIN, WINDOW_TITLE, window_spec(s.theme))
+    if std.os.macos() && s.menu_enabled { sh.every("menu", std.time.Duration { ns: 1_000_000_000 }, .Noop) }
     if s.account.is_some() && s.nav is .Devices && s.modal is .None {
         sh.every("discovery", std.time.Duration { ns: 15_000_000_000 }, .ScanDevices)
         if s.scanning { sh.every("discovery_io", std.time.Duration { ns: 100_000_000 }, .Noop) }
@@ -134,11 +142,14 @@ priv fn flush_pending(
     }
 }
 
-priv fn run_desktop() -> u8 needs { ui.WindowHost, std.sys.Process, std.sys.Fs, WinShell } {
+priv fn run_desktop() -> u8 needs { ui.WindowHost, std.sys.Process, std.sys.Fs, std.sys.Env, WinShell, MenuBar } {
     let r = ui.app.Runner.open<ui.app.Main, Msg>()
     defer r.close()
 
     let state = AppState.initial()
+    if std.os.macos() { state.menu_enabled = MenuBar.enabled() != 0 }
+    let menu_visible = state.menu_enabled
+    let meter = MenuMeter {}
 
     // 启动前先同步拉取一次本机配对卡、账号状态与本地已配对清单，确保首帧即展示真实状态或明确错误。
     let initial_action = take_pending(mut state)
@@ -148,6 +159,7 @@ priv fn run_desktop() -> u8 needs { ui.WindowHost, std.sys.Process, std.sys.Fs, 
     declare_window(state, mut r.sh)
     r.reconcile_windows()
     if !r.is_open(ui.app.MAIN) { return 2u8 }
+    if std.os.macos() && menu_visible { MenuBar.set_visible(1); sample_menu(mut meter) }
     apply_glass(mut r, state.theme)
     let glass_dark = state.theme is .Dark
     state.light_art = attach_art(mut r, false)
@@ -179,6 +191,19 @@ priv fn run_desktop() -> u8 needs { ui.WindowHost, std.sys.Process, std.sys.Fs, 
         if state.pending is .ApplyServer { .. } | .Logout { state.agent_enabled = false }
         if !state.agent_enabled { stop_agent(agent.take()) }
         let changed = flush_pending(mut r, mut state)
+        if std.os.macos() {
+            if menu_visible != state.menu_enabled {
+                menu_visible = state.menu_enabled
+                MenuBar.set_visible(if menu_visible { 1 } else { 0 })
+                meter = MenuMeter {}
+            }
+            if menu_visible { sample_menu(mut meter) }
+            if menu_visible && MenuBar.clicked() != 0 && state.account.is_some() {
+                open_paired_services(mut state)
+                execute_refresh(mut state)
+                changed = true
+            }
+        }
         let scanning = state.scanning
         scan = scan_devices(move scan, mut scan_buffer, mut state)
         let requested = state.agent_enabled
@@ -195,7 +220,7 @@ priv fn run_desktop() -> u8 needs { ui.WindowHost, std.sys.Process, std.sys.Fs, 
 
 pub fn main() -> u8 {
     provide { ui.WindowHost } {
-        provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, WinShell } {
+        provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, WinShell, MenuBar } {
             if std.os.windows() && std.os.args() == ["--check-package"] {
                 let .Ok(path) = resolve_sibling_cli() else { return 3 }
                 if cli_identity(path).is_err() { return 4 }

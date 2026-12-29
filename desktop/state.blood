@@ -81,6 +81,7 @@ pub enum Msg {
     CheckUpdate
     Noop
     ToggleAgent
+    ToggleMenu
     Domain(DomainMsg)
     JoinHelp
     SelfHost
@@ -129,6 +130,7 @@ pub struct AppState {
     pub scan_due: bool = false
     pub scanning: bool = false
     pub agent_enabled: bool = false
+    pub menu_enabled: bool = true
     pub agent_copied: bool = false
     pub light_art: Artwork = Artwork {}
     pub dark_art: Artwork = Artwork {}
@@ -186,6 +188,9 @@ pub fn is_local_card(identity: Option<PairCard>, raw: str) -> bool {
 pub fn reduce(mut s: AppState, move msg: Msg, mut _cmds: ui.Cmds<Msg>) {
     match move msg {
         .Noop => ()
+        .ToggleMenu => {
+            if std.os.macos() && s.nav is .Settings { s.menu_enabled = !s.menu_enabled }
+        }
         .CopyAgent => {
             if s.nav is .Settings && s.account.is_some() && s.agent_enabled { s.pending = .CopyAgent }
         }
@@ -420,6 +425,7 @@ pub fn reduce(mut s: AppState, move msg: Msg, mut _cmds: ui.Cmds<Msg>) {
             s.nav = tab
             s.notice = .None
             if tab is .Domains {
+                s.domains.paired_only = false
                 s.pending = .Domains { args: ["domain", "list"] }
             }
             if tab is .Settings { s.pending = .LoadSettings }

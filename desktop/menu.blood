@@ -1,0 +1,61 @@
+namespace tandem_ui
+
+priv struct MenuMeter {
+    last: u64 = 0
+    rows: Vec<str> = []
+    up: u64 = 0
+    down: u64 = 0
+}
+
+// Read only the CLI's bounded, atomically replaced metadata file. No network probes.
+priv fn menu_rows(home: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    if !std.path.is_abs(home) { return [] }
+    let path = std.path.join(home, ".tandem/traffic")
+    if !std.sys.Fs.exists(path)? { return [] }
+    let fd = std.sys.Fs.open(path, .ReadNonBlockNoFollow)?
+    defer { std.sys.Fs.close(move fd) ?? () }
+    let info = std.sys.Fs.stat_fd(fd)?
+    if info.kind != .File || info.nlink != 1 || (info.mode & 511) != 384 || info.len > 16384 { return [] }
+    let data = std.bytes.Bytes.with_capacity(info.len)
+    if std.sys.Fs.read_at(fd, 0, info.len, mut data)? != info.len { return [] }
+    let rows = (data.to_str() ?? "").lines()
+    if rows.len() > 128 { return [] }
+    move rows
+}
+
+// The newest request comes first. Match the surviving prefix even after log rotation.
+priv fn menu_delta(previous: [str], rows: [str]) -> (u64, u64) {
+    let up: u64 = 0
+    let down: u64 = 0
+    for i in 0..rows.len() {
+        let n = rows.len() - i
+        if n <= previous.len() && (n == previous.len() || rows.len() == 128) {
+            let same = for j in 0..n { if rows[i + j] != previous[j] { break false } } else { true }
+            if same { break }
+        }
+        let fields = rows[i].split(" ")
+        if fields.len() != 7 { continue }
+        let sent = std.num.parse_u64(fields[3]) ?? 0
+        let received = std.num.parse_u64(fields[4]) ?? 0
+        if sent <= 99999999999 && received <= 99999999999 { up += sent; down += received }
+    }
+    (up, down)
+}
+
+priv fn menu_sample(meter: MenuMeter, move snapshot: Vec<str>, now: u64) -> MenuMeter {
+    let elapsed = std.num.max<u64>(1, (now - meter.last) / 1000)
+    let (sent, received) = if meter.last == 0 { (0u64, 0u64) } else { menu_delta(meter.rows, snapshot) }
+    MenuMeter { rows: move snapshot, last: now, up: sent * 1000000 / elapsed, down: received * 1000000 / elapsed }
+}
+
+priv fn sample_menu(mut meter: MenuMeter) needs { std.sys.Fs, std.sys.Env, MenuBar } {
+    let now = std.perf.now_ns()
+    if meter.last != 0 && now - meter.last < 950000000 { return }
+    let rows: Option<Vec<str>> = try menu_rows(std.sys.Env.var("HOME") ?? "")
+    let next = match move rows {
+        .Some(snapshot) => menu_sample(meter, move snapshot, now)
+        .None => MenuMeter {}
+    }
+    if meter.up != next.up || meter.down != next.down { MenuBar.rate(next.up, next.down) }
+    meter = move next
+}
