@@ -628,7 +628,8 @@ priv fn draw_device_row(
                 .CheckDevice(peer.clone()),
             )
             if state == "ready" && has_paired_card(s.peers, peer.raw) {
-                shadcn.button(mut v, "desktop_btn", if std.os.windows() { "远程桌面" } else { "屏幕共享" }, shadcn.ButtonProps { size: .Sm, disabled }, t, .ConnectDevice(peer.clone()))
+                let active = (s.sharing.active && s.sharing.peer == peer.raw) || (s.access.active && s.access.peer == peer.raw)
+                shadcn.button(mut v, "desktop_btn", if active { "管理连接" } else { "连接" }, shadcn.ButtonProps { size: .Sm, disabled }, t, .ConnectDevice(peer.clone()))
             } else if state != "sent" && state != "local" {
                 let label = if state == "received" { "接受" } else if state == "ready" { "恢复配对" } else { "发起配对" }
                 shadcn.button(mut v, "pair", label, shadcn.ButtonProps { size: .Sm, disabled }, t, .PairDevice(peer.clone()))
@@ -1022,6 +1023,7 @@ priv fn draw_pair_drawer(s: AppState, t: shadcn.Theme, sc: SemanticColors, mut v
 
 /// 模态弹层集合（全部基于 shadcn.dialog / shadcn.alert_dialog / shadcn.sheet，低对比无粗框）。
 priv fn draw_modals(s: AppState, t: shadcn.Theme, sc: SemanticColors, mut v: ui.View<Msg>) {
+    draw_links(s, t, mut v)
     draw_pair_drawer(s, t, sc, mut v)
     if s.account.is_some() { draw_domain_editor(s, t, sc, mut v) }
     draw_server_modals(s, t, sc, mut v)

@@ -1,0 +1,35 @@
+namespace tandem_ui
+
+test "paired links validate ports, preserve split output and stop independently" {
+    let .Ok(peer) = parse_card(SAMPLE_PEER_CARD) else { assert false; return }
+    let s = AppState { pending: .None, account: .Some("studio"), peers: [peer.clone()] }
+    let cmds = ui.Cmds.new<Msg>()
+    reduce(mut s, .ConnectDevice(peer.clone()), mut cmds)
+    assert s.modal is .Link { .. }
+    for bad in ["", "0", "-1", "65536", "12:34", "00080"] { assert !valid_link_port(bad) }
+    reduce(mut s, .Link(.Start { share: true, desktop: false }), mut cmds)
+    assert !s.sharing.active
+    reduce(mut s, .Link(.Service("3000")), mut cmds)
+    reduce(mut s, .Link(.Bind("13000")), mut cmds)
+    reduce(mut s, .Link(.Start { share: false, desktop: false }), mut cmds)
+    assert s.access.args == ["link", "connect", SAMPLE_PEER_CARD, "3000", "13000", "--attached"]
+    reduce(mut s, .Link(.Start { share: true, desktop: true }), mut cmds)
+    assert s.sharing.args == ["link", "share", SAMPLE_PEER_CARD, if std.os.windows() { "3389" } else { "5900" }, "--attached"]
+    link_output(mut s.access, "waiting\ndirect\nloc")
+    link_output(mut s.access, "al 13000\nrelay\n")
+    assert s.access.status == "127.0.0.1:13000" && s.access.route == "中继"
+    for width in [740.0f32,980.0f32] {
+        let scene = ui.Scene.open<Msg>(1280u64, width, 580.0)
+        let sh = ui.FakeShell {}
+        let _ = scene.step_outline_with(s, mut sh, ui.OutlineText {}, draw_app)
+        let dialog = ui.key("root").child("links").child("center").child("content")
+        let .Some(rect) = scene.rect_of(dialog) else { assert false; return }
+        assert rect.y >= 0.0 && rect.y+rect.h <= 580.0
+        scene.input_with(mut s, .Activate { id: dialog.child("body").child("in").child("stop") }, draw_app, workspace_input)
+        assert !s.access.active && s.sharing.active
+        reduce(mut s, .Link(.Start { share: false, desktop: true }), mut cmds)
+        assert s.access.args[1] == "desktop"
+    }
+    reduce(mut s, .CloseModal, mut cmds)
+    assert s.access.active && s.sharing.active
+}

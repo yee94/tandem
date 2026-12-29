@@ -7,11 +7,12 @@ priv fn join_bridge(fd: std.os.Fd, s: PeerSession, sk: [u8]) needs { Sodium, std
     let challenge = std.bytes.Bytes.with_capacity(32)
     read_exact(fd, mut challenge, 32, std.perf.now_ns() + HELLO_LIMIT)?
     let role = if s.service != "" { if s.sending { "connect" } else { "share" } } else if s.sending { "send" } else { "receive" }
-    let body = "Tandem/bridge/v1|${s.pin}|${s.mine}|${s.peer}|$role|${std.enc.hex_str(challenge)}"
+    let scope = if s.auto { "TDP2/${s.service}" } else { "Tandem/bridge/v1" }
+    let body = "$scope|${s.pin}|${s.mine}|${s.peer}|$role|${std.enc.hex_str(challenge)}"
     send_box(fd, s.pin, signed(sk, body)?)?
 }
 
-priv struct BridgeParty { mine: str, peer: str, sending: bool, duplex: bool }
+priv struct BridgeParty { mine: str, peer: str, sending: bool, duplex: bool, scope: str }
 
 priv fn admit_bridge(root: str, fd: std.os.Fd) -> BridgeParty needs { Windows, std.sys.Fs, std.sys.Clock, Sodium, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
     let nonce = Vec.filled<u8>(32, 0)
@@ -19,6 +20,10 @@ priv fn admit_bridge(root: str, fd: std.os.Fd) -> BridgeParty needs { Windows, s
     let until = std.perf.now_ns() + HELLO_LIMIT
     write_all(fd, nonce, until)?
     let box = read_box(fd, until)?
+    check_join(root, nonce, box, false)?
+}
+
+priv fn check_join(root: str, nonce: [u8], box: std.bytes.Bytes, auto: bool) -> BridgeParty needs { Windows, std.sys.Fs, std.sys.Clock, Sodium } fails { std.sys.IoError } {
     let lock = lock_store(root)?
     defer { std.sys.Fs.close(move lock) ?? () }
     let seed = read_private("$root/identity", 32)?
@@ -28,7 +33,12 @@ priv fn admit_bridge(root: str, fd: std.os.Fd) -> BridgeParty needs { Windows, s
     defer Sodium.clear(mut sk)
     if seed.len() != 32 || Sodium.derive(mut pk, mut sk, seed) != 0 { fail refused() }
     let parts = open_box(sk, box.view_of()[4..box.len()])?.split("|")
-    if parts.len() != 7 || parts[0] != "Tandem/bridge/v1" || parts[1] != std.enc.hex_str(pk) || parts[5] != std.enc.hex_str(nonce) { fail refused() }
+    if parts.len() != 7 || parts[1] != std.enc.hex_str(pk) || parts[5] != std.enc.hex_str(nonce) { fail refused() }
+    if auto {
+        let scope = parts[0].split("/")
+        if scope.len() != 2 || scope[0] != "TDP2" { fail refused() }
+        let _ = local_port(scope[1])?
+    } else if parts[0] != "Tandem/bridge/v1" { fail refused() }
     let duplex = parts[4] == "connect" || parts[4] == "share"
     if !valid_card(parts[2]) || !valid_card(parts[3]) || parts[2] == parts[3] || (!duplex && parts[4] != "send" && parts[4] != "receive") { fail refused() }
     let body = "${parts[0]}|${parts[1]}|${parts[2]}|${parts[3]}|${parts[4]}|${parts[5]}"
@@ -39,7 +49,8 @@ priv fn admit_bridge(root: str, fd: std.os.Fd) -> BridgeParty needs { Windows, s
     let now = std.sys.Clock.wall().ns
     let intent = Intent { account, mine: parts[2].clone(), peer: parts[3].clone(), op: "relay", issued: now }
     if signal_state(root, rows, intent, now)? != "ready" { fail refused() }
-    BridgeParty { mine: parts[2].clone(), peer: parts[3].clone(), sending: parts[4] == "send" || parts[4] == "connect", duplex }
+    if auto && !duplex { fail refused() }
+    BridgeParty { mine: parts[2].clone(), peer: parts[3].clone(), sending: parts[4] == "send" || parts[4] == "connect", duplex, scope: parts[0].clone() }
 }
 
 priv fn pipe_records(source: std.os.Fd, sink: std.os.Fd, duplex: bool) needs { Sodium, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {

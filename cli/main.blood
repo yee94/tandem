@@ -13,6 +13,10 @@ priv fn print_line(text: str) -> u8 needs { std.sys.Stdio } fails { std.sys.IoEr
 priv fn desktop(card: str) -> u8 needs { Windows, std.sys.Stdio, std.sys.Process } fails { std.sys.IoError } {
     if !valid_card(card) { return error("配对卡无效。") }
     let host = card[69..card.len()]
+    launch_desktop(if std.os.windows() { host.clone() } else { "$host.local" })?
+}
+
+priv fn launch_desktop(host: str) -> u8 needs { Windows, std.sys.Stdio, std.sys.Process } fails { std.sys.IoError } {
     if std.os.windows() {
         let cmd = std.sys.command(system_program("mstsc.exe")?)
         cmd.args = ["/v:$host", "/prompt"]
@@ -28,7 +32,7 @@ priv fn desktop(card: str) -> u8 needs { Windows, std.sys.Stdio, std.sys.Process
     }
     if !std.os.macos() { return error("桌面连接仅在 macOS 和 Windows 可用。") }
     let open = std.sys.command("/usr/bin/open")
-    open.args = ["-a", "/System/Applications/Utilities/Screen Sharing.app", "vnc://$host.local"]
+    open.args = ["-a", "/System/Applications/Utilities/Screen Sharing.app", "vnc://$host"]
     open.timeout_ns = 5000000000
     let result: Option<std.sys.Output> = try std.sys.Process.run(open)
     if result.is_none() { return error("无法打开系统屏幕共享。") }
@@ -69,6 +73,7 @@ priv fn run(args: Vec<str>, lab: bool) -> u8 needs { Windows, std.sys.Fs, std.sy
     let op = args.get_cloned(0) ?? "help"
     if op == "help" || op == "--help" {
         let extras = if lab { " | demo | bench-account CARD" } else { "" }
+        let _ = print_line("自动加密通道  link share CARD PORT | link connect CARD PORT [LOCAL] | link desktop CARD PORT | link serve IP:PORT")?
         let _ = print_line("加密传输  send CARD IP:PORT[,IP:PORT] [RELAY] | receive CARD IP:PORT [RELAY] | server bridge IP:PORT")?
         let _ = print_line("单连接端口转发  connect CARD IP:PORT[,IP:PORT] [LOCAL:]SERVICE [RELAY] | share CARD IP:PORT SERVICE [RELAY]")?
         return print_line("Tandem  •  identity | login [URL PIN] | settings | traffic [clear] | whoami | logout | discover | list | inbox | check CARD | pair CARD | forget CARD | revoke CARD | desktop CARD | status CARD$extras\nlogin 和 revoke 从标准输入读取完整账号登录信息。\n${domain_help()}\nAI 操作  tandem rpc serve | rpc call METHOD [JSON]\n管理端  tandem server init [HTTPS_URL] | create ACCOUNT URL | rotate ACCOUNT URL | list | add ACCOUNT CARD | remove ACCOUNT CARD")?
@@ -171,8 +176,11 @@ priv fn run(args: Vec<str>, lab: bool) -> u8 needs { Windows, std.sys.Fs, std.sy
     print_line("已发送邀请，等待对端确认。核验码 $code")?
 }
 
-pub fn client(args: Vec<str>, lab: bool) -> u8 needs { Windows, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Unix, std.sys.Net, std.sys.Poll, Sodium } {
+pub fn client(args: Vec<str>, lab: bool) -> u8 needs { Windows, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Dns, Sodium } {
     if Sodium.init() < 0 { return error("无法初始化系统密码库。") }
+    if args.get_cloned(0) == .Some("link") {
+        return link_command(args) catch { std.sys.IoError { .. } => error("通道已关闭，请检查配对、共享端口和传输服务。") }
+    }
     if !args.is_empty() && (args[0] == "send" || args[0] == "receive" || args[0] == "share" || args[0] == "connect" || (args[0] == "server" && args.get_cloned(1) == .Some("bridge"))) {
         return transfer(args) catch { std.sys.IoError { .. } => error("传输失败，请检查配对、地址、连接与身份验证。不要使用未完成的数据。") }
     }

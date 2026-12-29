@@ -17,7 +17,7 @@ try {
     Copy-Item "$VcpkgRoot/installed/$triplet/lib/libsodium.lib" cli/native/ -Force
     blood check cli desktop routes
     blood lint cli desktop routes
-    blood test --release cli desktop routes
+    blood test --release cli desktop routes transport
 
     $stage = New-Item "build/win-$([guid]::NewGuid())" -ItemType Directory -Force
     $bundle = New-Item "$stage/Tandem" -ItemType Directory

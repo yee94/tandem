@@ -3,9 +3,9 @@ on:
   push:
     branches: [main]
     tags: ['v*']
-    paths: ['relay/**', 'web/**', 'assets/svg/**', 'cli/**', 'routes/**', 'lab/record/**', 'workspace.blood', 'THIRD_PARTY_NOTICES.txt', '.github/workflows/relay.yml']
+    paths: ['relay/**', 'transport/**', 'web/**', 'assets/svg/**', 'cli/**', 'routes/**', 'lab/record/**', 'workspace.blood', 'THIRD_PARTY_NOTICES.txt', '.github/workflows/relay.yml']
   pull_request:
-    paths: ['relay/**', 'web/**', 'assets/svg/**', 'cli/**', 'routes/**', 'lab/record/**', 'workspace.blood', 'THIRD_PARTY_NOTICES.txt', '.github/workflows/relay.yml']
+    paths: ['relay/**', 'transport/**', 'web/**', 'assets/svg/**', 'cli/**', 'routes/**', 'lab/record/**', 'workspace.blood', 'THIRD_PARTY_NOTICES.txt', '.github/workflows/relay.yml']
   workflow_dispatch:
 
 concurrency:
@@ -37,7 +37,7 @@ jobs:
           persist-credentials: false
       - name: Build and test native images
         run: |
-          docker compose -f relay/compose.yaml --profile admin config -q
+          docker compose -f relay/compose.yaml --profile admin --profile transport --profile legacy-bridge config -q
           for target in relay web; do
             docker build -f relay/Dockerfile --target "$target" --label "org.opencontainers.image.revision=$GITHUB_SHA" -t "$target:test" .
           done

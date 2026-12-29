@@ -69,8 +69,7 @@ Existing network
 
 Tandem
   Login / Pair    --->  HTTPS /account      --->  Relay server
-  CLI transfer    --->  Direct TCP first    --->  Encrypted bridge on dial failure
-  Remote desktop  --->  Screen Sharing / RDP
+  TCP / Desktop   --->  TDP2 encrypted link --->  Direct UDP or TCP relay
   AI control      --->  ~/.tandem/agent.sock
   *.tandem        --->  Local HTTP gateway  --->  Peer device (planned)
 ```
@@ -79,7 +78,7 @@ Tandem
 | --- | --- |
 | 虚拟网卡、系统代理、路由、全局 DNS、`hosts` | 全部不改 |
 | 账号和配对 | 只向 Relay 发 HTTPS `POST /account`，单次不超过 768 B，不经过业务流量 |
-| 远程桌面 | 核验后交给 macOS 屏幕共享或 Windows RDP |
+| 远程桌面 | 设备页通过加密通道打开本机回环地址，交给 macOS 屏幕共享或 Windows RDP |
 | AI 操作 | 只用本机 `~/.tandem/agent.sock`，默认关闭，不开 TCP 端口 |
 | 自定义域名 | 后续通过 `*.tandem` 分域解析和本地 HTTP 转发连接对端设备，不碰 `.local` |
 
@@ -150,7 +149,7 @@ Tandem
 | AI 操作 RPC（macOS / Linux） | 已上线（Windows 未开放） |
 | macOS 自动更新（系统 `curl`，无需 `gh`） | 已上线 |
 | Docker `tandem-relay` & 临时 `tandem-web` | 已上线 |
-| [CLI 加密文件流与单连接 TCP 转发](SELF_HOSTING.md#设备间传输) | 实验性，手动指定地址，直连失败可走中继 |
+| [设备间传输](SELF_HOSTING.md#设备间传输) | 实验性，桌面端和 CLI 支持自动寻址、UDP 打洞、TCP 中继与连接复用 |
 | Split DNS / 按域名转发 HTTP | 未实现 |
 
 ---

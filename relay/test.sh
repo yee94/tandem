@@ -6,7 +6,7 @@ volume=$name-data
 tmp=$(mktemp -d)
 cleanup() {
     rm -rf "$tmp"
-    docker rm -fv "$name" "$name-a" "$name-b" "$name-bridge" >/dev/null 2>&1 || true
+    docker rm -fv "$name" "$name-a" "$name-b" "$name-bridge" "$name-link" >/dev/null 2>&1 || true
     docker volume rm "$volume" >/dev/null 2>&1 || true
 }
 trap cleanup EXIT
@@ -106,6 +106,33 @@ ready "$tmp/deny-connect" 'listening 127.0.0.1:38744'
 if docker exec "$name-a" curl -qs --max-time 10 http://127.0.0.1:38744/account; then exit 1; fi
 if wait "$connecting"; then exit 1; fi
 if wait "$sharing"; then exit 1; fi
+docker run -d --name "$name-link" --network host -v "$volume:/data" "$image" tandem link serve 127.0.0.1:38746 >/dev/null
+link() {
+    host=$1
+    shift
+    docker exec -d -e HOME=/tmp -e TANDEM_LINK_ADDR=127.0.0.1:38746 "$name-$host" sh -c 'exec tandem link "$@" >/tmp/link.log 2>&1' sh "$@"
+}
+await_link() {
+    for i in $(seq 1 70); do
+        if docker exec "$name-$1" grep -q "^$2" /tmp/link.log 2>/dev/null; then return; fi
+        sleep 0.1
+    done
+    docker logs "$name-link"
+    for h in a b; do docker exec "$name-$h" cat /tmp/link.log || true; done
+    exit 1
+}
+link b share "$a" "$port"
+await_link b waiting
+link a connect "$b" "$port" 38747
+await_link a 'local 38747'
+await_link b connected
+await_link a direct
+for i in 1 2 3 4; do
+    docker exec "$name-a" curl -qs --max-time 8 -o /dev/null -w '%{http_code}' -d probe http://127.0.0.1:38747/account >"$tmp/http-$i" &
+done
+wait
+for i in 1 2 3 4; do test "$(cat "$tmp/http-$i")" = 403; done
+echo 'Automatic discovery and four multiplexed HTTP requests passed.'
 client b forget "$a" >/dev/null
 if client a send "$b" 127.0.0.1:38742 127.0.0.1:38741 </dev/null; then exit 1; fi
 test "$(client a discover)" = "new $b"

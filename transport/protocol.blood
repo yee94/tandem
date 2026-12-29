@@ -1,0 +1,108 @@
+namespace transport
+
+// TDP2 travels inside an authenticated TDL1 record. All integers are LE.
+pub const OPEN: u8 = 1
+pub const DATA: u8 = 2
+pub const FIN: u8 = 3
+pub const RESET: u8 = 4
+pub const ACK: u8 = 5
+pub const PROBE: u8 = 6
+pub const ECHO: u8 = 7
+pub const ADDRESSES: u8 = 8
+pub const BEAT: u8 = 9
+pub const HEADER: u64 = 9
+pub const UDP_BODY: u64 = 1200 - 56 - HEADER
+pub const TCP_BODY: u64 = 65536 - 56 - HEADER
+pub const WINDOW: u64 = 128
+pub const STREAMS: u64 = 64
+
+pub fn encode(kind: u8, stream: u32, payload: [u8]) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.with_capacity(HEADER + payload.len)
+    b.push_str("TDP2")
+    b.push_bytes([kind])
+    b.push_u32_le(stream)
+    b.push_bytes(payload)
+    move b
+}
+
+pub fn valid(b: [u8]) -> bool {
+    if b.len < HEADER || b.len > HEADER + TCP_BODY || !std.bytes.eq(b[0..4], "TDP2") { return false }
+    let kind = b[4]
+    let n = b.len - HEADER
+    let id = std.bytes.load_u32_le(b, 5)
+    if kind == DATA { return id != 0 && n > 0 }
+    if kind >= OPEN && kind <= RESET { return id != 0 && n == 0 }
+    if id != 0 { return false }
+    if kind == PROBE || kind == ECHO { return n == 16 }
+    if kind == ADDRESSES { return n > 0 && n <= 512 }
+    (kind == ACK || kind == BEAT) && n == 0
+}
+
+pub struct Flight { pub seq: u64, pub sent: u64, pub wire: std.bytes.Bytes }
+pub struct Received { pub seq: u64, pub body: Vec<u8> }
+
+// Cumulative ACK is the first missing sequence. The retransmit queue contains
+// ciphertext only. A gap never advances the application delivery cursor.
+pub struct Window {
+    pub next: u64 = 0
+    pub expected: u64 = 0
+    pub pending: Vec<Flight> = []
+    pub held: Vec<Received> = []
+    pub limit: u64 = 8
+    pub growth: u64 = 0
+    pub rto: u64 = 350000000
+}
+
+pub fn Window.ack(mut w: Window, cursor: u64, now: u64) {
+    if cursor > w.next { return }
+    if w.pending.is_empty() || w.pending[0].seq >= cursor { return }
+    for old in w.pending {
+        if old.seq >= cursor { break }
+        let delay = if now > old.sent { now - old.sent } else { 0 }
+        w.rto = std.num.clamp<u64>((w.rto * 7 + delay * 3) / 8, 80000000, 1500000000)
+        w.growth += 1
+        if w.growth >= w.limit && w.limit < WINDOW { w.limit += 1; w.growth = 0 }
+    }
+    w.pending.retain { flight => flight.seq >= cursor }
+}
+
+pub fn Window.timeout(w: Window, now: u64) -> bool {
+    !w.pending.is_empty() && now >= w.pending[0].sent + w.rto
+}
+
+pub fn Window.hold(mut w: Window, seq: u64, body: [u8]) {
+    if seq < w.expected || seq - w.expected >= WINDOW { return }
+    for item in w.held { if item.seq == seq { return } }
+    let copy = Vec.new<u8>()
+    copy.push_bytes(body)
+    w.held.push(Received { seq, body: move copy })
+}
+
+pub fn Window.take(mut w: Window) -> Option<Received> {
+    for i in 0..w.held.len() {
+        if w.held[i].seq == w.expected {
+            let .Ok(item) = try w.held.swap_remove(i) else { return .None }
+            w.expected += 1
+            return .Some(move item)
+        }
+    }
+    .None
+}
+
+test "duplicates and gaps never duplicate bytes across route changes" {
+    let w = Window {}
+    w.hold(1, "b")
+    w.hold(1, "b")
+    w.hold(WINDOW, "x")
+    assert w.take().is_none() && w.held.len() == 1
+    w.hold(0, "a")
+    assert w.take().is_some() && w.take().is_some()
+    w.hold(0, "a")
+    assert w.take().is_none() && w.expected == 2
+}
+
+test "control and data records cannot substitute for each other" {
+    assert valid(encode(DATA, 1, "a")) && valid(encode(ACK, 0, ""))
+    assert !valid(encode(ACK, 1, "")) && !valid(encode(DATA, 0, "a"))
+    assert !valid(encode(OPEN, 2, "a")) && !valid(encode(PROBE, 0, ""))
+}
