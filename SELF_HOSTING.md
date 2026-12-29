@@ -98,7 +98,7 @@ docker compose exec -T relay tandem server add "$ACCOUNT" "$CARD"
 docker compose exec -T relay tandem server init "$URL"
 ```
 
-把最后输出的 `HTTPS地址 服务器公钥` 一整行通过可信渠道发给用户。每台设备分别登记。登录后核对账号名，未登记设备应无法登录。用两台同账号设备完成[双向配对](README.md#账号与配对)，再检查 `tandem status 对方配对卡` 是否返回 `ready`。
+把最后输出的 `HTTPS地址 服务器公钥` 一整行通过可信渠道发给用户。每台设备分别登记。登录后核对账号名，未登记设备应无法登录。用两台同账号设备完成[双向配对](README.md#4-cli-账号与配对命令)，再检查 `tandem status 对方配对卡` 是否返回 `ready`。
 
 查看登记记录用 `docker compose exec -T relay tandem server list`。确认要撤销某台设备后，运行 `docker compose exec -T relay tandem server remove "$ACCOUNT" "$CARD"`。撤销会使旧配对失效。
 
@@ -123,7 +123,7 @@ docker compose exec -T relay tandem server init
 
 ### 1. 准备 Linux 主机
 
-需要能执行 CGI 的 HTTPS 站点和独立的非特权系统账号。使用匹配主机架构的 `tandem` 和 `authority.cgi`。如果手上只有源码，按 [构建说明](README.md#构建) 在仓库根目录执行 `sh scripts/test.sh`，然后进入 `build/`。下面的命令均在两个程序所在目录执行。
+需要能执行 CGI 的 HTTPS 站点和独立的非特权系统账号。使用匹配主机架构的 `tandem` 和 `authority.cgi`。如果手上只有源码，按 [构建说明](README.md#构建与平台说明) 在仓库根目录执行 `sh scripts/test.sh`，然后进入 `build/`。下面的命令均在两个程序所在目录执行。
 
 ### 2. 生成登录信息
 
@@ -160,5 +160,5 @@ CARD='替换为已核对的公开配对卡'
 ### 5. 验证与撤销
 
 - 在已登记的设备上粘贴登录信息。命令行也可使用 `./tandem login "$URL" "$SERVER_PUBLIC_KEY"`，其中 `SERVER_PUBLIC_KEY` 为登录信息的第二项。`./tandem whoami` 应返回预期账号名。使用独立的未登记测试身份登录应失败。
-- 在两台同账号的设备上按[配对步骤](README.md#账号与配对)相互确认。单向邀请期间不能通过准入，双方确认后 `status` 应返回 `ready`。这个结果只证明配对成功。
+- 在两台同账号的设备上按[配对步骤](README.md#4-cli-账号与配对命令)相互确认。单向邀请期间不能通过准入，双方确认后 `status` 应返回 `ready`。这个结果只证明配对成功。
 - 只有在确认要撤销该设备时，才在服务器上运行 `./tandem server remove "$ACCOUNT" "$CARD"`。撤销后该设备不能再登录，旧配对失效。移除本次创建的测试身份时，保留真实用户的设备登记和服务器身份。
