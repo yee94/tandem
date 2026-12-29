@@ -129,7 +129,7 @@ static NSMutableArray<NSArray *> *actions;
             input.controlSize = NSControlSizeLarge;
             if (@available(macOS 26.1, *)) {
                 input.controlSize = NSControlSizeExtraLarge;
-                input.borderShape = NSControlBorderShapeCapsule;
+                [input setValue:@(NSControlBorderShapeCapsule) forKey:@"borderShape"];
             }
             input.font = [NSFont systemFontOfSize:14];
             input.focusRingType = NSFocusRingTypeExterior;

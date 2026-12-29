@@ -128,7 +128,7 @@ static const CGFloat navHeight = 44;
             NSGlassEffectView *glass = [NSGlassEffectView new];
             glass.cornerRadius = 21;
             glass.style = NSGlassEffectViewStyleRegular;
-            if (@available(macOS 27, *)) glass.effectIsInteractive = YES;
+            if (@available(macOS 27, *)) [glass setValue:@YES forKey:@"effectIsInteractive"];
             [self.superview addSubview:glass positioned:NSWindowBelow relativeTo:self];
             self.indicator = glass;
 #if !__has_feature(objc_arc)

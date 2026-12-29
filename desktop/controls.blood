@@ -56,6 +56,7 @@ priv fn displayed_widget(scene: ui.Scene<Msg>, id: u64) -> Option<Msg> {
 
 // Match actions to the committed layout, never to the order of a newly filtered list.
 priv fn sync_widgets(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: AppState) -> bool needs { MenuBar } {
+    if !std.os.macos() { return false }
     let .Some(ix) = r.find_slot(ui.app.MAIN) else { return false }
     let .Some(slot) = r.take_slot(ix) else { return false }
     defer r.restore_slot(ix, move slot)
@@ -107,6 +108,7 @@ priv fn native_action(s: AppState, event: i32) -> Option<Msg> {
 
 // The native pane occupies a fixed toolbar slot above the scroll view. Its bounds come from Blood's layout.
 priv fn sync_native_controls(mut r: ui.app.Runner<ui.app.Main, Msg>, s: AppState) needs { MenuBar } {
+    if !std.os.macos() { return }
     let root = ui.key("root").child("ws_root").child("ws_main")
     let page: i32 = 0
     let value: i32 = 0
