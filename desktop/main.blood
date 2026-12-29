@@ -454,7 +454,7 @@ priv fn run_desktop() -> u8 needs { ui.WindowHost, std.sys.Process, std.sys.Fs, 
         if state.remote_desktop.active && (state.account.is_none() || !has_account_device(state.peers, state.remote_desktop.peer)) { state.remote_desktop = LinkJob {} }
         let cli = state.cli_path.clone() ?? ""
         let host_args: Vec<str> = ["link", "up", "--attached"]
-        if !udp_enabled { host_args.push("--no-udp") }
+        if udp_enabled { host_args.push("--udp") }
         if state.account.is_none() || hosting.args != host_args {
             stop_link(hosts.take())
             hosting = LinkJob {}

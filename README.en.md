@@ -51,7 +51,7 @@ Custom application-layer transport protocol **TDP2** (open source, full spec in 
 | --- | --- |
 | Encryption & Binding | 16 B `TDL1` header (AAD) + `XChaCha20-Poly1305` (random 24 B nonce); ephemeral `X25519` + mutual `Ed25519` signatures bind account, server key, session scope, and both ephemeral keys |
 | Path Selection | Direct IPv4 TCP (including routed intranets & VPNs) → IPv6 TCP → optional UDP direct (`TDO2` mapping query, IPv6 supported) → encrypted TCP relay; switches back to direct IPv4 when reachable |
-| UDP Toggle | Enabled by default on macOS / Windows; off by default on Linux clients and coordinators (pass `--udp` to enable). Pass `--no-udp` on any side to skip UDP |
+| UDP Toggle | Coordinators always listen on UDP. Desktop apps enable it by default. CLI clients opt in with `--udp`. Both peers must enable UDP to try a direct UDP connection. |
 | Multiplexing & Window | Up to **64** concurrent TCP streams per session; **128-record** receive window with cumulative ACKs; UDP ≤ 1,200 B, TCP records ≤ 64 KiB |
 | Seamless Fallback | On timeout or drop, unacknowledged ciphertext is resent in order over TCP relay without breaking open local connections |
 | Revocation & Isolation | Limits local proxy exceptions to published names, re-verifies account membership every 15 s and drops revoked devices |
@@ -133,7 +133,7 @@ Regular account requests are capped at **1 KiB**, device revocations at **128 Ki
 
 - **Public trial**: Click **试用节点** on the login screen or [create an account](https://tandem.useyuri.top/) (supports enrollment, discovery, and encrypted domain sync; cross-device access requires an account on a self-hosted node with TDP2 enabled).
 - **Existing server**: Generate the login line on a trusted computer and give only the account public key to the admin. Paste the same line on each device. The first joins immediately. For each new device, compare fingerprints and select Allow on an existing device. Older installations must sign in again.
-- **Self-host**: Deploy `ghcr.io/yee94/tandem-relay:latest` (`amd64` / `arm64`) with [Docker Compose](SELF_HOSTING.md#docker-compose-部署). Add `--profile transport up -d relay link` to publish `8082/TCP`; overlay [compose.udp.yaml](relay/compose.udp.yaml) to enable `8082/UDP`. Or copy the [For AI prompt](SELF_HOSTING.md#for-ai--复制给你的-ai-助手).
+- **Self-host**: Deploy `ghcr.io/yee94/tandem-relay:latest` (`amd64` / `arm64`) with [Docker Compose](SELF_HOSTING.md#docker-compose-部署). Add `--profile transport up -d relay link` to publish `8082/TCP` and `8082/UDP`. Or copy the [For AI prompt](SELF_HOSTING.md#for-ai--复制给你的-ai-助手).
 - **Web admin**: [Launch `tandem-web` on demand](SELF_HOSTING.md#临时开启-web-管理后台) to create accounts, rotate keys, or revoke devices.
 
 ### 2. Access Devices & Manage Domains

@@ -474,7 +474,6 @@ pub struct CliStrings {
     pub domain_device_unverified: str
     pub domain_bad_preview_path: str
     pub domain_not_found: str
-    pub link_udp_conflict: str
     pub link_unknown_option: str
     pub rdp_launch_failed: str
     pub rdp_launched: str

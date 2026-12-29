@@ -183,7 +183,7 @@ priv fn collect_single_line_fields(move c: Catalog) -> Vec<str> {
         c.cli.domain_already_assigned, c.cli.domain_record_not_found, c.cli.domain_relogin_required,
         c.cli.domain_bad_root, c.cli.domain_bad_subdomain, c.cli.domain_reserved_for_device,
         c.cli.domain_device_unverified, c.cli.domain_bad_preview_path, c.cli.domain_not_found,
-        c.cli.link_udp_conflict, c.cli.link_unknown_option, c.cli.rdp_launch_failed,
+        c.cli.link_unknown_option, c.cli.rdp_launch_failed,
         c.cli.rdp_launched, c.cli.desktop_unsupported_os, c.cli.screen_sharing_launch_failed,
         c.cli.screen_sharing_launched, c.cli.app_dir_not_found, c.cli.demo_failed,
         c.cli.network_usage, c.cli.network_script_not_found, c.cli.network_launch_failed,

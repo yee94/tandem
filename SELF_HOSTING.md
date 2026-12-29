@@ -13,7 +13,7 @@
 先检查目标 Linux 主机、已有 Tandem 数据、Docker Compose、端口和 HTTPS 反向代理。
 只向我索取缺少的主机、服务地址和账号名。
 已有服务器沿用原来的身份和数据目录。每个账号只开通一次，未经确认不要重置已有密钥。
-新建优先使用本文的 Docker Compose，确认数据卷已持久化。账号服务的 8080 仅监听本机，在已授权的 HTTPS 站点代理 /account。需要设备访问时一并启动 transport 配置中的 link，允许 8082/TCP 入站，启用 UDP 直连时再放行 8082/UDP。没有 Docker 时再考虑独立 CGI。
+新建优先使用本文的 Docker Compose，确认数据卷已持久化。账号服务的 8080 仅监听本机，在已授权的 HTTPS 站点代理 /account。需要设备访问时一并启动 transport 配置中的 link，允许 8082/TCP 和 8082/UDP 入站。没有 Docker 时再考虑独立 CGI。
 用两个不同主机名的测试设备验证自动发现和错误密钥拒绝。启用传输时，通过设备域名访问已知回环测试服务，检查响应内容。分开汇报账号、发现和实际访问结果。清理临时服务与测试身份，保留已有设备。
 账号登录信息只通过加密渠道单独交付，不能输出到聊天、日志或代码仓库。报告验证结果和领取方式。
 ```
@@ -131,20 +131,18 @@ docker compose exec -T relay tandem server init
 
 ### 自动连接
 
-使用包含 `tandem link` 的同版客户端和镜像。管理员在 Compose 目录运行 `docker compose --profile transport up -d relay link`。默认只为协调服务发布 **8082/TCP**。客户端默认连接账号域名的 8082 端口。传输端口直接使用 [TDP2](transport/README.md)，不要转给 HTTP 反向代理。服务端可用 `tandem link serve '[::]:8082'` 监听双栈，使用 IPv6 时还需确保容器网络与端口发布支持 IPv6。客户端可用 `TANDEM_LINK_ADDR` 指定其他 `IP:端口`。备份前停止 `link`，保留原账号卷。
+使用包含 `tandem link` 的同版客户端和镜像。管理员在 Compose 目录运行 `docker compose --profile transport up -d relay link`。协调服务同时发布 **8082/TCP 和 8082/UDP**，请在主机防火墙和云安全组放行两种协议。客户端默认连接账号域名的 8082 端口。传输端口直接使用 [TDP2](transport/README.md)，不要转给 HTTP 反向代理。服务端可用 `tandem link serve '[::]:8082'` 监听双栈，使用 IPv6 时还需确保容器网络与端口发布支持 IPv6。客户端可用 `TANDEM_LINK_ADDR` 指定其他 `IP:端口`。备份前停止 `link`，保留原账号卷。
 
 **内网直连 → IPv6 直连 → UDP 直连 → 中继**。前两条路径均使用 TCP。共享端会在本机 IPv4 单播和可路由 IPv6 地址上监听临时端口，包括可能从公网访问的网卡，经过会话密钥验证后才传输业务数据。IPv6 直连需要两端 IPv6 可达且共享端防火墙允许该连接，协调服务可以只用 IPv4。内网恢复后自动切回。所有路径都需要先通过协调服务匹配设备。
 
-Linux 客户端和协调服务默认关闭 UDP。需要 UDP 直连时，在每个 Linux 端的 `tandem link` 命令后追加 `--udp`。macOS 和 Windows 默认开启，桌面端可在「设置 → 允许 UDP 直连」中切换。任一端关闭或传入 `--no-udp`，整条连接都会跳过 UDP 映射查询和打洞，保留内网直连、IPv6 直连和中继。
+协调服务始终监听 UDP。命令行客户端加 `--udp` 开启 UDP 直连。macOS 和 Windows 桌面应用默认开启，可在「设置 → 允许 UDP 直连」中切换。任一客户端关闭时，连接跳过 UDP 映射查询和打洞，保留内网直连、IPv6 直连和中继。
 
 ```sh
-# Linux 协调服务开启 UDP
-tandem link serve 0.0.0.0:8082 --udp
+# 协调服务同时监听 TCP 和 UDP
+tandem link serve 0.0.0.0:8082
 # Linux 客户端开启 UDP
 tandem link up --udp
 ```
-
-使用 Compose 开启 UDP 时，将 [compose.udp.yaml](relay/compose.udp.yaml) 放在 `compose.yaml` 旁，执行 `docker compose -f compose.yaml -f compose.udp.yaml --profile transport up -d relay link`，并放行 `8082/UDP`。恢复默认时只使用 `compose.yaml` 重新启动服务。
 
 ### 设备域名与访问
 

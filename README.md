@@ -51,7 +51,7 @@ Tandem
 | --- | --- |
 | 加密与绑定 | `TDL1` 记录头（16 B，作 AAD）+ `XChaCha20-Poly1305`（随机 24 B nonce）；临时 `X25519` + `Ed25519` 双向签名绑定账号、服务器公钥、会话范围与双方临时密钥 |
 | 自动选路 | 内网 IPv4 TCP（支持路由内网与 VPN）→ IPv6 TCP → 可选 UDP 直连（`TDO2` 映射查询，支持 IPv6）→ 加密 TCP 中继；内网恢复后自动切回 |
-| UDP 开关 | macOS / Windows 默认开启；Linux 客户端与协调服务默认关闭（加 `--udp` 开启）。任一端加 `--no-udp` 即可跳过 UDP |
+| UDP 开关 | 协调服务始终开启 UDP。桌面应用默认开启，命令行客户端加 `--udp` 开启。双方都开启后才尝试 UDP 直连 |
 | 复用与窗口 | 单会话最多 **64 条**并发 TCP 流；**128 条**接收窗口与累计 ACK；UDP ≤ 1,200 B，TCP 记录 ≤ 64 KiB |
 | 切路不断连 | 确认超时或链路中断时，按原序把未确认密文重发到 TCP 中继，保留已有本机连接 |
 | 撤销与隔离 | 仅为已发布的域名添加本机代理例外，每 15 s 复核账号归属，撤销即断开 |
@@ -133,7 +133,7 @@ Tandem
 
 - **试用节点**：登录页点「试用节点」或[申请个人账号](https://tandem.useyuri.top/)（支持开户、设备发现和域名加密同步；跨机访问需在启用 TDP2 的自部署节点开户）。
 - **已有服务器**：在可信电脑生成登录信息，管理员只登记账号公钥。各设备粘贴同一行，首台直接加入。后续新设备需在已登录设备的「设备」页核对指纹并点「允许」。升级旧版需重新登录。
-- **自己部署**：用 [Docker Compose](SELF_HOSTING.md#docker-compose-部署) 启动 `ghcr.io/yee94/tandem-relay:latest`（`amd64` / `arm64`），启用设备间传输加 `--profile transport up -d relay link`（发布 `8082/TCP`；叠加 [compose.udp.yaml](relay/compose.udp.yaml) 开启 `8082/UDP`），也可用 [For AI 部署指令](SELF_HOSTING.md#for-ai--复制给你的-ai-助手)。
+- **自己部署**：用 [Docker Compose](SELF_HOSTING.md#docker-compose-部署) 启动 `ghcr.io/yee94/tandem-relay:latest`（`amd64` / `arm64`），启用设备间传输加 `--profile transport up -d relay link`，放行 `8082/TCP` 和 `8082/UDP`。也可用 [For AI 部署指令](SELF_HOSTING.md#for-ai--复制给你的-ai-助手)。
 - **Web 后台**：按需[临时开启 `tandem-web`](SELF_HOSTING.md#临时开启-web-管理后台)创建账号、重置密钥或撤销设备。
 
 ### 2. 访问设备与配置域名

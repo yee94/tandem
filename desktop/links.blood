@@ -69,7 +69,7 @@ priv fn update_link(mut s: AppState, move event: LinkMsg) {
 }
 
 priv fn link_job(card: PairCard, move args: Vec<str>, udp: bool) -> LinkJob {
-    if !udp { args.push("--no-udp") }
+    if udp { args.push("--udp") }
     args.push("--attached")
     LinkJob { active: true, peer: card.raw.clone(), host: card.host.clone(), args: move args, phase: .CheckingAccount }
 }

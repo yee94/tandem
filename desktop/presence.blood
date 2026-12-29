@@ -89,7 +89,7 @@ priv fn sync_presence(move current: Option<std.sys.IoChild>, mut s: AppState, lo
     }
     if selected.is_empty() { return .None }
     let cmd = std.sys.command(path)
-    cmd.args = ["link","presence",selected.clone(),"--no-udp"]
+    cmd.args = ["link","presence",selected.clone()]
     cmd.env = cli_env_with_lang(s.locale)
     let opts = std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .Null, own_group: true, reset_sigpipe: true }
     let spawned: std.Result<std.sys.IoChild,std.sys.IoError> = try std.sys.spawn_io(cmd,opts)

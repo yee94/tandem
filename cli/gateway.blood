@@ -57,7 +57,7 @@ priv fn warm_peers(config: DomainConfig, running: Vec<HostWorker>, outlets: Vec<
 priv fn start_outlet(cli: str, card: str, udp: bool) -> std.sys.IoChild from {} needs { std.sys.Process } fails { std.sys.IoError } {
     let cmd = std.sys.command(cli)
     cmd.args = ["link", "socks", card.clone(), "0", "--attached"]
-    cmd.args.push(if udp { "--udp" } else { "--no-udp" })
+    if udp { cmd.args.push("--udp") }
     let opts = std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Null, own_group: false, reset_sigpipe: true }
     std.sys.spawn_io(cmd, opts)?
 }

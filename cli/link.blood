@@ -22,16 +22,14 @@ priv fn link_command(raw: Vec<str>) -> u8 needs { std.tasks.Tasks, Interfaces, S
     let t = cli_strings()
     let args = Vec.new<str>()
     let attached = false
-    let udp_enabled = !std.os.linux()
-    if raw.contains("--udp") && raw.contains("--no-udp") { return error(t.link_udp_conflict) }
+    let udp_enabled = false
     for arg in raw {
         if arg == "--udp" { udp_enabled = true }
-        else if arg == "--no-udp" { udp_enabled = false }
         else if arg == "--attached" { attached = true }
         else if arg.starts_with("--") { return error(t.link_unknown_option) }
         else { args.push(arg.clone()) }
     }
-    if args.len()==3 && args[1]=="serve" && !attached { return serve_links(endpoint(args[2])?,udp_enabled)? }
+    if args.len()==3 && args[1]=="serve" && !attached { return serve_links(endpoint(args[2])?)? }
     if args.len()==2 && args[1]=="up" { return host_devices(attached,udp_enabled)? }
     let catalog = args.len()==3 && args[1]=="services"
     let presence = args.len()==3 && args[1]=="presence"

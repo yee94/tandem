@@ -180,7 +180,7 @@ priv fn serve_devices(root: str, attached: bool, udp_enabled: bool, requests: st
                 if !subscribe && (waiting || active >= 4) { continue }
                 let cmd = std.sys.command(cli)
                 cmd.args = ["link", if subscribe { "services" } else { "host" }, card.clone(), "--attached"]
-                cmd.args.push(if udp_enabled && !subscribe { "--udp" } else { "--no-udp" })
+                if udp_enabled && !subscribe { cmd.args.push("--udp") }
                 let opts = std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Null, own_group: false, reset_sigpipe: true }
                 let result: std.Result<std.sys.IoChild,std.sys.IoError> = try std.sys.spawn_io(cmd, opts)
                 if move result is .Ok(child) {

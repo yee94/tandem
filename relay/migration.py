@@ -19,7 +19,7 @@ ipv6 = os.environ.get('TDP_TEST_IPV6') == '1'
 block_v6_tcp = ipv6 and os.environ.get('TDP_BLOCK_V6_TCP') == '1'
 use_v6_tcp = ipv6 and not block_v6_tcp
 tcp_only = os.environ.get('TDP_NO_UDP', '')
-assert tcp_only in ('', 'serve', 'share', 'connect')
+assert tcp_only in ('', 'share', 'connect')
 endpoint = '[fd42::1]:38082' if ipv6 else '10.42.0.1:38082'
 os.environ.update(TANDEM_LINK_ADDR=endpoint, NO_PROXY='*', no_proxy='*')
 
@@ -58,7 +58,7 @@ def cli(device, *args, data=None):
 
 def job(device, *args):
     log = stack.enter_context((base / (device + args[-1])).open('w+'))
-    if tcp_only != args[0]:
+    if args[0] != 'serve' and tcp_only != args[0]:
         args = (*args, '--udp')
     p = command(device, 'link', *args, stdout=log)
     stack.callback(p.wait, 3)
@@ -76,7 +76,7 @@ def local_network():
 
 
 def check_no_udp():
-    for node in ['alice', 'bob'] + (['admin'] if tcp_only == 'serve' else []):
+    for node in ['alice', 'bob']:
         assert not subprocess.check_output(prefix[node] + ['ss', '-Huan']), node
         for cmd in ['iptables', 'ip6tables']:
             counters = subprocess.check_output(prefix[node] + [cmd, '-nxvL', 'OUTPUT'], text=True)

@@ -98,7 +98,7 @@ test "one click opens the account desktop without a dialog, port or host setting
     s.account = .Some("studio")
     reduce(mut s,.OpenDesktop(peer.clone()),mut cmds)
     assert s.modal is .None && s.pending is .None
-    assert s.remote_desktop.args == ["link","desktop",SAMPLE_PEER_CARD,"--no-udp","--attached"]
+    assert s.remote_desktop.args == ["link","desktop",SAMPLE_PEER_CARD,"--attached"]
     link_output(mut s.remote_desktop,"waiting\nlan\nscreen\n")
     reduce(mut s,.OpenDesktop(peer.clone()),mut cmds)
     assert s.remote_desktop.phase is .Connected
@@ -150,12 +150,12 @@ test "UDP preference affects new jobs only and LAN remains available" {
     assert s.udp_enabled
     reduce(mut s, .ToggleUdp, mut cmds)
     reduce(mut s, .OpenDesktop(peer.clone()), mut cmds)
-    assert s.remote_desktop.args.contains("--no-udp")
+    assert !s.remote_desktop.args.contains("--udp")
     link_output(mut s.remote_desktop,"lan\nscreen\n")
     assert s.remote_desktop.route_key == "lan"
     reduce(mut s, .ToggleUdp, mut cmds)
-    assert s.remote_desktop.args.contains("--no-udp")
+    assert !s.remote_desktop.args.contains("--udp")
     reduce(mut s,.DisconnectDesktop,mut cmds)
     reduce(mut s,.OpenDesktop(peer.clone()),mut cmds)
-    assert !s.remote_desktop.args.contains("--no-udp")
+    assert s.remote_desktop.args.contains("--udp")
 }

@@ -169,7 +169,7 @@ with contextlib.ExitStack() as stack:
     assert run('Alice', 'discover') == 'ready ' + bob
     for op in ['status', 'check']:
         denied('Alice', op, stranger)
-    denied('Alice', 'link', 'presence', stranger, '--no-udp')
+    denied('Alice', 'link', 'presence', stranger)
     # A copied certificate does not authorize a different public key.
     (registry / ('cert-' + stranger[4:68])).write_bytes((registry / ('cert-' + bob[4:68])).read_bytes())
     assert run('Alice', 'discover') == 'ready ' + bob
@@ -254,10 +254,25 @@ with contextlib.ExitStack() as stack:
     run('Bob', 'login', data=line)
     assert run('Alice', 'discover') == 'ready ' + bob
     assert 'bob.tandem ' + bob in run('Alice', 'domain', 'machines').splitlines()
-    run('admin', 'link', 'serve', endpoint, job=True)
+    coordinator = run('admin', 'link', 'serve', endpoint, job=True)
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as udp:
+        udp.settimeout(0.2)
+        challenge = b'TDO2' + os.urandom(20)
+        for _ in range(20):
+            assert coordinator.poll() is None
+            udp.sendto(challenge + bytes(20), ('127.0.0.1', int(endpoint.split(':')[1])))
+            try:
+                reply = udp.recv(64)
+            except socket.timeout:
+                continue
+            assert len(reply) == 44 and reply[:24] == challenge
+            assert int.from_bytes(reply[40:], 'little') == udp.getsockname()[1]
+            break
+        else:
+            raise AssertionError('default coordinator did not answer UDP mapping requests')
     env["TANDEM_SOCKS_PORT"] = str(free_port())
-    assert run('Alice', 'link', 'presence', bob, '--no-udp') == 'offline'
-    run('Bob', 'link', 'up', '--attached', '--no-udp', job=True)
+    assert run('Alice', 'link', 'presence', bob) == 'offline'
+    run('Bob', 'link', 'up', '--attached', job=True)
     system_test = env.get('TANDEM_SYSTEM_TEST') == '1'
     proxy = free_port()
     if system_test:
@@ -266,7 +281,7 @@ with contextlib.ExitStack() as stack:
     client = run('Alice', 'link', 'up', '--attached', job=True)
     assert client.stdout.readline().strip() == b'ready'
     expected_platform = {'Darwin': 'macos', 'Linux': 'linux', 'Windows': 'windows'}[platform.system()]
-    assert run('Alice', 'link', 'presence', bob, '--no-udp') == 'online ' + expected_platform
+    assert run('Alice', 'link', 'presence', bob) == 'online ' + expected_platform
     connect('other.tandem', ports[0], 2)
     connect('bob.tandem', free_port(), 5)
     streams = [connect('BOB.TANDEM', port) for port in ports]

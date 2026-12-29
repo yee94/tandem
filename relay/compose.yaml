@@ -30,12 +30,13 @@ services:
   link:
     profiles: [transport]
     image: ghcr.io/yee94/tandem-relay:${TANDEM_TAG:-latest}
-    command: ["tandem", "link", "serve", "0.0.0.0:8082"]
+    command: ["tandem", "link", "serve", "0.0.0.0:8082", "--udp"]
     restart: unless-stopped
     healthcheck:
       disable: true
     ports:
       - "8082:8082/tcp"
+      - "8082:8082/udp"
     volumes:
       - data:/data
     read_only: true
