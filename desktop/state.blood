@@ -109,6 +109,7 @@ pub enum Msg {
     CopyAgent
     CheckUpdate
     RequestPermission(u32)
+    HideWindow
     Noop
     ToggleAgent
     ToggleMenu
@@ -158,6 +159,7 @@ pub struct AppState {
     pub loading: Option<NavTab> = .None
     pub agent_enabled: bool = false
     pub menu_enabled: bool = true
+    pub window_visible: bool = true
     pub desktop_permissions: i32 = 0
     pub udp_enabled: bool = true
     pub agent_copied: bool = false
@@ -225,6 +227,7 @@ pub fn is_local_card(identity: Option<PairCard>, raw: str) -> bool {
 /// 纯状态转移：处理所有用户前台交互并将外部动作写入 `s.pending`。
 pub fn reduce(mut s: AppState, move msg: Msg, mut _cmds: ui.Cmds<Msg>) {
     match move msg {
+        .HideWindow => { if std.os.macos() { s.window_visible = false } }
         .Noop => ()
         .Link(event) => update_link(mut s, move event)
         .ToggleMenu => {

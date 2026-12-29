@@ -1,4 +1,5 @@
 #import <AppKit/AppKit.h>
+#import <ApplicationServices/ApplicationServices.h>
 #import <UserNotifications/UserNotifications.h>
 
 void tandem_notify_request(const uint8_t *bytes, size_t length) {
@@ -31,6 +32,8 @@ void tandem_notify_request(const uint8_t *bytes, size_t length) {
 
 static NSStatusItem *item;
 static BOOL clicked;
+static BOOL reopenRequested;
+static BOOL windowHidden;
 static uint64_t lastUp;
 static uint64_t lastDown;
 static NSString *menuQuitHint;
@@ -123,22 +126,70 @@ static void installQuitShortcut(void) {
     });
 }
 
-@interface TandemMenu : NSObject
+@interface TandemMenu : NSObject <UNUserNotificationCenterDelegate>
 @end
+
+static TandemMenu *menuDelegate;
+
+static void wakeApp(void) {
+    [NSApp postEvent:[NSEvent otherEventWithType:NSEventTypeApplicationDefined
+                                        location:NSZeroPoint
+                                   modifierFlags:0
+                                       timestamp:0
+                                    windowNumber:0
+                                         context:nil
+                                         subtype:0
+                                           data1:0
+                                           data2:0] atStart:NO];
+}
+
+static void requestReopen(void) {
+    reopenRequested = YES;
+    wakeApp();
+}
 
 @implementation TandemMenu
 + (void)showServices:(id)sender {
+    (void)sender;
     clicked = YES;
-    [NSApp activate];
-    for (NSWindow *window in NSApp.windows) {
-        if ([window.title isEqualToString:@"Tandem"]) {
-            if (window.miniaturized) [window deminiaturize:nil];
-            [window makeKeyAndOrderFront:nil];
-            break;
-        }
-    }
+    requestReopen();
+}
++ (void)handleReopen:(NSAppleEventDescriptor *)event withReplyEvent:(NSAppleEventDescriptor *)replyEvent {
+    (void)event;
+    (void)replyEvent;
+    requestReopen();
+}
+- (void)userNotificationCenter:(UNUserNotificationCenter *)center
+didReceiveNotificationResponse:(UNNotificationResponse *)response
+         withCompletionHandler:(void (^)(void))completionHandler {
+    (void)center;
+    (void)response;
+    requestReopen();
+    if (completionHandler) completionHandler();
 }
 @end
+
+static void installWindowLifecycle(void) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        [[NSAppleEventManager sharedAppleEventManager]
+            setEventHandler:TandemMenu.class
+                andSelector:@selector(handleReopen:withReplyEvent:)
+              forEventClass:kCoreEventClass
+                 andEventID:kAEReopenApplication];
+        [NSNotificationCenter.defaultCenter addObserverForName:NSApplicationDidBecomeActiveNotification
+                                                        object:NSApp
+                                                         queue:nil
+                                                    usingBlock:^(NSNotification *note) {
+            (void)note;
+            if (windowHidden) requestReopen();
+        }];
+        if (NSBundle.mainBundle.bundleIdentifier && [NSBundle.mainBundle.bundlePath hasSuffix:@".app"]) {
+            menuDelegate = [TandemMenu new];
+            UNUserNotificationCenter.currentNotificationCenter.delegate = menuDelegate;
+        }
+    });
+}
 
 static NSString *rate(uint64_t bytes) {
     NSArray *units = @[@"B", @"K", @"M", @"G", @"T"];
@@ -256,8 +307,37 @@ int32_t tandem_menu_clicked(void) {
     return value;
 }
 
+int32_t tandem_window_reopened(void) {
+    BOOL value = reopenRequested;
+    reopenRequested = NO;
+    return value;
+}
+
+void tandem_window_hidden(int32_t hidden) {
+    windowHidden = hidden != 0;
+    if (windowHidden) cancelQuit();
+}
+
+void tandem_window_show(void) {
+    @autoreleasepool {
+        windowHidden = NO;
+        if (NSApp.activationPolicy != NSApplicationActivationPolicyRegular) {
+            [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
+        }
+        for (NSWindow *window in NSApp.windows) {
+            if ([window.title isEqualToString:@"Tandem"]) {
+                if (window.miniaturized) [window deminiaturize:nil];
+                [window makeKeyAndOrderFront:nil];
+                break;
+            }
+        }
+        [NSApp activateIgnoringOtherApps:YES];
+    }
+}
+
 void tandem_menu_set(int32_t enabled) {
     installQuitShortcut();
+    installWindowLifecycle();
     if (enabled != tandem_menu_enabled()) [NSUserDefaults.standardUserDefaults setBool:!enabled forKey:@"HideTandemMenu"];
     clicked = NO;
     if (enabled && !item) {

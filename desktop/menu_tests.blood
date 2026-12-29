@@ -49,3 +49,11 @@ test "menu opens paired services on page one and the sidebar restores all domain
     reduce(mut s, .SelectNav { tab: .Domains }, mut cmds)
     assert !s.domains.remote_only
 }
+
+test "closing the macOS window hides it without closing the app" {
+    let s = AppState {}
+    let cmds = ui.Cmds.new<Msg>()
+    assert s.window_visible
+    reduce(mut s, .HideWindow, mut cmds)
+    assert s.window_visible == !std.os.macos()
+}

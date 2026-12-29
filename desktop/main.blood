@@ -34,17 +34,21 @@ priv extern service MenuBar {
     fn enabled() -> i32 = "tandem_menu_enabled"
     fn set_visible(value: i32) = "tandem_menu_set"
     fn clicked() -> i32 = "tandem_menu_clicked"
+    fn reopened() -> i32 = "tandem_window_reopened"
+    fn window_hidden(hidden: i32) = "tandem_window_hidden"
+    fn show_window() = "tandem_window_show"
     fn rate(up: u64, down: u64) = "tandem_menu_rate"
     fn menu_locale(bytes: [u8]) = "tandem_menu_locale"
 }
 
-priv fn window_spec(theme: ui.tokens.Theme) -> ui.app.WindowSpec {
+priv fn window_spec(theme: ui.tokens.Theme, visible: bool) -> ui.app.WindowSpec {
     ui.app.WindowSpec {
         kind: .Standard {
             initial_size: ui.Size { w: INITIAL_W, h: INITIAL_H }
             min: .Some(ui.Size { w: MIN_W, h: MIN_H })
             toolbar: if std.os.macos() { .Unified {} } else { .None }
             close: if std.os.macos() { .Hide } else { .Close }
+            visible
         }
         theme
         capacity: SCENE_CAPACITY
@@ -52,7 +56,8 @@ priv fn window_spec(theme: ui.tokens.Theme) -> ui.app.WindowSpec {
 }
 
 priv fn declare_window(s: AppState, mut sh: ui.app.Shell<ui.app.Main, Msg>) {
-    sh.window_with(ui.app.MAIN, WINDOW_TITLE, window_spec(s.theme))
+    sh.window_with(ui.app.MAIN, WINDOW_TITLE, window_spec(s.theme, s.window_visible))
+    if std.os.macos() { sh.on_close(.HideWindow) }
     if s.loading.is_some() { sh.every("tab_io", std.time.Duration { ns: 32_000_000 }, .Noop) }
     if s.account.is_some() && s.nav is .Traffic && s.modal is .None {
         sh.every("traffic", std.time.Duration { ns: 1_000_000_000 }, .LoadTraffic)
@@ -303,6 +308,7 @@ priv fn run_desktop() -> u8 needs { ui.WindowHost, std.sys.Process, std.sys.Fs, 
     let saved_language_mode = state.language_mode
     let synced_locale = state.locale
     let menu_visible = state.menu_enabled
+    let window_visible = state.window_visible
     let meter = MenuMeter {}
 
     // 启动前先同步拉取一次本机设备标识、账号状态与本地同账号清单，确保首帧即展示真实状态或明确错误。
@@ -485,10 +491,37 @@ priv fn run_desktop() -> u8 needs { ui.WindowHost, std.sys.Process, std.sys.Fs, 
                 meter = MenuMeter {}
             }
             if menu_visible { sample_menu(mut meter) }
-            if menu_visible && MenuBar.clicked() != 0 && state.account.is_some() {
+            let menu_clicked = menu_visible && MenuBar.clicked() != 0
+            let reopened = MenuBar.reopened() != 0
+            if menu_clicked && state.account.is_some() {
                 open_remote_services(mut state)
                 execute_refresh(mut state)
                 changed = true
+            }
+            if menu_clicked || reopened {
+                if !state.window_visible {
+                    state.window_visible = true
+                    changed = true
+                } else {
+                    MenuBar.show_window()
+                }
+            }
+            if window_visible != state.window_visible {
+                window_visible = state.window_visible
+                if window_visible {
+                    MenuBar.window_hidden(0)
+                    let _ = r.with_window(ui.app.MAIN) { mut w =>
+                        let _ = w.set_dock_icon_visible(true)
+                    }
+                    changed = true
+                } else {
+                    let _ = r.with_window(ui.app.MAIN) { mut w =>
+                        w.set_visible(false)
+                        let _ = w.set_dock_icon_visible(false)
+                    }
+                    MenuBar.window_hidden(1)
+                    r.wake_now()
+                }
             }
         }
         let scanning = state.scanning
