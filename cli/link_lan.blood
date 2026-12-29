@@ -1,0 +1,68 @@
+namespace tandem
+
+// Listen only on the private addresses advertised to this paired device.
+priv fn lan_offer(fd: std.os.Fd, mut l: Link, mut listeners: Vec<std.os.Fd>) needs { std.sys.Net, std.sys.Poll, Sodium } fails { std.sys.IoError } {
+    while listeners.len_linear() > 0 { close_at(mut listeners, listeners.len_linear()-1) }
+    let addresses = std.bytes.Bytes.with_capacity(320)
+    for ip in std.sys.Net.local_addrs() ?? [] {
+        if !transport.local_ip(ip) || listeners.len_linear() >= 16 { continue }
+        let attempt: std.Result<std.os.Fd,std.sys.IoError> = try std.sys.Net.listen(.V4 { ip, port: 0 }, std.sys.ListenOptions { backlog: 4 })
+        if move attempt is .Ok(sock) {
+            let port = std.sys.Net.local_port(sock) ?? 0
+            if port < 1024 { std.sys.Net.close_quiet(move sock); continue }
+            listeners.push_linear(move sock)
+            transport.put_address(mut addresses, .V4 { ip, port })
+        }
+    }
+    if addresses.len() > 0 { control(mut l,fd,transport.LAN,addresses)? }
+}
+
+priv fn lan_read(sock: std.os.Fd, mut l: Link, kind: u8, until: u64) needs { std.sys.Net, std.sys.Poll, Sodium } fails { std.sys.IoError } {
+    let frame = std.bytes.Bytes.with_capacity(97)
+    let size: u64 = if kind == transport.LAN_REPLY { 97 } else { 81 }
+    read_exact(sock,mut frame,size,until)?
+    let n = decrypt_frame(mut l.plain,l.rx,0,frame)?
+    if !transport.valid(l.plain[0..n]) || l.plain[4] != kind { fail refused() }
+}
+
+// Each TCP path must prove possession of both session keys with fresh nonces.
+priv fn lan_auth(sock: std.os.Fd, mut l: Link, dialing: bool) needs { std.sys.Net, std.sys.Poll, Sodium } fails { std.sys.IoError } {
+    let until = std.perf.now_ns()+250000000
+    let nonce = Vec.filled<u8>(16,0)
+    Sodium.random(mut nonce)
+    if dialing {
+        let n = pack(mut l,transport.LAN_HELLO,0,0,nonce)?
+        write_all(sock,l.wire[0..n],until)?
+        lan_read(sock,mut l,transport.LAN_REPLY,until)?
+        if !std.bytes.eq(nonce,l.plain[9..25]) { fail refused() }
+        let echo = Vec.new<u8>()
+        echo.push_bytes(l.plain[25..41])
+        let size = pack(mut l,transport.LAN_CONFIRM,0,0,echo)?
+        write_all(sock,l.wire[0..size],until)?
+    } else {
+        lan_read(sock,mut l,transport.LAN_HELLO,until)?
+        let reply = Vec.new<u8>()
+        reply.push_bytes(l.plain[9..25])
+        reply.push_bytes(nonce)
+        let n = pack(mut l,transport.LAN_REPLY,0,0,reply)?
+        write_all(sock,l.wire[0..n],until)?
+        lan_read(sock,mut l,transport.LAN_CONFIRM,until)?
+        if !std.bytes.eq(nonce,l.plain[9..25]) { fail refused() }
+    }
+}
+
+priv fn lan_connect(mut l: Link, mut lan: Vec<std.os.Fd>) needs { std.sys.Net, std.sys.Poll, Sodium } {
+    let until = std.perf.now_ns()+300000000
+    for addr in l.lan_candidates {
+        if std.perf.now_ns() >= until { break }
+        let attempt: std.Result<std.os.Fd,std.sys.IoError> = try std.sys.Net.connect(addr,.Some(std.os.Timespec { sec: 0, nsec: 80000000 }))
+        if move attempt is .Ok(sock) {
+            if (try std.sys.Net.set_nonblocking(sock,true)).is_ok() && (try lan_auth(sock,mut l,true)).is_ok() {
+                lan.push_linear(move sock)
+                break
+            }
+            std.sys.Net.close_quiet(move sock)
+        }
+    }
+    l.lan_candidates.clear()
+}

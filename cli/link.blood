@@ -1,0 +1,68 @@
+namespace tandem
+
+priv fn dial_coordinator(addr: std.sys.SocketAddr) -> std.os.Fd from {} needs { std.sys.Net } fails { std.sys.IoError } {
+    let fd = std.sys.Net.connect(addr, .Some(std.os.Timespec { sec: 4, nsec: 0 }))?
+    errdefer std.sys.Net.close_quiet(move fd)
+    std.sys.Net.set_nonblocking(fd, true)?
+    move fd
+}
+
+priv fn link_dial(root: str, mut server: std.sys.SocketAddr) -> std.os.Fd from {} needs { Windows, std.sys.Fs, std.sys.Env, std.sys.Dns, std.sys.Net } fails { std.sys.IoError } {
+    if std.sys.Env.var("TANDEM_LINK_ADDR") is .Some(addr) { server = endpoint(addr)?; return dial_coordinator(server)? }
+    let host = login_config(root)?.url.split("/")[2].split(":")[0]
+    for ip in std.sys.Dns.resolve(host) ?? [] {
+        let .Ok(candidate) = try endpoint(if ip.contains(":") { "[$ip]:8082" } else { "$ip:8082" }) else { continue }
+        let result: std.Result<std.os.Fd,std.sys.IoError> = try dial_coordinator(candidate)
+        if move result is .Ok(fd) { server = candidate; return move fd }
+    }
+    fail refused()
+}
+
+priv fn link_command(raw: Vec<str>) -> u8 needs { Windows, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Dns, Sodium } fails { std.sys.IoError } {
+    let args = Vec.new<str>()
+    let attached = false
+    let udp_enabled = true
+    for arg in raw {
+        if arg == "--no-udp" { udp_enabled = false }
+        else if arg == "--attached" { attached = true }
+        else if arg.starts_with("--") { return error("未知选项。使用 --no-udp 关闭 UDP。") }
+        else { args.push(arg.clone()) }
+    }
+    if args.len()==3 && args[1]=="serve" && !attached { return serve_links(endpoint(args[2])?,udp_enabled)? }
+    let count = args.len()
+    if count < 4 || count > 5 || !(args[1]=="share" || args[1]=="connect" || args[1]=="desktop") { fail refused() }
+    let sk = Vec.filled<u8>(64, 0)
+    defer Sodium.clear(mut sk)
+    let s = session_for(client_root()?,args[2],args[1]!="share",mut sk)?
+    let service = local_port(args[3])?
+    s.service = args[3].clone()
+    s.auto = true
+    s.udp_enabled = udp_enabled
+    s.desktop = args[1]=="desktop"
+    if s.desktop && service.port() != (if std.os.windows() { 3389u16 } else { 5900u16 }) { fail refused() }
+    let bind: std.sys.SocketAddr = if count==5 { local_port(args[4])? } else { .V4 { ip: std.sys.Ipv4Addr { addr: 0x7f000001 }, port: 0 } }
+    validate_session(s,sk)?
+    let server = bind
+    let fd = link_dial(s.root, mut server)?
+    defer std.sys.Net.close_quiet(move fd)
+    join_bridge(fd,s,sk)?
+    std.sys.Stdio.write_out("waiting\n")?
+    let signal = std.bytes.Bytes.with_capacity(1)
+    read_exact(fd,mut signal,1,std.perf.now_ns()+if s.sending { 8000000000u64 } else { 300000000000u64 })?
+    if signal.byte(0) == 50 { s.udp_enabled = false }
+    else if signal.byte(0) != 49 || !udp_enabled { fail refused() }
+    let rx = Vec.filled<u8>(32,0)
+    let tx = Vec.filled<u8>(32,0)
+    if (try handshake(fd,s,sk,mut rx,mut tx)).is_err() { Sodium.clear(mut rx); Sodium.clear(mut tx); fail refused() }
+    let l = Link { tx: move tx, rx: move rx }
+    defer Sodium.clear(mut l.tx)
+    defer Sodium.clear(mut l.rx)
+    defer Sodium.clear(mut l.plain)
+    l.dual = server is .V6 { .. }
+    if s.sending {
+        let listener = std.sys.Net.listen(bind, std.sys.ListenOptions { backlog: 64 })?
+        defer std.sys.Net.close_quiet(move listener)
+        multiplex(fd,server,listener,s,sk,mut l,attached)?
+    } else { multiplex(fd,server,fd,s,sk,mut l,attached)? }
+    0
+}

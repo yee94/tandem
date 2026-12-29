@@ -29,6 +29,7 @@ priv fn window_spec(theme: ui.tokens.Theme) -> ui.app.WindowSpec {
 
 priv fn declare_window(s: AppState, mut sh: ui.app.Shell<ui.app.Main, Msg>) {
     sh.window_with(ui.app.MAIN, WINDOW_TITLE, window_spec(s.theme))
+    if s.sharing.active || s.access.active { sh.every("link_io", std.time.Duration { ns: 250000000 }, .Noop) }
     if std.os.macos() && s.menu_enabled { sh.every("menu", std.time.Duration { ns: 1_000_000_000 }, .Noop) }
     if s.account.is_some() && s.nav is .Devices && s.modal is .None {
         sh.every("discovery", std.time.Duration { ns: 15_000_000_000 }, .ScanDevices)
@@ -143,11 +144,20 @@ priv fn flush_pending(
     }
 }
 
+priv fn udp_marker() -> Option<str> needs { std.sys.Env } {
+    let .Some(home) = std.sys.Env.var(if std.os.windows() { "LOCALAPPDATA" } else { "HOME" }) else { return .None }
+    if !std.path.is_abs(home) { return .None }
+    .Some(std.path.join(home, ".tandem/desktop-no-udp"))
+}
+
 priv fn run_desktop() -> u8 needs { ui.WindowHost, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Env, WinShell, MenuBar } {
     let r = ui.app.Runner.open<ui.app.Main, Msg>()
     defer r.close()
 
     let state = AppState.initial()
+    let marker = udp_marker()
+    if marker is .Some(path) { state.udp_enabled = !(std.sys.Fs.exists(path) ?? true) }
+    let udp_enabled = state.udp_enabled
     if std.os.macos() { state.menu_enabled = MenuBar.enabled() != 0 }
     let menu_visible = state.menu_enabled
     let meter = MenuMeter {}
@@ -168,6 +178,8 @@ priv fn run_desktop() -> u8 needs { ui.WindowHost, std.sys.Process, std.sys.Fs, 
     let _ = check_update(false)
 
     let agent: Option<std.sys.IoChild> = .None
+    let sharing: Option<std.sys.IoChild> = .None
+    let access: Option<std.sys.IoChild> = .None
     let scan_buffer = std.bytes.Bytes.with_capacity(4096)
     let scan = scan_devices(.None, mut scan_buffer, mut state)
 
@@ -189,9 +201,31 @@ priv fn run_desktop() -> u8 needs { ui.WindowHost, std.sys.Process, std.sys.Fs, 
             r.wake_now()
         }
         let was_enabled = agent.is_some()
-        if state.pending is .ApplyServer { .. } | .Logout { state.agent_enabled = false }
+        if state.pending is .ApplyServer { .. } | .Logout {
+            state.sharing = LinkJob {}
+            state.access = LinkJob {}
+            state.agent_enabled = false
+        }
         if !state.agent_enabled { stop_agent(agent.take()) }
         let changed = flush_pending(mut r, mut state)
+        if state.udp_enabled != udp_enabled {
+            let saved = if marker is .Some(path) {
+                if state.udp_enabled { (try std.sys.Fs.remove(path)).is_ok() }
+                else { (try std.sys.write_text(path,"off")).is_ok() }
+            } else { false }
+            if saved { udp_enabled = state.udp_enabled } else {
+                state.udp_enabled = udp_enabled
+                state.notice = .Some(Notice { tone: .Warn, title: "未能保存 UDP 设置", detail: "请检查本机用户目录权限。" })
+                changed = true
+            }
+        }
+        let before = "${state.sharing.status}|${state.sharing.route}|${state.access.status}|${state.access.route}"
+        if state.sharing.active && (state.account.is_none() || !has_paired_card(state.peers, state.sharing.peer)) { state.sharing = LinkJob {} }
+        if state.access.active && (state.account.is_none() || !has_paired_card(state.peers, state.access.peer)) { state.access = LinkJob {} }
+        let cli = state.cli_path.clone() ?? ""
+        sharing = sync_link(move sharing, mut state.sharing, cli)
+        access = sync_link(move access, mut state.access, cli)
+        if before != "${state.sharing.status}|${state.sharing.route}|${state.access.status}|${state.access.route}" { changed = true }
         if std.os.macos() {
             if menu_visible != state.menu_enabled {
                 menu_visible = state.menu_enabled
@@ -215,6 +249,8 @@ priv fn run_desktop() -> u8 needs { ui.WindowHost, std.sys.Process, std.sys.Fs, 
         }
     }
     if move scan is .Some(child) { child.abort() }
+    stop_agent(move sharing)
+    stop_agent(move access)
     stop_agent(move agent)
     0u8
 }

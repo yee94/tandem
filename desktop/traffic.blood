@@ -29,6 +29,7 @@ priv fn traffic_kind(kind: str) -> str {
         "forget" => "解除配对"
         "desktop" => "桌面授权"
         "status" => "配对核验"
+        "transfer" => "设备传输"
         _ => "未知请求"
     }
 }
@@ -40,6 +41,7 @@ priv fn route_title(route: str) -> str {
         "lan" => "局域网"
         "loopback" => "本机回环"
         "direct" => "直连"
+        "udp" => "UDP 直连"
         "proxy" => "代理"
         "relay" => "中继"
         _ => "未知"
@@ -117,21 +119,21 @@ priv fn draw_traffic(s: AppState, t: shadcn.Theme, sc: SemanticColors, mut v: ui
         v.scroll("scroll", ui.Box.fill()) { mut v =>
             v.col("body", ui.Box { h: .Hug, gap: 14.0, pad: ui.Insets.xy(0.0, 12.0) }) { mut v =>
                 v.row("routes", ui.Box { h: .Hug, gap: 4.0, align: .Center }) { mut v =>
-                    for route in ["all", "lan", "direct", "relay", "failed"] {
+                    for route in ["all", "lan", "direct", "udp", "relay", "failed"] {
                         shadcn.button(mut v, route, route_title(route), shadcn.ButtonProps { variant: if b.filter == route { .Default } else { .Ghost }, size: .Sm }, t, .FilterTraffic(route.clone()))
                     }
                 }
                 let panel = v.style(ui.Style { bg: .Some(sc.surface_soft), radius: 18.0, corners: .Rounded, pad: ui.Insets.xy(if compact { 10.0 } else { 16.0 }, 10.0) })
                 v.col("table", ui.Box { h: .Hug, style: panel }) { mut v =>
                     v.row("usage", ui.Box { h: .Fixed { pt: 44.0 }, align: .Center, gap: 8.0 }) { mut v =>
-                        shadcn.para(mut v, "count", "${rows.len()} 次请求", t, 15.0, ui.FACE_SEMIBOLD, t.foreground)
+                        shadcn.para(mut v, "count", "${rows.len()} 条记录", t, 15.0, ui.FACE_SEMIBOLD, t.foreground)
                         shadcn.icon(mut v, "upload", "arrow.up", 14.0, t.primary)
                         shadcn.text(mut v, "up", transfer_size(up), t, 13.5, ui.FACE_MEDIUM, t.foreground)
                         shadcn.icon(mut v, "download", "arrow.down", 14.0, sc.teal)
                         shadcn.text(mut v, "down", transfer_size(down), t, 13.5, ui.FACE_MEDIUM, t.foreground)
                     }
                     if rows.is_empty() {
-                        let msg = if !b.problem.is_empty() { b.problem.clone() } else if b.filter == "all" { "暂无请求记录" } else { "暂无${route_title(b.filter)}请求" }
+                        let msg = if !b.problem.is_empty() { b.problem.clone() } else if b.filter == "all" { "暂无流量记录" } else { "暂无${route_title(b.filter)}记录" }
                         v.row("empty", ui.Box { h: .Fixed { pt: 104.0 }, align: .Center, justify: .Center }) { mut v =>
                             shadcn.text(mut v, "message", msg, t, 13.5, ui.FACE_MEDIUM, t.muted_foreground)
                         }
@@ -143,7 +145,7 @@ priv fn draw_traffic(s: AppState, t: shadcn.Theme, sc: SemanticColors, mut v: ui
                     }
                 }
                 v.row("footer", ui.Box { h: .Hug, gap: 8.0, align: .Center }) { mut v =>
-                    shadcn.para(mut v, "scope", "仅统计账号服务的请求与响应正文大小，保留最近 128 条。", t, 12.0, ui.FACE_REGULAR, t.muted_foreground)
+                    shadcn.para(mut v, "scope", "统计账号请求和设备传输的业务字节，保留最近 128 条。", t, 12.0, ui.FACE_REGULAR, t.muted_foreground)
                     let pages = traffic_pages(b)
                     if pages > 1 {
                         let prev = if b.page > 0 { b.page - 1 } else { 0u64 }
@@ -164,7 +166,7 @@ priv fn draw_transfer(item: Option<TrafficItem>, index: u64, compact: bool, t: s
     let style = v.style(ui.Style { font, color: .Some(fg) })
     let time: ui.Sizing = .Fixed { pt: if compact { 58.0 } else { 82.0 } }
     let request: ui.Sizing = .Fixed { pt: if compact { 64.0 } else { 90.0 } }
-    let route: ui.Sizing = .Fixed { pt: if compact { 56.0 } else { 86.0 } }
+    let route: ui.Sizing = .Fixed { pt: if compact { 66.0 } else { 86.0 } }
     let elapsed: ui.Sizing = .Fixed { pt: if compact { 65.0 } else { 82.0 } }
     let rate: ui.Sizing = .Fixed { pt: if compact { 78.0 } else { 96.0 } }
     let status: ui.Sizing = .Fixed { pt: 40.0 }

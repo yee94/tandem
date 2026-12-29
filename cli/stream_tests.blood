@@ -1,0 +1,29 @@
+namespace tandem
+
+test "full network records authenticate header, nonce, payload, tag and sequence beyond lab cap" {
+    provide { Sodium } {
+        assert Sodium.init() >= 0
+        let key = Vec.filled<u8>(32, 7)
+        let wire = Vec.filled<u8>(WIRE, 0)
+        let data = Vec.filled<u8>(PAYLOAD, 42)
+        let out = Vec.filled<u8>(PAYLOAD, 0)
+        let seq = record.MAX_COUNT
+        assert PAYLOAD == 65480
+        assert (try encrypt_frame(mut wire, key, seq, data)).is_ok()
+        assert (decrypt_frame(mut out, key, seq, wire) ?? 0) == PAYLOAD
+        assert std.bytes.eq(data, out)
+        assert (try decrypt_frame(mut out, key, seq+1, wire)).is_err()
+        assert (try decrypt_frame(mut out, key, seq, wire[0..WIRE-1])).is_err()
+        for i in [0u64, 4u64, 8u64, 16u64, 40u64, WIRE-1] {
+            let old = wire[i]
+            wire[i] = if old == 0 { 1 } else { 0 }
+            assert (try decrypt_frame(mut out, key, seq, wire)).is_err()
+            wire[i] = old
+        }
+        assert (try frame_size(record.header(seq, WIRE), seq)).is_err()
+        assert (try encrypt_frame(mut wire, key, seq, "")).is_ok()
+        assert (decrypt_frame(mut out, key, seq, wire[0..56]) ?? 1) == 0
+        key[0] = 0
+        assert (try decrypt_frame(mut out, key, seq, wire[0..56])).is_err()
+    }
+}

@@ -629,7 +629,8 @@ priv fn draw_device_row(
                 .CheckDevice(peer.clone()),
             )
             if state == "ready" && has_paired_card(s.peers, peer.raw) {
-                shadcn.button(mut v, "desktop_btn", if std.os.windows() { "远程桌面" } else { "屏幕共享" }, shadcn.ButtonProps { size: .Sm, disabled }, t, .ConnectDevice(peer.clone()))
+                let active = (s.sharing.active && s.sharing.peer == peer.raw) || (s.access.active && s.access.peer == peer.raw)
+                shadcn.button(mut v, "desktop_btn", if active { "管理连接" } else { "连接" }, shadcn.ButtonProps { size: .Sm, disabled }, t, .ConnectDevice(peer.clone()))
             } else if state != "sent" && state != "local" {
                 let label = if state == "received" { "接受" } else if state == "ready" { "恢复配对" } else { "发起配对" }
                 shadcn.button(mut v, "pair", label, shadcn.ButtonProps { size: .Sm, disabled }, t, .PairDevice(peer.clone()))
@@ -655,7 +656,12 @@ priv fn draw_devices_view(s: AppState, t: shadcn.Theme, sc: SemanticColors, mut 
         v.row("dev_toolbar", ui.Box { h: .Fixed { pt: 72.0 }, align: .Center, justify: .SpaceBetween, gap: 12.0, style: hdr_pad }) { mut v =>
             v.row("dev_tb_l", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 8.0 }) { mut v =>
                 shadcn.text(mut v, "dev_h", "设备", t, 23.0, ui.FACE_SEMIBOLD, t.foreground)
-                draw_soft_pill(mut v, "dev_auth", "lock.shield", "同账号设备", t.muted_foreground, sc.surface_soft, t)
+                if s.sharing.active || s.access.active {
+                    let job = if s.access.active { s.access } else { s.sharing }
+                    if parse_card(job.peer) is .Ok(target) {
+                        shadcn.button(mut v, "manage_links", "管理连接", shadcn.ButtonProps { variant: .Secondary, size: .Sm }, t, .ConnectDevice(target.clone()))
+                    }
+                } else { draw_soft_pill(mut v, "dev_auth", "lock.shield", "同账号设备", t.muted_foreground, sc.surface_soft, t) }
             }
             if !empty {
                 draw_pair_actions(can_act, t, mut v)
@@ -1023,6 +1029,7 @@ priv fn draw_pair_drawer(s: AppState, t: shadcn.Theme, sc: SemanticColors, mut v
 
 /// 模态弹层集合（全部基于 shadcn.dialog / shadcn.alert_dialog / shadcn.sheet，低对比无粗框）。
 priv fn draw_modals(s: AppState, t: shadcn.Theme, sc: SemanticColors, mut v: ui.View<Msg>) {
+    draw_links(s, t, mut v)
     draw_pair_drawer(s, t, sc, mut v)
     if s.account.is_some() { draw_domain_editor(s, t, sc, mut v) }
     draw_server_modals(s, t, sc, mut v)

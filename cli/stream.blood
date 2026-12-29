@@ -1,0 +1,104 @@
+namespace tandem
+
+priv const WIRE: u64 = 65536
+priv const PAYLOAD: u64 = WIRE - record.HEADER - 24 - 16
+priv const IO_LIMIT: u64 = 15000000000
+priv const HELLO_LIMIT: u64 = 4000000000
+
+// One reader and one writer run on independent peers. Never wait for a
+// per-record acknowledgement. TCP backpressure bounds the outstanding data.
+priv fn read_exact(fd: std.os.Fd, mut data: std.bytes.Bytes, size: u64, until: u64) needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    while data.len() < size {
+        if std.perf.now_ns() >= until { fail refused() }
+        let n = std.sys.Net.recv_upto(fd, mut data, size - data.len()) catch {
+            std.sys.IoError { kind: .WouldBlock, .. } => { wait_socket(fd, .Readable, until)?; continue }
+            _ => ?
+        }
+        if n == 0 { fail refused() }
+    }
+}
+
+priv fn write_all(fd: std.os.Fd, data: [u8], until: u64) needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    let offset: u64 = 0
+    while offset < data.len {
+        if std.perf.now_ns() >= until { fail refused() }
+        let n = std.sys.Net.send_vectored2(fd, data[offset..data.len], "") catch {
+            std.sys.IoError { kind: .WouldBlock, .. } => { wait_socket(fd, .Writable, until)?; continue }
+            _ => ?
+        }
+        if n == 0 { fail refused() }
+        offset += n
+    }
+}
+
+priv fn frame_size(header: [u8], seq: u64) -> u64 fails { std.sys.IoError } {
+    let .Some(body) = record.stream_size(header, seq) else { fail refused() }
+    if body > WIRE - record.HEADER { fail refused() }
+    record.HEADER + body
+}
+
+priv fn read_frame(fd: std.os.Fd, mut packet: std.bytes.Bytes, seq: u64) needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    let until = std.perf.now_ns() + IO_LIMIT
+    packet.clear()
+    read_exact(fd, mut packet, record.HEADER, until)?
+    let size = frame_size(packet, seq)?
+    read_exact(fd, mut packet, size, until)?
+}
+
+priv fn encrypt_frame(mut packet: [u8], key: [u8], seq: u64, data: [u8]) needs { Sodium } fails { std.sys.IoError } {
+    if data.len > PAYLOAD || packet.len != WIRE || key.len != 32 { fail refused() }
+    let head = record.header(seq, data.len + 40)
+    let nonce = Vec.filled<u8>(24, 0)
+    Sodium.random(mut nonce)
+    for i in 0..16u64 { packet[i] = head.byte(i) }
+    for i in 0..24u64 { packet[16+i] = nonce[i] }
+    let n: u64 = 0
+    if Sodium.encrypt(mut packet[40..WIRE], mut n, data, head, .None, nonce, key) != 0 || n != data.len + 16 { fail refused() }
+}
+
+priv fn decrypt_frame(mut plain: [u8], key: [u8], seq: u64, packet: [u8]) -> u64 needs { Sodium } fails { std.sys.IoError } {
+    if plain.len != PAYLOAD || key.len != 32 || frame_size(packet, seq)? != packet.len { fail refused() }
+    let n: u64 = 0
+    if Sodium.decrypt(mut plain, mut n, .None, packet[40..packet.len], packet[0..16], packet[16..40], key) != 0 || n + 56 != packet.len { fail refused() }
+    n
+}
+
+// A zero-length authenticated record ends the stream. The receiver confirms
+// that exact sequence with its independent return key. Bare EOF is failure.
+priv fn stream_send(fd: std.os.Fd, tx: [u8], rx: [u8]) -> u64 needs { Sodium, std.sys.Net, std.sys.Poll, std.sys.Stdio } fails { std.sys.IoError } {
+    let data = std.bytes.Bytes.with_capacity(PAYLOAD)
+    let wire = Vec.filled<u8>(WIRE, 0)
+    let seq: u64 = 0
+    let total: u64 = 0
+    loop {
+        data.clear()
+        let n = std.sys.Stdio.read_in_max(mut data, PAYLOAD)?
+        encrypt_frame(mut wire, tx, seq, data)?
+        write_all(fd, wire[0..n+56], std.perf.now_ns() + IO_LIMIT)?
+        if n == 0 { break }
+        total += n
+        seq += 1
+    }
+    read_frame(fd, mut data, seq)?
+    if decrypt_frame(mut wire[0..PAYLOAD], rx, seq, data)? != 0 { fail refused() }
+    total
+}
+
+priv fn stream_receive(fd: std.os.Fd, tx: [u8], rx: [u8]) -> u64 needs { Sodium, std.sys.Net, std.sys.Poll, std.sys.Stdio } fails { std.sys.IoError } {
+    let data = std.bytes.Bytes.with_capacity(WIRE)
+    let plain = Vec.filled<u8>(WIRE, 0)
+    defer Sodium.clear(mut plain)
+    let seq: u64 = 0
+    let total: u64 = 0
+    loop {
+        read_frame(fd, mut data, seq)?
+        let n = decrypt_frame(mut plain[0..PAYLOAD], rx, seq, data)?
+        if n == 0 { break }
+        std.sys.Stdio.write_out(plain[0..n])?
+        total += n
+        seq += 1
+    }
+    encrypt_frame(mut plain, tx, seq, "")?
+    write_all(fd, plain[0..56], std.perf.now_ns() + IO_LIMIT)?
+    total
+}

@@ -69,7 +69,7 @@ Existing network
 
 Tandem
   Login / Pair    --->  HTTPS /account      --->  Relay server
-  Remote desktop  --->  Screen Sharing / RDP
+  TCP / Desktop   --->  TDP2 encrypted link --->  LAN TCP > optional UDP > TCP relay
   AI control      --->  ~/.tandem/agent.sock
   *.tandem        --->  Local HTTP gateway  --->  Peer device (planned)
 ```
@@ -78,7 +78,7 @@ Tandem
 | --- | --- |
 | TUN, system proxy, routes, global DNS, `hosts` | Untouched |
 | Login & pairing | Sends HTTPS `POST /account` to Relay, max 768 B, no app payloads |
-| Remote desktop | Hands off to macOS Screen Sharing or Windows RDP after verification |
+| Remote desktop | The Devices panel launches macOS Screen Sharing or Windows RDP on a loopback port backed by an encrypted tunnel |
 | AI control | Uses local `~/.tandem/agent.sock` only, off by default, no TCP port |
 | Custom domains | Planned `*.tandem` split DNS and local HTTP gateway, leaving `.local` alone |
 
@@ -145,11 +145,12 @@ Not yet measured: live cross-network TCP/UDP/TLS throughput, GUI idle CPU/memory
 | `.tandem` domain board, prefix rewrite & preview | Live (DNS & forwarding planned) |
 | macOS Screen Sharing handoff | Live |
 | Windows Remote Desktop handoff (`mstsc.exe`) | Experimental |
-| Traffic log (last 128 account calls, no payloads) | Live |
+| Traffic log (last 128 account calls and successful transfers, no payloads) | Live |
 | AI Control RPC (macOS / Linux) | Live (Windows planned) |
 | macOS auto-updater (system `curl`, no `gh`) | Live |
 | Docker `tandem-relay` & on-demand `tandem-web` | Live |
-| Data relay / Split DNS / HTTP forwarding | Planned |
+| [Device transport](SELF_HOSTING.md#设备间传输) | Experimental desktop and CLI support for address exchange, UDP hole punching, TCP relay and multiplexing |
+| Split DNS / domain-based HTTP forwarding | Planned |
 
 ---
 

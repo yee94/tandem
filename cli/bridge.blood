@@ -1,0 +1,121 @@
+namespace tandem
+
+priv const MATCH_LIMIT: u64 = 60000000000
+
+// The bridge only pairs two existing connections. It never dials a user target.
+priv fn join_bridge(fd: std.os.Fd, s: PeerSession, sk: [u8]) needs { Sodium, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    let challenge = std.bytes.Bytes.with_capacity(32)
+    read_exact(fd, mut challenge, 32, std.perf.now_ns() + HELLO_LIMIT)?
+    let role = if s.service != "" { if s.sending { "connect" } else { "share" } } else if s.sending { "send" } else { "receive" }
+    let scope = if !s.auto { "Tandem/bridge/v1" } else if s.udp_enabled { "TDP2/${s.service}" } else { "TDP2/${s.service}/tcp" }
+    let body = "$scope|${s.pin}|${s.mine}|${s.peer}|$role|${std.enc.hex_str(challenge)}"
+    send_box(fd, s.pin, signed(sk, body)?)?
+}
+
+priv struct BridgeParty { mine: str, peer: str, sending: bool, duplex: bool, scope: str, udp_enabled: bool }
+
+priv fn admit_bridge(root: str, fd: std.os.Fd) -> BridgeParty needs { Windows, std.sys.Fs, std.sys.Clock, Sodium, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    let nonce = Vec.filled<u8>(32, 0)
+    Sodium.random(mut nonce)
+    let until = std.perf.now_ns() + HELLO_LIMIT
+    write_all(fd, nonce, until)?
+    let box = read_box(fd, until)?
+    check_join(root, nonce, box, false)?
+}
+
+priv fn check_join(root: str, nonce: [u8], box: std.bytes.Bytes, auto: bool) -> BridgeParty needs { Windows, std.sys.Fs, std.sys.Clock, Sodium } fails { std.sys.IoError } {
+    let lock = lock_store(root)?
+    defer { std.sys.Fs.close(move lock) ?? () }
+    let seed = read_private("$root/identity", 32)?
+    defer Sodium.clear(mut seed)
+    let pk = Vec.filled<u8>(32, 0)
+    let sk = Vec.filled<u8>(64, 0)
+    defer Sodium.clear(mut sk)
+    if seed.len() != 32 || Sodium.derive(mut pk, mut sk, seed) != 0 { fail refused() }
+    let parts = open_box(sk, box.view_of()[4..box.len()])?.split("|")
+    if parts.len() != 7 || parts[1] != std.enc.hex_str(pk) || parts[5] != std.enc.hex_str(nonce) { fail refused() }
+    let service = parts[0].clone()
+    let udp_enabled = true
+    if auto {
+        let scope = parts[0].split("/")
+        udp_enabled = scope.len() == 2
+        if (!udp_enabled && (scope.len() != 3 || scope[2] != "tcp")) || scope[0] != "TDP2" { fail refused() }
+        let _ = local_port(scope[1])?
+        service = scope[1].clone()
+    } else if parts[0] != "Tandem/bridge/v1" { fail refused() }
+    let duplex = parts[4] == "connect" || parts[4] == "share"
+    if !valid_card(parts[2]) || !valid_card(parts[3]) || parts[2] == parts[3] || (!duplex && parts[4] != "send" && parts[4] != "receive") { fail refused() }
+    let body = "${parts[0]}|${parts[1]}|${parts[2]}|${parts[3]}|${parts[4]}|${parts[5]}"
+    if !authentic(parts[2][4..68], body, parts[6]) { fail refused() }
+    let rows = registry(root)?
+    let .Some(account) = owner(rows, parts[2]) else { fail refused() }
+    if owner(rows, parts[3]) != .Some(account.clone()) { fail refused() }
+    let now = std.sys.Clock.wall().ns
+    let intent = Intent { account, mine: parts[2].clone(), peer: parts[3].clone(), op: "relay", issued: now }
+    if signal_state(root, rows, intent, now)? != "ready" { fail refused() }
+    if auto && !duplex { fail refused() }
+    BridgeParty { mine: parts[2].clone(), peer: parts[3].clone(), sending: parts[4] == "send" || parts[4] == "connect", duplex, scope: move service, udp_enabled }
+}
+
+priv fn pipe_records(source: std.os.Fd, sink: std.os.Fd, duplex: bool) needs { Sodium, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    let until = std.perf.now_ns() + IO_LIMIT
+    for _round in 0..2u64 {
+        let a = read_box(source, until)?
+        let b = read_box(sink, until)?
+        write_all(source, b, until)?
+        write_all(sink, a, until)?
+    }
+    if duplex { let _ = pump(source, sink, "", "")?; return }
+    let packet = std.bytes.Bytes.with_capacity(WIRE)
+    let seq: u64 = 0
+    loop {
+        read_frame(source, mut packet, seq)?
+        write_all(sink, packet, std.perf.now_ns() + IO_LIMIT)?
+        if packet.len() == 56 { break }
+        seq += 1
+    }
+    read_frame(sink, mut packet, seq)?
+    if packet.len() != 56 { fail refused() }
+    write_all(source, packet, std.perf.now_ns() + IO_LIMIT)?
+}
+
+// Wait for a peer or for the first connection to close after a successful direct dial.
+priv fn listener_ready(listener: std.os.Fd, other: std.os.Fd, until: u64) -> bool needs { std.sys.Poll } fails { std.sys.IoError } {
+    let poll = std.sys.Poll.open()?
+    defer { std.sys.Poll.close(mut poll) ?? () }
+    let read = std.sys.Interest.of(.Readable)
+    std.sys.Poll.register_fd(mut poll, listener.borrow(), std.sys.Token { raw: 1 }, read)?
+    std.sys.Poll.register_fd(mut poll, other.borrow(), std.sys.Token { raw: 2 }, read)?
+    let events = Vec.new<std.sys.PollEvent>()
+    let now = std.perf.now_ns()
+    if now >= until || std.sys.Poll.wait(mut poll, mut events, .Some(until - now))? == 0 { fail refused() }
+    for event in events { if event.token.raw == 1 { return true } }
+    false
+}
+
+priv fn bridge_pair(root: str, listener: std.os.Fd, first: std.os.Fd) needs { Windows, std.sys.Fs, std.sys.Clock, Sodium, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    let a = admit_bridge(root, first)?
+    let until = std.perf.now_ns() + MATCH_LIMIT
+    while listener_ready(listener, first, until)? {
+        let second = std.sys.Net.accept_nonblocking(listener)?
+        defer std.sys.Net.close_quiet(move second)
+        let .Ok(b) = try admit_bridge(root, second) else { continue }
+        if a.mine != b.peer || b.mine != a.peer || a.sending == b.sending || a.duplex != b.duplex { continue }
+        write_all(first, "1", until)?
+        write_all(second, "1", until)?
+        if a.sending { pipe_records(first, second, a.duplex)? } else { pipe_records(second, first, a.duplex)? }
+        return
+    }
+}
+
+priv fn bridge(addr: str) -> u8 needs { Windows, std.sys.Env, std.sys.Fs, std.sys.Clock, Sodium, std.sys.Net, std.sys.Poll, std.sys.Stdio } fails { std.sys.IoError } {
+    let .Some(root) = std.sys.Env.var("TANDEM_SERVER_DIR") else { fail refused() }
+    let listener = std.sys.Net.listen(endpoint(addr)?, std.sys.ListenOptions { backlog: 16 })?
+    defer std.sys.Net.close_quiet(move listener)
+    std.sys.Stdio.eprintln("bridge listening")
+    loop {
+        let first = std.sys.Net.accept_nonblocking(listener)?
+        defer std.sys.Net.close_quiet(move first)
+        if (try bridge_pair(root, listener, first)).is_err() { std.sys.Stdio.eprintln("bridge session rejected or interrupted") }
+    }
+}

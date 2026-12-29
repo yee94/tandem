@@ -28,6 +28,7 @@ pub enum NavTab {
 @derive(Eq, Show)
 pub enum ActiveModal {
     None
+    Link { pub card: PairCard }
     PairDrawer
     DomainDrawer
     RemoveDomain
@@ -70,6 +71,7 @@ pub enum PendingAction {
 }
 
 pub enum Msg {
+    Link(LinkMsg)
     ScanDevices
     DevicesPage(u64)
     PairDevice(PairCard)
@@ -83,6 +85,7 @@ pub enum Msg {
     Noop
     ToggleAgent
     ToggleMenu
+    ToggleUdp
     Domain(DomainMsg)
     JoinHelp
     SelfHost
@@ -125,6 +128,10 @@ pub enum Msg {
 }
 
 pub struct AppState {
+    pub sharing: LinkJob = LinkJob {}
+    pub access: LinkJob = LinkJob {}
+    pub service_port: str = ""
+    pub bind_port: str = ""
     pub credential: str = ""
     pub directory: Vec<AccountDevice> = []
     pub directory_ready: bool = false
@@ -133,6 +140,7 @@ pub struct AppState {
     pub scanning: bool = false
     pub agent_enabled: bool = false
     pub menu_enabled: bool = true
+    pub udp_enabled: bool = true
     pub agent_copied: bool = false
     pub light_art: Artwork = Artwork {}
     pub dark_art: Artwork = Artwork {}
@@ -190,9 +198,11 @@ pub fn is_local_card(identity: Option<PairCard>, raw: str) -> bool {
 pub fn reduce(mut s: AppState, move msg: Msg, mut _cmds: ui.Cmds<Msg>) {
     match move msg {
         .Noop => ()
+        .Link(event) => update_link(mut s, move event)
         .ToggleMenu => {
             if std.os.macos() && s.nav is .Settings { s.menu_enabled = !s.menu_enabled }
         }
+        .ToggleUdp => { if s.nav is .Settings { s.udp_enabled = !s.udp_enabled } }
         .CopyAgent => {
             if s.nav is .Settings && s.account.is_some() && s.agent_enabled { s.pending = .CopyAgent }
         }
@@ -221,7 +231,11 @@ pub fn reduce(mut s: AppState, move msg: Msg, mut _cmds: ui.Cmds<Msg>) {
         }
         .CheckDevice(card) => { s.pending = .CheckPeer { card: card.raw, host: card.host } }
         .ConnectDevice(card) => {
-            if has_paired_card(s.peers, card.raw) { s.pending = .OpenDesktop { card: card.raw, host: card.host } }
+            if has_paired_card(s.peers, card.raw) && s.account.is_some() {
+                s.service_port = ""
+                s.bind_port = ""
+                s.modal = .Link { card: move card }
+            }
         }
         .ForgetDevice(card) => { s.modal = .ConfirmForget { card: move card } }
         .RevokeDevice(card) => { s.modal = .ConfirmRevoke { card: move card } }

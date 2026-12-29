@@ -1,0 +1,44 @@
+namespace transport
+
+// A fixed 20-byte entry carries two LE 64-bit words and a LE port. Encode
+// IPv4 as mapped IPv6 so a dual-stack socket can use either family.
+pub const ADDRESS: u64 = 20
+priv const MAPPED: u64 = 0x0000ffff00000000
+
+pub fn local_ip(ip: std.sys.Ipv4Addr) -> bool {
+    let o = ip.octets()
+    o[0] == 10 || (o[0] == 172 && o[1] >= 16 && o[1] <= 31) || (o[0] == 192 && o[1] == 168)
+}
+
+pub fn put_address(mut b: std.bytes.Bytes, addr: std.sys.SocketAddr) {
+    match addr {
+        .V4 { ip, .. } => { b.push_u64_le(0); b.push_u64_le(MAPPED + ip.addr.to_u64()) }
+        .V6 { ip, .. } => { b.push_u64_le(ip.hi); b.push_u64_le(ip.lo) }
+    }
+    b.push_u32_le(addr.port().to_u32())
+}
+
+pub fn candidate(bytes: [u8], dual: bool) -> Option<std.sys.SocketAddr> {
+    if bytes.len != ADDRESS { return .None }
+    let hi = std.bytes.load_u64_le(bytes, 0)
+    let lo = std.bytes.load_u64_le(bytes, 8)
+    let p = std.bytes.load_u32_le(bytes, 16)
+    if p < 1024 || p > 65535 { return .None }
+    if hi == 0 && lo >= MAPPED && lo-MAPPED <= 0xffffffff {
+        let ip = std.sys.Ipv4Addr { addr: (lo-MAPPED).to_u32() }
+        let first = ip.octets()[0]
+        if first == 0 || first == 127 || first >= 224 || (first == 169 && ip.octets()[1] == 254) { return .None }
+        if !dual { return .Some(.V4 { ip, port: p.to_u16() }) }
+    } else if !dual || hi == 0 || hi >= 0xfe80000000000000 { return .None }
+    .Some(.V6 { ip: std.sys.Ipv6Addr { hi, lo }, port: p.to_u16() })
+}
+
+test "address negotiation accepts IPv4 and global IPv6 but excludes loopback and multicast" {
+    for text in ["192.168.1.8:12001", "[2001:db8::1]:30000", "127.0.0.1:12345", "[::1]:30000", "[ff02::1]:5000"] {
+        let .Ok(addr) = try std.sys.SocketAddr.parse(text) else { assert false; return }
+        let b = std.bytes.Bytes.with_capacity(ADDRESS)
+        put_address(mut b, addr)
+        assert (candidate(b, true).is_some() == (text.starts_with("192") || text.starts_with("[2001")))
+        assert (candidate(b, false).is_some() == text.starts_with("192"))
+    }
+}

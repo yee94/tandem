@@ -92,3 +92,11 @@ test "traffic has honest empty filters, timestamps, rates and explicit clear con
     reduce(mut s, .ConfirmClearTraffic, mut cmds)
     assert s.pending == .Traffic { clear: true }
 }
+
+test "traffic panel filters UDP separately from ordinary direct and LAN records" {
+    let parsed = provide { TrafficClock } {
+        parse_traffic("123 transfer direct 1 2 100 ok\n124 transfer udp 123 456 1000000 ok\n125 transfer lan 3 4 200 ok\n126 transfer relay 5 6 300 ok")
+    }
+    let .Some(rows) = parsed else { assert false; return }
+    check_udp_filter(rows)
+}

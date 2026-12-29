@@ -15,7 +15,9 @@ RUN set -eu; \
     echo "$sha  /tmp/blood.tar.gz" | sha256sum -c -; \
     mkdir /opt/blood; tar -xzf /tmp/blood.tar.gz -C /opt/blood; rm /tmp/blood.tar.gz
 FROM toolchain AS build
-RUN sed -i 's/^    members:.*/    members: ["cli", "routes"]/' workspace.blood
+RUN sed -i 's/^    members:.*/    members: ["cli", "routes", "transport", "lab\/record"]/' workspace.blood
+COPY transport/ transport/
+COPY lab/record/ lab/record/
 COPY cli/ cli/
 COPY routes/ routes/
 RUN mkdir /out && /opt/blood/blood build tandem.app.main -o /out/tandem \
