@@ -42,6 +42,7 @@ pub enum ActiveModal {
 
 @derive(Eq, Show)
 pub enum PendingAction {
+    CheckUpdate
     None
     RefreshAll
     Domains { pub args: Vec<str> }
@@ -65,6 +66,7 @@ pub enum PendingAction {
 }
 
 pub enum Msg {
+    CheckUpdate
     Noop
     Domain(DomainMsg)
     JoinHelp
@@ -169,6 +171,7 @@ pub fn reduce(mut s: AppState, move msg: Msg, mut _cmds: ui.Cmds<Msg>) {
             s.modal = .None
             s.pending = .OpenDeployment
         }
+        .CheckUpdate => { s.pending = .CheckUpdate }
         .CopyServer => { if !s.server.saved.is_empty() { s.pending = .CopyServer } }
         .ApplyServer => {
             if s.nav is .Settings && parse_login_input(s.login_input.value) is .Ok(_) { s.modal = .ChangeServer }
@@ -587,7 +590,7 @@ pub fn execute_cli_action(mut s: AppState, move action: PendingAction) needs { s
         .LoadSettings => load_settings(mut s)
         .ApplyServer { url, pin } => apply_server(mut s, url, pin)
         .Traffic { clear } => load_traffic(mut s, clear)
-        .OpenDeployment | .CopyServer | .CopyDomain { .. } | .CopyIdentity { .. } | .PasteIntoLoginField | .PasteIntoPairField => {
+        .OpenDeployment | .CheckUpdate | .CopyServer | .CopyDomain { .. } | .CopyIdentity { .. } | .PasteIntoLoginField | .PasteIntoPairField => {
             s.busy_label = ""
         }
         .Inbox => {

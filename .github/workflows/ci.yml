@@ -36,3 +36,31 @@ jobs:
           path: build/Tandem-Windows-x64.zip*
           if-no-files-found: error
           retention-days: 14
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-26, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: anomalyco/blood/.github/actions/setup-blood@5e39bf1df33b6f948a10ad29dc8060682bf0233d # v0.0.26
+      - name: Install libsodium (macOS)
+        if: runner.os == 'macOS'
+        run: test -f /opt/homebrew/lib/libsodium.a || brew install libsodium
+      - name: Install libsodium (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libsodium-dev clang
+      - run: sh scripts/test.sh
+      - uses: actions/upload-artifact@v4
+        if: runner.os == 'macOS'
+        with:
+          name: Tandem-macOS-arm64
+          path: build/Tandem-macOS-arm64.zip*
+          if-no-files-found: error
+          retention-days: 14

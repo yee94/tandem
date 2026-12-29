@@ -79,6 +79,12 @@ priv fn draw_settings(s: AppState, t: shadcn.Theme, sc: SemanticColors, mut v: u
         v.scroll("scroll", ui.Box.fill()) { mut v =>
             v.col("body", ui.Box { h: .Hug, gap: 16.0, pad: ui.Insets.xy(0.0, 14.0) }) { mut v =>
                 draw_feedback_strip(s, t, sc, mut v)
+                if std.os.macos() {
+                    v.row("updates", ui.Box { h: .Hug, style: group, align: .Center }) { mut v =>
+                        shadcn.para(mut v, "name", "启动时自动检查新版本", t, 14.0, ui.FACE_MEDIUM, t.foreground)
+                        shadcn.button(mut v, "check", "检查更新", shadcn.ButtonProps { variant: .Secondary, size: .Sm }, t, .CheckUpdate)
+                    }
+                }
                 v.col("server", ui.Box { h: .Hug, gap: 14.0, style: group }) { mut v =>
                     v.row("head", ui.Box { h: .Hug, gap: 9.0, align: .Center }) { mut v =>
                         shadcn.icon(mut v, "icon", "server.rack", 18.0, t.primary)

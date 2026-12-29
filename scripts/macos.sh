@@ -4,7 +4,11 @@ cd "$(dirname "$0")/.."
 app=build/Tandem.app
 bin=$app/Contents/MacOS
 resources=$app/Contents/Resources
-mkdir -p "$bin" "$resources"
+helper=$app/Contents/Helpers/Updater.app
+mkdir -p "$bin" "$resources" "$helper/Contents/MacOS"
+install -m 644 scripts/Updater.plist "$helper/Contents/Info.plist"
+install -m 755 build/updater "$helper/Contents/MacOS/updater"
+codesign --force -s - -o runtime "$helper"
 install -m 644 scripts/Info.plist "$app/Contents/Info.plist"
 install -m 644 assets/Tandem.icns "$resources/Tandem.icns"
 install -m 644 assets/app-icon.svg "$resources/app-icon.svg"
@@ -24,4 +28,4 @@ for name in tandem-ui tandem; do
 done
 codesign --force -s - -o runtime "$app"
 codesign --verify --deep --strict "$app"
-ditto -c -k --keepParent "$app" build/Tandem-macOS-arm64.zip
+sh scripts/archive.sh

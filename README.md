@@ -27,6 +27,12 @@ Tandem 让同一台账号服务器上的同一账号设备互相发出配对邀�
 
 Windows 客户端使用系统 `curl.exe` 和 `mstsc.exe`。Tandem 不会启用远程桌面、修改防火墙或代填凭据。RDP 与 Mac 屏幕共享协议不同，配对成功不保证两端能互连。
 
+## Mac 自动更新
+
+Tandem 启动时会在后台检查 [GitHub 正式版](https://github.com/yee94/tandem/releases/latest)，也可以在「设置」中点「检查更新」。发现新版本后，确认下载并安装，退出再打开即可使用新版。首次安装以及从不带更新助手的旧版升级，需要手动下载 ZIP 并解压到可写目录。
+
+更新使用 macOS 自带的 curl 匿名下载，无需登录 GitHub 或安装额外工具。无法连接时，自动检查会安静退出，手动检查会显示提示。
+
 ## 构建
 
 Windows x64 需要 [Blood 0.0.26 的 Windows 工具链](https://github.com/anomalyco/blood/blob/v0.0.26/docs/windows-bootstrap.md)、PowerShell 7.3+ 和 vcpkg。在仓库根目录运行 `pwsh -File scripts/windows.ps1 -VcpkgRoot C:\vcpkg`，将路径换成实际安装目录。脚本构建静态 libsodium，运行测试并生成 `build/Tandem-Windows-x64.zip` 和校验文件。

@@ -24,6 +24,7 @@ fi
     blood build lab.main -o "$root/build/tandem-lab"
 )
 if [ "$(uname -s)" = Darwin ]; then
+    blood build updater.main -o build/updater
     (
         cd desktop
         blood build tandem_ui.main -o "$root/build/tandem-ui"

@@ -1,0 +1,147 @@
+namespace updater
+
+priv const RELEASES: str = "https://github.com/yee94/tandem/releases"
+priv const ZIP: str = "Tandem-macOS-arm64.zip"
+priv const REQUIREMENT: str = "anchor apple generic and identifier \"dev.yee94.tandem\" and certificate leaf[subject.OU] = \"6W97S9B7CZ\" and certificate leaf[field.1.2.840.113635.100.6.1.13] exists"
+
+priv extern service Darwin {
+    fn rename(old: std.ffi.CStr, new: std.ffi.CStr, flags: u32) -> i32 = "renamex_np"
+}
+
+priv fn swap_apps(old: str, new: str) -> bool needs { Darwin } {
+    provide { std.mem.Arena } {
+        let a = std.ffi.CStr.from_str(old) catch { std.Malformed { .. } => return false }
+        let b = std.ffi.CStr.from_str(new) catch { std.Malformed { .. } => return false }
+        Darwin.rename(a, b, 2u32) == 0 // RENAME_SWAP, both directories stay on the same volume.
+    }
+}
+
+priv fn run(path: str, move args: Vec<str>) -> Option<str> needs { std.sys.Process } {
+    let cmd = std.sys.command(path)
+    cmd.args = move args
+    cmd.timeout_ns = 180_000_000_000u64
+    let result: Option<std.sys.Output> = try std.sys.Process.run(cmd)
+    let .Some(out) = result else { return .None }
+    .Some(out.stdout.trim())
+}
+
+priv fn dialog(text: str, confirm: bool) -> bool needs { std.sys.Process } {
+    let buttons = if confirm { "buttons {\"稍后\", \"下载并安装\"} default button 2 cancel button 1" } else { "buttons {\"好\"} default button 1" }
+    run("/usr/bin/osascript", ["-e", "on run argv", "-e", "display dialog (item 1 of argv) with title \"Tandem\" $buttons", "-e", "end run", text.clone()]).is_some()
+}
+
+priv fn version(app: str) -> str needs { std.sys.Process } {
+    run("/usr/bin/plutil", ["-extract", "CFBundleShortVersionString", "raw", "$app/Contents/Info.plist"]) ?? ""
+}
+
+priv fn newer(current: str, next: str) -> Option<bool> {
+    if next.contains("-") || next.contains("+") { return .None }
+    let old: Option<semver.Version> = try semver.Version.parse(current)
+    let candidate: Option<semver.Version> = try semver.Version.parse(next)
+    let .Some(a) = old else { return .None }
+    let .Some(b) = candidate else { return .None }
+    .Some(a.cmp_precedence(b) == .Less)
+}
+
+priv struct Release {
+    version: str
+    digest: str
+}
+
+priv fn parse_release(raw: str) -> Option<Release> {
+    let fields = raw.split("\t")
+    if fields.len() != 2 || !fields[1].starts_with("sha256:") || fields[1].len() != 71 { return .None }
+    for i in 7u64..71u64 {
+        let c = fields[1].byte(i)
+        if !(c >= 48 && c <= 57 || c >= 97 && c <= 102) { return .None }
+    }
+    .Some(Release { version: fields[0].clone(), digest: fields[1].clone() })
+}
+
+priv fn trusted(app: str) -> bool needs { std.sys.Process } {
+    run("/usr/bin/codesign", ["--verify", "--deep", "--strict", "-R", "=$REQUIREMENT", app.clone()]).is_some() &&
+        run("/usr/sbin/spctl", ["--assess", "--type", "execute", app.clone()]).is_some()
+}
+
+priv fn download(url: str, output: str, limit: u64, seconds: u64) -> Option<str> needs { std.sys.Process } {
+    run("/usr/bin/curl", [
+        "-q", "--fail", "--silent", "--location", "--max-redirs", "5",
+        "--proto", "=https", "--proto-redir", "=https", "--connect-timeout", "8",
+        "--max-time", "$seconds", "--max-filesize", "$limit", "--output", output.clone(), url.clone()
+    ])
+}
+
+priv fn install(app: str, current: str, release: Release) -> bool needs { std.sys.Process, Darwin } {
+    let parent = std.path.parent(app) ?? ""
+    if !parent.starts_with("/") { return false }
+    let .Some(dir) = run("/usr/bin/mktemp", ["-d", "$parent/.tandem.XXXXXXXX"]) else { return false }
+    if !dir.starts_with("$parent/.tandem.") { return false }
+    defer { let _ = run("/bin/rm", ["-rf", dir.clone()]) }
+    let zip = "$dir/$ZIP"
+    let staged = "$dir/Tandem.app"
+    if download("$RELEASES/download/v${release.version}/$ZIP", zip, 134217728, 150).is_none() { return false }
+    let .Some(hash) = run("/usr/bin/shasum", ["-a", "256", zip.clone()]) else { return false }
+    if "sha256:${hash.split(" ")[0]}" != release.digest { return false }
+    if run("/usr/bin/ditto", ["-x", "-k", zip, dir.clone()]).is_none() { return false }
+    if !trusted(staged) || version(staged) != release.version || version(app) != current { return false }
+    swap_apps(app, staged)
+}
+
+priv fn check(app: str, manual: bool) -> u8 needs { std.sys.Process, Darwin } {
+    let current = version(app)
+    if download("$RELEASES/latest/download/macos.tsv", "-", 256, 15) is .Some(raw) {
+        if parse_release(raw) is .Some(release) { return offer(app, current, release, manual) }
+    }
+    if manual { let _ = dialog("无法读取最新正式版。请检查网络或稍后重试。", false) }
+    1
+}
+
+priv fn offer(app: str, current: str, release: Release, manual: bool) -> u8 needs { std.sys.Process, Darwin } {
+    let next = release.version
+    let .Some(available) = newer(current, next) else {
+        if manual { let _ = dialog("版本信息无效，无法检查更新。", false) }
+        return 1
+    }
+    if !available {
+        if manual { let _ = dialog("Tandem $current 已是最新版本。", false) }
+        return 0
+    }
+    if !dialog("发现 Tandem $next（当前为 $current）。安装后请退出并重新打开应用。", true) { return 0 }
+    if install(app, current, release) {
+        let _ = dialog("已安装 Tandem $next，请退出并重新打开应用。", false)
+        return 0
+    }
+    let _ = dialog("更新失败，已保留当前版本。请检查网络、安装目录写入权限和发布包签名。", false)
+    1
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.SystemProcess, std.sys.SystemEnv, Darwin } {
+        let path = std.sys.Process.self_path() ?? ""
+        let suffix = "/Contents/Helpers/Updater.app/Contents/MacOS/updater"
+        if !path.ends_with(suffix) { return 1 }
+        let parts = path.split(suffix)
+        if parts.len() != 2 || !parts[0].ends_with(".app") { return 1 }
+        let app = parts[0].clone()
+        let args = std.os.args()
+        if args.len() == 1 && args[0] == "verify" { return if trusted(app) { 0u8 } else { 1u8 } }
+        check(app, args.len() == 1 && args[0] == "manual")
+    }
+}
+
+test "only newer stable releases can be installed" {
+    assert newer("0.1.9", "0.1.10") == .Some(true)
+    assert newer("1.0.0", "1.0.0") == .Some(false)
+    assert newer("1.0.0", "0.9.9") == .Some(false)
+    for bad in ["2.0.0-rc.1", "2.0.0+local", "../../other", "v2", "02.0.0"] {
+        assert newer("1.0.0", bad).is_none()
+    }
+}
+
+test "reject missing, duplicate or malformed asset digests" {
+    let digest = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    assert parse_release("1.2.3\t$digest").is_some()
+    assert parse_release("1.2.3").is_none()
+    assert parse_release("1.2.3\t$digest\t$digest").is_none()
+    assert parse_release("1.2.3\tsha256:bad").is_none()
+}

@@ -1,0 +1,7 @@
+Package {
+    name: "updater"
+    entry: "updater.main"
+    caps: [.Process, .Env]
+    deps: [Dep { name: "semver", source: .Blood, caps: [] }]
+    ffi: Ffi { symbols: ["renamex_np"] }
+}

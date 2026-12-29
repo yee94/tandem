@@ -4,7 +4,7 @@ cd "$(dirname "$0")/.."
 export PATH="$HOME/.blood/bin:$PATH"
 sh scripts/build.sh
 set -- cli routes
-if [ "$(uname -s)" = Darwin ]; then set -- "$@" desktop; fi
+if [ "$(uname -s)" = Darwin ]; then set -- "$@" desktop updater; fi
 blood check "$@"
 blood lint "$@"
 blood test --release "$@"
@@ -17,6 +17,9 @@ blood test --release "$@"
 build/tandem demo
 if [ "$(uname -s)" = Darwin ]; then
     bin=build/Tandem.app/Contents/MacOS
+    updater=build/Tandem.app/Contents/Helpers/Updater.app/Contents/MacOS/updater
+    test -x "$updater"
+    if "$updater" verify; then echo 'Updater accepted an ad hoc signature' >&2; exit 1; fi
     test ! -e "$bin/tandem-lab"
     test ! -e "$bin/tandem-relay"
     help=$("$bin/tandem" help)

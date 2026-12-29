@@ -41,6 +41,19 @@ priv fn take_pending(mut s: AppState) -> PendingAction {
     std.mem.replace(mut s.pending, .None)
 }
 
+priv fn check_update(manual: bool) -> bool needs { std.sys.Process } {
+    if !std.os.macos() { return false }
+    let exe = std.sys.Process.self_path() ?? ""
+    let bin = std.path.parent(exe) ?? ""
+    if !bin.ends_with(".app/Contents/MacOS") { return false }
+    let contents = std.path.parent(bin) ?? ""
+    let cmd = std.sys.command("/usr/bin/open")
+    cmd.args = ["-g", "$contents/Helpers/Updater.app", "--args", if manual { "manual" } else { "auto" }]
+    cmd.timeout_ns = 3_000_000_000u64
+    let launched: Option<std.sys.Output> = try std.sys.Process.run(cmd)
+    launched.is_some()
+}
+
 priv fn flush_pending(
     mut r: ui.app.Runner<ui.app.Main, Msg>,
     mut s: AppState,
@@ -49,6 +62,10 @@ priv fn flush_pending(
     match move action {
         .OpenDeployment => { open_deployment(mut s); true }
         .None => false
+        .CheckUpdate => {
+            if !check_update(true) { s.notice = .Some(Notice { tone: .Warn, title: "无法启动更新检查", detail: "请从完整的 Tandem.app 打开。" }) }
+            true
+        }
         .CopyServer => {
             let copied = false
             let _ = r.with_window(ui.app.MAIN) { mut w => copied = w.clipboard_write(s.server.saved) }
@@ -112,6 +129,7 @@ priv fn run_desktop() -> u8 needs { ui.WindowHost, std.sys.Process, std.sys.Fs, 
     let glass_dark = state.theme is .Dark
     state.light_art = attach_art(mut r, false)
     state.dark_art = attach_art(mut r, true)
+    let _ = check_update(false)
 
     while r.next(
         mut state,

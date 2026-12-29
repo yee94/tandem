@@ -4,7 +4,7 @@
 
 ## Mac 与 Linux x86_64 跨机测试
 
-测试版本为 `5665e08`。Mac 使用 Apple M4 Pro、macOS 27.3 ARM64 和应用包内的 CLI。Linux 使用 AMD EPYC 9754、Linux x86_64、glibc 2.38、Clang 17 和静态链接的 libsodium 1.0.23。Linux 原生构建通过 8 项 CLI 测试和 18 项合成帧测试，libsodium 另有 103 项测试通过。Linux 客户端从压缩包解压并校验后参与了配对。
+测试版本为 `bbd8c9a`。Mac 使用 Apple M4 Pro、macOS 27.3 ARM64 和应用包内的 CLI。Linux 使用 AMD EPYC 9754、Linux x86_64、glibc 2.38、Clang 17 和静态链接的 libsodium 1.0.23。Linux 原生构建通过 8 项 CLI 测试和 18 项合成帧测试，libsodium 另有 103 项测试通过。Linux 客户端从压缩包解压并校验后参与了配对。
 
 Linux 上的临时 HTTPS 服务只在回环地址接收账号请求，调用同一版本的 `authority.cgi`。Mac 经已建立的 SSH 连接访问该 HTTPS 服务。Linux 客户端直接访问同一服务。两端分别验证 TLS 证书和 Tandem 服务端公钥。测试使用独立的设备身份和注册表。
 
