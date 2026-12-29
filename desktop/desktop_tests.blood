@@ -283,6 +283,7 @@ test "discovered account devices open access without confirmation" {
     assert s.peers.len() == 1
     reduce(mut s, .ConnectDevice(s.peers[0].clone()), mut cmds)
     assert s.modal is .Access { .. }
+    assert take_pending(mut s) == .Domains { args: ["domain", "list"] }
     s.modal = .None
     // 复制成功与失败反馈
     apply_copy_result(mut s, true)

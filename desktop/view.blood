@@ -836,7 +836,7 @@ priv fn draw_logged_in_workspace(s: AppState, t: shadcn.Theme, sc: SemanticColor
 
 /// 模态弹层集合（全部基于 shadcn.dialog / shadcn.alert_dialog / shadcn.sheet，低对比无粗框）。
 priv fn draw_modals(s: AppState, t: shadcn.Theme, sc: SemanticColors, mut v: ui.View<Msg>) {
-    draw_links(s, t, mut v)
+    draw_links(s, t, sc, mut v)
     if s.account.is_some() { draw_domain_editor(s, t, sc, mut v) }
     draw_server_modals(s, t, sc, mut v)
     shadcn.alert_dialog(mut v, "clear_traffic", s.modal is .ClearTraffic, t, .CloseModal) { mut v =>

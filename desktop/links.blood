@@ -2,6 +2,9 @@ namespace tandem_ui
 
 pub enum LinkMsg {
     Copy
+    Assign
+    EditService(str)
+    ReloadServices
     Service(str)
     Bind(str)
     Web(bool)
@@ -24,11 +27,46 @@ priv fn valid_link_port(value: str) -> bool {
     n > 0 && n <= 65535 && "$n" == value
 }
 
+priv fn device_port(s: AppState, card: PairCard) -> str {
+    if !s.access.active || s.access.peer != card.raw || s.access.args.get_cloned(1) != .Some("access") { return "" }
+    let port = s.access.args.get_cloned(3) ?? ""
+    if valid_link_port(port) { port.clone() } else { "" }
+}
+
+priv fn open_service_editor(mut s: AppState, card: PairCard, id: str) {
+    if !s.domains.problem.is_empty() { return }
+    let edit: Option<u64> = .None
+    if !id.is_empty() {
+        for i in 0..s.domains.rows.len() {
+            let row = s.domains.rows[i]
+            if row.id == id && row.device.raw == card.raw { edit = .Some(i); break }
+        }
+        if edit.is_none() { return }
+    }
+    s.nav = .Domains
+    s.notice = .None
+    if s.domains.remote_only { s.pending = .Domains { args: ["domain", "list"] } }
+    s.domains.remote_only = false
+    update_domain(mut s,.ClearSearch)
+    if edit is .Some(i) {
+        s.domains.page = i / DOMAINS_PER_PAGE
+        update_domain(mut s,.Edit(i))
+    } else {
+        let port = device_port(s,card)
+        update_domain(mut s,.New)
+        update_domain(mut s,.Select(card.clone()))
+        if !port.is_empty() { s.domains.draft.url.set("http://127.0.0.1:$port") }
+    }
+}
+
 priv fn update_link(mut s: AppState, move event: LinkMsg) {
     if s.modal is .Access { card } {
         if s.account.is_none() || !has_account_device(s.peers, card.raw) { return }
         let domain = "${std.text.lower(card.host)}.tandem"
         if event is .Copy { s.pending = .CopyDomain { name: domain } }
+        else if event is .Assign { open_service_editor(mut s, card.clone(), "") }
+        else if event is .EditService(id) { open_service_editor(mut s, card.clone(), id) }
+        else if event is .ReloadServices { s.pending = .Domains { args: ["domain", "list"] } }
         else if event is .Web(false) && std.os.macos() {
             s.pending = .OpenWeb { url: "http://$domain/" }
             s.modal = .None
@@ -37,7 +75,7 @@ priv fn update_link(mut s: AppState, move event: LinkMsg) {
     }
     let .Link { card } = s.modal else { return }
     match move event {
-        .Copy => {}
+        .Copy | .Assign | .EditService(_) | .ReloadServices => {}
         .Web(secure) => {
             if std.os.macos() && s.account.is_some() && has_account_device(s.peers, card.raw) && valid_link_port(s.service_port) {
                 let scheme = if secure { "https" } else { "http" }
@@ -123,20 +161,85 @@ priv fn link_row(job: LinkJob, t: shadcn.Theme, mut v: ui.View<Msg>) {
     }
 }
 
-priv fn draw_links(s: AppState, t: shadcn.Theme, mut v: ui.View<Msg>) {
-    shadcn.dialog(mut v, "access", s.modal is .Access { .. }, 388.0, t, .CloseModal) { mut v =>
+priv fn draw_access_service(row: DomainRow, t: shadcn.Theme, sc: SemanticColors, mut v: ui.View<Msg>) {
+    let style = v.style(ui.Style { hover_bg: .Some(sc.surface_hover), radius: 10.0, corners: .Rounded, pad: ui.Insets.xy(10.0,8.0) })
+    v.row(row.id, ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 10.0, style }) { mut v =>
+        v.on_click(.Link(.EditService(row.id.clone())))
+        v.describe(0u8,"编辑 ${row.service} ${row.name}")
+        shadcn.icon(mut v,"site","globe",18.0,t.primary)
+        v.col("info",ui.Box { w: .Fill, h: .Hug, gap: 3.0 }) { mut v =>
+            let title = v.style(ui.Style { font: t.font(14.0,ui.FACE_MEDIUM), color: .Some(t.foreground) })
+            let name = v.style(ui.Style { font: t.font(12.5,ui.FACE_REGULAR), color: .Some(t.muted_foreground) })
+            v.text_box("service",row.service,.Fill,.Hug,title)
+            v.text_box("domain",row.name,.Fill,.Hug,name)
+        }
+        if (try std.url.parse_view(row.target.url)) is .Ok(url) {
+            let port = url.port ?? (if url.scheme == "https" { 443u16 } else { 80u16 })
+            shadcn.text(mut v,"port",":$port",t,12.0,ui.FACE_MONO,t.muted_foreground)
+        }
+        shadcn.icon(mut v,"go","chevron.right",12.0,t.muted_foreground)
+    }
+}
+
+priv fn draw_access_services(s: AppState, card: PairCard, t: shadcn.Theme, sc: SemanticColors, mut v: ui.View<Msg>) {
+    if !s.domains.problem.is_empty() {
+        shadcn.button(mut v,"retry","服务列表加载失败，重试",shadcn.ButtonProps { variant: .Ghost, icon: "arrow.clockwise", full: true },t,.Link(.ReloadServices))
+        return
+    }
+    let indices = Vec.new<u64>()
+    for i in 0..s.domains.rows.len() {
+        if s.domains.rows[i].device.raw == card.raw { indices.push(i) }
+    }
+    let group = v.style(ui.Style { bg: .Some(sc.surface_soft), radius: 14.0, corners: .Rounded, pad: ui.Insets.all(4.0) })
+    if !indices.is_empty() {
+        v.row("section",ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween }) { mut v =>
+            shadcn.text(mut v,"label","服务与域名",t,14.0,ui.FACE_SEMIBOLD,t.foreground)
+            shadcn.text(mut v,"count","${indices.len()} 项",t,12.0,ui.FACE_REGULAR,t.muted_foreground)
+        }
+        let height = if indices.len() == 1 { 64.0f32 } else if indices.len() == 2 { 120.0f32 } else if indices.len() == 3 { 176.0f32 } else { 232.0f32 }
+        v.scroll("services",ui.Box { w: .Fill, h: .Fixed { pt: height }, style: group }) { mut v =>
+            v.col("list",ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+                for i in indices { draw_access_service(s.domains.rows[i],t,sc,mut v) }
+            }
+        }
+    }
+    let add = v.style(ui.Style { bg: .Some(sc.accent_soft), hover_bg: .Some(t.primary.scale_alpha(0.18)), radius: 12.0, corners: .Rounded, pad: ui.Insets.xy(14.0,13.0) })
+    v.row("assign",ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center, style: add }) { mut v =>
+        v.on_click(.Link(.Assign))
+        v.describe(0u8,"分配服务与域名")
+        shadcn.icon(mut v,"plus","plus",16.0,t.primary)
+        let label = v.style(ui.Style { font: t.font(14.0,ui.FACE_MEDIUM), color: .Some(t.primary) })
+        v.text_box("label","分配服务与域名",.Fill,.Hug,label)
+        let port = device_port(s,card)
+        if !port.is_empty() { shadcn.text(mut v,"port",":$port",t,12.0,ui.FACE_MONO,t.primary) }
+        shadcn.icon(mut v,"go","chevron.right",12.0,t.primary)
+    }
+}
+
+priv fn draw_links(s: AppState, t: shadcn.Theme, sc: SemanticColors, mut v: ui.View<Msg>) {
+    shadcn.dialog(mut v, "access", s.modal is .Access { .. }, 448.0, t, .CloseModal) { mut v =>
         if s.modal is .Access { card } {
             let domain = "${std.text.lower(card.host)}.tandem"
             let copied = s.domains.copied == domain
-            v.col("heading", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { right: 24.0 } }) { mut v =>
-                shadcn.dialog_header(mut v, "title", domain, "", t)
-            }
-            v.row("actions", ui.Box { w: .Fill, h: .Hug, gap: 10.0 }) { mut v =>
-                shadcn.button(mut v, "copy", if copied { "已复制" } else { "复制域名" }, shadcn.ButtonProps { full: true, variant: .Outline, icon: if copied { "checkmark" } else { "doc.on.doc" } }, t, .Link(.Copy))
-                if std.os.macos() {
-                    shadcn.button(mut v, "http", "打开 HTTP", shadcn.ButtonProps { full: true, icon: "globe" }, t, .Link(.Web(false)))
+            v.row("device",ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 16.0 }) { mut v =>
+                let tile = v.style(ui.Style { bg: .Some(sc.accent_soft), radius: 16.0, corners: .Rounded })
+                v.row("icon",ui.Box { w: .Fixed { pt: 58.0 }, h: .Fixed { pt: 58.0 }, align: .Center, justify: .Center, style: tile }) { mut v =>
+                    draw_device_illustration(mut v,"machine",card.host,34.0,t.foreground,t.muted_foreground,t.primary)
+                }
+                v.col("summary",ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+                    v.col("heading", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { right: 22.0 } }) { mut v =>
+                        let title = v.style(ui.Style { font: t.font(16.0,ui.FACE_SEMIBOLD), color: .Some(t.foreground) })
+                        v.text_box("title",domain,.Fill,.Hug,title)
+                        v.describe_heading()
+                    }
+                    v.row("actions",ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 6.0 }) { mut v =>
+                        shadcn.button(mut v,"copy",if copied { "已复制" } else { "复制域名" },shadcn.ButtonProps { size: .Xs, variant: .Secondary, icon: if copied { "checkmark" } else { "doc.on.doc" } },t,.Link(.Copy))
+                        if std.os.macos() { shadcn.button(mut v,"http","打开 HTTP",shadcn.ButtonProps { size: .Xs, variant: .Ghost, icon: "globe" },t,.Link(.Web(false))) }
+                    }
                 }
             }
+            shadcn.separator(mut v,"divider",t)
+            draw_access_services(s,card,t,sc,mut v)
         }
     }
     shadcn.dialog(mut v, "links", s.modal is .Link { .. }, 478.0, t, .CloseModal) { mut v =>

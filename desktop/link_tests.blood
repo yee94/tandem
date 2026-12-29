@@ -10,10 +10,12 @@ test "quick access copies the domain and opens default HTTP without exposing por
     assert s.modal is .Access { .. }
     let _ = scene.step_outline_with(s,mut shell,ui.OutlineText {},draw_app)
     let body = ui.key("root").child("access").child("center").child("content").child("body")
-    let heading = body.child("heading").child("title")
+    let summary = body.child("device").child("summary")
+    let heading = summary.child("heading")
     assert scene.rect_of(heading.child("title")).is_some()
     assert scene.rect_of(heading.child("description")).is_none() && scene.rect_of(body.child("ports")).is_none()
-    let actions = body.child("actions")
+    assert scene.rect_of(body.child("assign")).is_some() && scene.rect_of(body.child("services")).is_none()
+    let actions = summary.child("actions")
     scene.input_with(mut s,.Activate { id: actions.child("copy") },draw_app,workspace_input)
     let .CopyDomain { name } = take_pending(mut s) else { assert false; return }
     assert name == "studio-mini.tandem"
@@ -25,6 +27,55 @@ test "quick access copies the domain and opens default HTTP without exposing por
         scene.input_with(mut s,.Activate { id: actions.child("http") },draw_app,workspace_input)
         let .OpenWeb { url } = take_pending(mut s) else { assert false; return }
         assert url == "http://studio-mini.tandem/" && s.modal is .None
+    }
+}
+
+test "device access lists only that device across pages and opens its saved service with rewrite settings" {
+    let s = AppState { account: .Some("studio"), pending: .None, nav: .Devices }
+    let cmds = ui.Cmds.new<Msg>()
+    finish_discovery(mut s,parse_directory("ready $SAMPLE_PEER_CARD"))
+    let id = "0123456789abcdef0123456789abcdef"
+    let other = "1123456789abcdef0123456789abcdef"
+    let .Ok(rows) = parse_domains("$other\tLocal\t$SAMPLE_LOCAL_CARD\t3000\tother.tandem\n$id\t网页预览\t$SAMPLE_PEER_CARD\t5173\tpreview.tandem\t/api\t/v1\tdrop") else { assert false; return }
+    s.domains.rows = move rows
+    s.domains.search.set("unrelated")
+    s.domains.page = 2
+    reduce(mut s,.ConnectDevice(s.peers[0].clone()),mut cmds)
+    assert take_pending(mut s) == .Domains { args: ["domain","list"] }
+    let scene = ui.Scene.open<Msg>(1280u64,740.0,580.0)
+    let shell = ui.FakeShell {}
+    let _ = scene.step_outline_with(s,mut shell,ui.OutlineText {},draw_app)
+    let list = ui.key("root").child("access").child("center").child("content").child("body").child("services").child("list")
+    assert scene.rect_of(list.child(other)).is_none()
+    assert scene.rect_of(list.child(id).child("port")).is_some()
+    update_link(mut s,.EditService(other.clone()))
+    assert s.modal is .Access { .. }
+    scene.input_with(mut s,.Activate { id: list.child(id) },draw_app,workspace_input)
+    assert s.nav is .Domains && s.modal is .DomainDrawer
+    let d = s.domains.draft
+    assert d.id == id && d.name.value == "preview.tandem" && d.service.value == "网页预览"
+    assert d.url.value == "http://127.0.0.1:5173" && d.device == .Some(s.peers[0].clone())
+    assert d.advanced && d.match_path.value == "/api" && d.replace_path.value == "/v1" && !d.keep_query
+    assert s.domains.search.value.is_empty() && s.domains.page == 0
+}
+
+test "assign from access selects the target and only uses its own mapped port" {
+    let .Ok(peer) = parse_card(SAMPLE_PEER_CARD) else { assert false; return }
+    let s = AppState { account: .Some("studio"), peers: [peer.clone()], service_port: "9999" }
+    let cmds = ui.Cmds.new<Msg>()
+    for target in [SAMPLE_LOCAL_CARD,SAMPLE_PEER_CARD] {
+        s.access = LinkJob { active: true, peer: target.clone(), args: ["link","access",target.clone(),"3430","12345"] }
+        reduce(mut s,.ConnectDevice(peer.clone()),mut cmds)
+        let _ = take_pending(mut s)
+        let scene = ui.Scene.open<Msg>(1280u64,740.0,580.0)
+        let shell = ui.FakeShell {}
+        let _ = scene.step_outline_with(s,mut shell,ui.OutlineText {},draw_app)
+        let assign = ui.key("root").child("access").child("center").child("content").child("body").child("assign")
+        scene.input_with(mut s,.Activate { id: assign },draw_app,workspace_input)
+        assert s.nav is .Domains && s.modal is .DomainDrawer && s.domains.draft.device == .Some(peer.clone())
+        assert s.domains.draft.id.is_empty() && s.domains.draft.name.value.is_empty()
+        assert s.domains.draft.url.value == (if target == SAMPLE_PEER_CARD { "http://127.0.0.1:3430" } else { "" })
+        assert s.pending is .None
     }
 }
 

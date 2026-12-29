@@ -17,7 +17,7 @@ test "discovery refreshes access and removes missing devices" {
     finish_discovery(mut s, parse_directory("ready $SAMPLE_PEER_CARD\n"))
     assert s.peers.len() == 1
     reduce(mut s, .ConnectDevice(s.peers[0].clone()), mut cmds)
-    assert s.pending is .None
+    assert take_pending(mut s) == .Domains { args: ["domain", "list"] }
     assert s.modal is .Access { .. }
     finish_discovery(mut s, parse_directory(""))
     assert s.peers.is_empty()

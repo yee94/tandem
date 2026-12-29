@@ -209,6 +209,7 @@ pub fn reduce(mut s: AppState, move msg: Msg, mut _cmds: ui.Cmds<Msg>) {
             if has_account_device(s.peers, card.raw) && s.account.is_some() {
                 s.domains.copied = ""
                 s.modal = .Access { card: move card }
+                s.pending = .Domains { args: ["domain", "list"] }
             }
         }
         .ConfigurePorts(card) => {
