@@ -12,7 +12,7 @@ concurrency:
 
 jobs:
   ci:
-    if: github.ref_type == 'tag'
+    if: github.ref_type == 'tag' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')
     uses: ./.github/workflows/ci.yml
   publish:
     needs: ci
@@ -40,7 +40,10 @@ jobs:
           ditto -x -k Tandem-macOS-arm64.zip .
           codesign --verify --deep --strict Tandem.app
           version=$(plutil -extract CFBundleShortVersionString raw Tandem.app/Contents/Info.plist)
-          [[ "$version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ && "$GITHUB_REF_NAME" == "v$version" ]]
+          [[ "$version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            [[ "$GITHUB_REF_NAME" == "v$version" ]]
+          fi
       - name: Sign and notarize
         env:
           CSC_LINK: ${{ secrets.CSC_LINK }}
@@ -50,6 +53,7 @@ jobs:
           APP_STORE_CONNECT_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
         run: bash scripts/release.sh
       - name: Publish stable release
+        if: github.ref_type == 'tag'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |

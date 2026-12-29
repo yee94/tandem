@@ -46,7 +46,7 @@ sh web/test.sh relay:test web:test
 
 Windows CI 使用固定版本的官方 PowerShell 安装脚本，按 workspace 版本安装 Blood。`cli/windows.c` 创建仅当前用户可访问的身份目录，并校验文件句柄的 ACL。`tandem-ui.exe --check-package` 在无窗口模式下调用同目录 CLI 并加载 SVG。打包脚本在临时用户目录检查身份持久化和权限异常，使用带空格和中文的解压路径。真机验收还需检查窗口、中文输入、Ctrl+V、Ctrl+R 和远程桌面登录提示。Windows ZIP 未签名，随正式版附带 SHA-256。
 
-发布时更新 `scripts/Info.plist` 的 `CFBundleShortVersionString` 并推送对应的 `v主版本.次版本.修订号` 标签。Release 工作流复用该标签的 CI 产物，检查版本，签名并公证，附加公证票据后重新生成 `Tandem-macOS-arm64.zip` 和 `.sha256`，创建 GitHub Release。手动重跑请选择已存在的标签。已发布的版本不覆盖。
+发布时更新 `scripts/Info.plist` 的 `CFBundleShortVersionString` 并推送对应的 `v主版本.次版本.修订号` 标签。Release 工作流复用该标签的 CI 产物，检查版本，签名并公证，附加公证票据后重新生成 `Tandem-macOS-arm64.zip` 和 `.sha256`，创建 GitHub Release。手动运行 Release 时，选择 `main` 可验证构建、签名和公证，不创建发布。选择标签则执行正式发布。已发布的版本不覆盖。
 
 发布凭据由 GitHub Actions Secrets 提供，包括 `CSC_LINK`（Base64 编码的 Developer ID P12）、`CSC_KEY_PASSWORD`、`APP_STORE_CONNECT_KEY_ID`、`APP_STORE_CONNECT_ISSUER_ID` 和 `APP_STORE_CONNECT_PRIVATE_KEY_BASE64`。
 
