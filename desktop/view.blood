@@ -716,7 +716,7 @@ priv fn draw_devices_view(s: AppState, t: shadcn.Theme, sc: SemanticColors, mut 
         transition: .Curve(motion.SWIFT.enter)
     })
     v.col("dev_page", ui.Box { w: .Fill, h: .Fill, style: page_st }) { mut v =>
-        let empty = s.peers.is_empty() && s.peers_error is .None
+        let empty = s.peers.is_empty() && s.requests.is_empty() && s.peers_error is .None
         v.row("dev_toolbar", ui.Box { h: .Fixed { pt: 72.0 }, align: .Center, justify: .SpaceBetween, gap: 12.0, style: hdr_pad }) { mut v =>
             v.row("dev_tb_l", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 12.0 }) { mut v =>
                 shadcn.text(mut v, "dev_h", dev.title, t, 23.0, ui.FACE_SEMIBOLD, t.foreground)
@@ -724,14 +724,12 @@ priv fn draw_devices_view(s: AppState, t: shadcn.Theme, sc: SemanticColors, mut 
                     match s.system_domains {
                         .Checking => shadcn.text(mut v, "checking", dev.checking_system_dns, t, 12.5, ui.FACE_REGULAR, t.muted_foreground)
                         .Partial => draw_soft_pill(mut v, "partial", "exclamationmark.triangle.fill", dev.system_dns_partial, t.destructive, sc.danger_soft, t)
-                        .Ready | .Off => {}
+                        .Off => shadcn.button(mut v, "authorize", dev.authorize_system_dns, shadcn.ButtonProps { variant: .Secondary, disabled: !can_act }, t, .AuthorizeDomains)
+                        .Ready => {}
                     }
                 }
             }
             v.row("actions", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 10.0 }) { mut v =>
-                if (std.os.macos() || std.os.windows()) && s.system_domains is .Off {
-                    shadcn.button(mut v, "authorize", dev.authorize_system_dns, shadcn.ButtonProps { variant: .Secondary, disabled: !can_act }, t, .AuthorizeDomains)
-                }
                 if !empty {
                     if t.appkit {
                         let refresh_w = std.num.max<f32>(124.0, v.measure_text(dev.refresh_button, t.font(13.0, ui.FACE_MEDIUM)) + 56.0)
@@ -760,6 +758,17 @@ priv fn draw_devices_view(s: AppState, t: shadcn.Theme, sc: SemanticColors, mut 
                 let body_pad = v.style(ui.Style { pad: ui.Insets.xy(margin, 14.0) })
                 v.col("dev_body", ui.Box { w: .Fill, h: .Hug, gap: 12.0, style: body_pad }) { mut v =>
                     draw_feedback_strip(s, t, sc, mut v)
+                    for i in 0..s.requests.len() {
+                        let card = s.requests[i]
+                        v.row("request_$i", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 10.0, pad: ui.Insets.xy(12.0, 10.0) }) { mut v =>
+                            v.col("identity", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
+                                shadcn.para(mut v, "name", i18n.fmt1(dev.admission_request_title, "host", card.host), t, 14.0, ui.FACE_SEMIBOLD, t.foreground)
+                                shadcn.para(mut v, "key", i18n.fmt1(dev.admission_request_hint, "fp", card.key_hex[0..12]), t, 12.0, ui.FACE_REGULAR, t.muted_foreground)
+                            }
+                            shadcn.button(mut v, "deny", dev.admission_deny, shadcn.ButtonProps { variant: .Secondary, size: .Sm }, t, .DecideAdmission { card: card.raw.clone(), allow: false })
+                            shadcn.button(mut v, "approve", dev.admission_approve, shadcn.ButtonProps { size: .Sm }, t, .DecideAdmission { card: card.raw.clone(), allow: true })
+                        }
+                    }
                     if s.peers_error is .Some(err) {
                         let err_st = v.style(ui.Style {
                             bg: .Some(sc.danger_soft)
@@ -1039,7 +1048,23 @@ pub fn draw_app(s: AppState, mut v: ui.View<Msg>) {
 }
 
 priv fn draw_base(s: AppState, t: shadcn.Theme, sc: SemanticColors, mut v: ui.View<Msg>) {
-    if s.account.is_some() {
+    if s.awaiting {
+        let auth = i18n.catalog(s.locale).auth
+        v.col("waiting", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, gap: 16.0, pad: ui.Insets.xy(28.0, 24.0) }) { mut v =>
+            let title_st = v.style(ui.Style {
+                font: ui.Font.aligned(23.0, ui.FACE_SEMIBOLD, .Center)
+                color: .Some(t.foreground)
+            })
+            v.text_box("title", auth.awaiting_title, .Fill, .Hug, title_st)
+            if s.identity is .Some(me) { shadcn.text(mut v, "key", "${me.host} · ${me.key_hex[0..12]}", t, 15.0, ui.FACE_MEDIUM, t.foreground) }
+            let hint_st = v.style(ui.Style {
+                font: ui.Font.aligned(14.0, ui.FACE_REGULAR, .Center)
+                color: .Some(t.muted_foreground)
+            })
+            v.text_box("hint", auth.awaiting_hint, .Fill, .Hug, hint_st)
+            shadcn.button(mut v, "cancel", auth.cancel_admission, shadcn.ButtonProps { variant: .Secondary }, t, .CancelAdmission)
+        }
+    } else if s.account.is_some() {
         draw_logged_in_workspace(s, t, sc, mut v)
     } else if s.modal is .JoinHelp {
         draw_logged_out_topbar(s, t, mut v)

@@ -51,6 +51,8 @@ priv struct PeerSession {
     peer: str
     pin: str
     account: str
+    issuer: str = ""
+    anchor: str = ""
     sending: bool
     zone: str = routes.DEFAULT_ZONE
     catalog: bool = false
@@ -75,7 +77,7 @@ priv fn session_for(root: str, target: str, sending: bool, mut sk: [u8]) -> Peer
     let zone = if valid_card(target) { (domain_config(root) ?? DomainConfig {}).zone } else { sync_domains(root,mine,sk)?.zone }
     let peer = if valid_card(target) { target.clone() } else { resolve_machine(authorize(root, mine, sk, "discover", "-")?, target, zone)? }
     if check_code(mine, peer).is_none() { fail refused() }
-    PeerSession { root: root.clone(), mine, peer: peer.clone(), pin: server.pin, account: server.expected, sending, zone }
+    PeerSession { root: root.clone(), mine, peer: peer.clone(), pin: server.pin, account: server.expected, issuer: server.issuer, anchor:server.anchor, sending, zone }
 }
 
 priv fn bridge_ready(fd: std.os.Fd, until: u64) needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
@@ -221,7 +223,7 @@ priv fn validate_session(s: PeerSession, sk: [u8]) needs { Windows, std.sys.Fs, 
     let lock = lock_store(s.root)?
     defer { std.sys.Fs.close(move lock) ?? () }
     let current = login_config(s.root)?
-    if current.pin != s.pin || current.expected != s.account { fail refused() }
+    if current.pin != s.pin || current.expected != s.account || current.issuer != s.issuer || current.anchor != s.anchor { fail refused() }
     if authorize(s.root, s.mine, sk, if s.screen != 0 { "desktop" } else { "relay" }, s.peer)? != "ready" { fail refused() }
 }
 
@@ -262,7 +264,7 @@ priv fn handshake(fd: std.os.Fd, mut s: PeerSession, sk: [u8], mut rx: [u8], mut
     let pair = if s.sending { "${s.mine}|${s.peer}|$local|${hello[0]}" } else { "${s.peer}|${s.mine}|${hello[0]}|$local" }
     let protocol = if !s.auto { "Tandem/stream/v1" } else if s.udp_enabled { "Tandem/TDP2" } else { "Tandem/TDP2/tcp" }
     let scope = if s.catalog { "ports-v1" } else if s.screen != 0 { "screen-v1" } else { s.service.clone() }
-    let context = "$protocol|${s.pin}|${s.account}|$scope|$pair"
+    let context = "$protocol|${s.pin}|${s.account}|${s.issuer}|${s.anchor}|$scope|$pair"
     let proof = signed(sk, context)?
     send_box(fd, peer_key, proof[(context.len()+1)..proof.len()].clone())?
     let reply = receive_box(fd, sk)?

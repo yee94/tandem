@@ -1,4 +1,33 @@
 #import <AppKit/AppKit.h>
+#import <UserNotifications/UserNotifications.h>
+
+void tandem_notify_request(const uint8_t *bytes, size_t length) {
+    @autoreleasepool {
+        if (!NSBundle.mainBundle.bundleIdentifier || ![NSBundle.mainBundle.bundlePath hasSuffix:@".app"]) return;
+        NSString *raw = [[NSString alloc] initWithBytes:bytes length:length encoding:NSUTF8StringEncoding];
+        if (!raw) return;
+        NSArray<NSString *> *parts = [raw componentsSeparatedByString:@"\t"];
+        NSString *title = parts.count >= 2 ? parts[0] : @"New device requesting to join Tandem";
+        NSString *body = parts.count >= 2 ? parts[1] : [NSString stringWithFormat:@"Open Devices to verify %@'s fingerprint and respond.", raw];
+        UNUserNotificationCenter *center = UNUserNotificationCenter.currentNotificationCenter;
+        [center requestAuthorizationWithOptions:UNAuthorizationOptionAlert | UNAuthorizationOptionSound
+                            completionHandler:^(BOOL granted, NSError *error) {
+            if (!granted || error) return;
+            UNMutableNotificationContent *content = [UNMutableNotificationContent new];
+            content.title = title;
+            content.body = body;
+            content.sound = UNNotificationSound.defaultSound;
+            [center addNotificationRequest:[UNNotificationRequest requestWithIdentifier:@"tandem.admission" content:content trigger:nil]
+                     withCompletionHandler:nil];
+#if !__has_feature(objc_arc)
+            [content release];
+#endif
+        }];
+#if !__has_feature(objc_arc)
+        [raw release];
+#endif
+    }
+}
 
 static NSStatusItem *item;
 static BOOL clicked;

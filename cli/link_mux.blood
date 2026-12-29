@@ -183,6 +183,8 @@ priv fn pump_link(fd: std.os.Fd, server: std.sys.SocketAddr, listener: std.os.Fd
     let beat = start
     let ready = false
     let screen = screen_start(s.screen, s.peer[69..s.peer.len()].clone())?
+    let relay_screen = ScreenReader {}
+    let lan_screen = ScreenReader {}
     defer screen_close(s.screen)
     l.started = start
     l.measure.remote = server.text()
@@ -192,7 +194,8 @@ priv fn pump_link(fd: std.os.Fd, server: std.sys.SocketAddr, listener: std.os.Fd
         let checked = verified.load(.Acquire)
         if checked == 0 || now >= checked + RECHECK_NS + 10_000_000_000 { fail refused() }
         if now >= beat+10000000000 { control(mut l, fd, transport.BEAT, "")?; beat = now }
-        if l.lan_active && l.window.tcp_stalled(now) { fallback(mut l,fd)?; close_at(mut lan,0); advertised = 0 }
+        if relay_screen.deadline != 0 && now >= relay_screen.deadline { fail refused() }
+        if l.lan_active && (l.window.tcp_stalled(now) || (lan_screen.deadline != 0 && now >= lan_screen.deadline)) { fallback(mut l,fd)?; close_at(mut lan,0); advertised = 0 }
         if l.direct.is_some() && (l.window.timeout(now) || now >= l.seen+2500000000) { fallback(mut l, fd)? }
         if (!l.lan_active || l.ipv6) && !s.sending && (advertised == 0 || now >= advertised+10000000000) {
             local_count = lan_offer(fd,mut l,mut listeners,mut offers)?
@@ -203,6 +206,7 @@ priv fn pump_link(fd: std.os.Fd, server: std.sys.SocketAddr, listener: std.os.Fd
             if l.lan_active { close_at(mut lan,0) }
             if !l.window.pending.is_empty() { fallback(mut l,fd)? }
             l.lan_active = true
+            lan_screen = ScreenReader {}
             l.ipv6 = next_ipv6
             l.direct = .None
             while listeners.len_linear() > 0 { close_at(mut listeners,0) }
@@ -271,8 +275,17 @@ priv fn pump_link(fd: std.os.Fd, server: std.sys.SocketAddr, listener: std.os.Fd
             if token <= 2 || token == 70 {
                 let ack: Option<std.sys.SocketAddr> = if token == 70 {
                     if !l.lan_active { continue }
-                    let result = try receive_packet(mut l,lan.view_linear()[0],udp,false,mut buf)
-                    if result.is_err() { fallback(mut l,fd)?; continue }
+                    if s.screen != 0 {
+                        let result = try receive_screen_record(mut lan_screen,mut l,lan.view_linear()[0],udp)
+                        if result.is_err() { fallback(mut l,fd)?; continue }
+                        if result is .Ok(false) { continue }
+                    } else {
+                        let result = try receive_packet(mut l,lan.view_linear()[0],udp,false,mut buf)
+                        if result.is_err() { fallback(mut l,fd)?; continue }
+                    }
+                    .None
+                } else if token == 1 && s.screen != 0 {
+                    if !receive_screen_record(mut relay_screen,mut l,fd,udp)? { continue }
                     .None
                 } else if token == 1 { receive_packet(mut l, fd, udp, false, mut buf)? } else { receive_packet(mut l, fd, udp, true, mut buf) ?? .None }
                 if token == 1 && l.plain[4] == transport.PLATFORM {

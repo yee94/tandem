@@ -159,7 +159,11 @@ for (const suite of CATALOGS) {
     for (const match of html.matchAll(attrRe)) {
       referenced.add(match[1])
     }
-    assert.ok(referenced.size > 0, 'HTML must contain data-i18n attributes')
+    const jsKeyRe = /\b(?:t|notifyKey|setStatus)\(\s*'([a-z][a-zA-Z0-9_]*\.[a-zA-Z0-9_.]+)'/g
+    for (const match of js.matchAll(jsKeyRe)) {
+      referenced.add(match[1])
+    }
+    assert.ok(referenced.size > 0, 'HTML/JS must reference i18n keys')
     for (const key of referenced) {
       for (const loc of EXPECTED_LOCALES) {
         assert.ok(

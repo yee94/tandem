@@ -1,5 +1,15 @@
 namespace transport
 
+test "clipboard replies never paste, chunks stay in bounds, wake and copy are host only" {
+    assert screen_valid(false,[19]) && !screen_valid(true,[19])
+    assert screen_valid(false,[20,8,8,1,0,0,0]) && !screen_valid(false,[20,9,8,1,0,0,0])
+    assert screen_valid(false,[22,1,0,0,0]) && !screen_valid(true,[22,1,0,0,0])
+    assert screen_valid(true,[21,0,0,1,0,0,0,1,0,0,0,0,0,0,0,65])
+    assert !screen_valid(true,[21,0,8,1,0,0,0,1,0,0,0,0,0,0,0,65])
+    assert screen_valid(false,[21,0,8,1,0,0,0,1,0,0,0,0,0,0,0,65])
+    assert !screen_valid(false,[21,0,8,1,0,0,0,1,0,0,0,1,0,0,0,65])
+}
+
 test "mobile keyboard waits for IME commits, tracks queued edits and preserves surrogate pairs" {
     let k = ScreenKeyboard {}
     assert k.edit("zhong",true).is_empty()

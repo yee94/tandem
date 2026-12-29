@@ -95,6 +95,11 @@ pub struct AuthStrings {
     pub join_step2_title: str
     pub join_step2_hint: str
     pub join_paste_button: str
+    pub login_full_line_required: str
+    pub admission_rejected: str
+    pub awaiting_title: str
+    pub awaiting_hint: str
+    pub cancel_admission: str
 }
 
 @derive(Eq, Show)
@@ -147,6 +152,17 @@ pub struct DeviceStrings {
     pub permission_guide_title: str
     pub permission_system_dns_title: str
     pub permission_system_dns_detail: str
+    pub admission_new_title: str
+    pub admission_new_detail: str
+    pub admission_request_title: str
+    pub admission_request_hint: str
+    pub admission_deny: str
+    pub admission_approve: str
+    pub admission_approved_title: str
+    pub admission_denied_title: str
+    pub admission_decided_detail: str
+    pub admission_failed_title: str
+    pub admission_failed_detail: str
 }
 
 @derive(Eq, Show)
@@ -339,6 +355,8 @@ pub struct MenuStrings {
     pub upload: str
     pub download: str
     pub view_services: str
+    pub notify_admission_title: str
+    pub notify_admission_body: str
 }
 
 @derive(Eq, Show)
@@ -385,6 +403,7 @@ pub struct DesktopCliStrings {
     pub action_root_domain: str
     pub action_domains: str
     pub action_system_dns: str
+    pub action_admission: str
     pub detail_login_missing_account: str
     pub detail_whoami_missing_account: str
     pub detail_check_missing_code: str
@@ -413,6 +432,7 @@ pub struct DesktopCliStrings {
 
 @derive(Eq, Show)
 pub struct CliStrings {
+    pub usage_account: str
     pub server_issue_usage: str
     pub server_account_state_mismatch: str
     pub server_dir_required: str
@@ -461,6 +481,7 @@ pub struct CliStrings {
     pub network_launch_failed: str
     pub network_installed: str
     pub network_removed: str
+    pub help_approval: str
     pub help_network: str
     pub help_access: str
     pub help_tunnel: str
@@ -482,6 +503,11 @@ pub struct CliStrings {
     pub wrong_account_login: str
     pub device_removed: str
     pub login_failed: str
+    pub login_full_cert_required: str
+    pub admission_stale: str
+    pub founder_mismatch: str
+    pub approve_before_unlock: str
+    pub upgrade_login_required: str
     pub bench_auth_failed: str
     pub desktop_not_authorized: str
     pub device_unavailable: str

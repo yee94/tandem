@@ -77,6 +77,7 @@ pub enum PendingAction {
     OpenBrowser { pub url: str }
     CopyAgent
     Revoke { pub card: str }
+    Admission { pub card: str, pub allow: bool }
     CheckUpdate
     RequestPermission(u32)
     None
@@ -98,6 +99,8 @@ pub enum PendingAction {
 pub enum Msg {
     Link(LinkMsg)
     ScanDevices
+    DecideAdmission { pub card: str, pub allow: bool }
+    CancelAdmission
     DevicesPage(u64)
     CheckDevice(PairCard)
     ConnectDevice(PairCard)
@@ -173,6 +176,8 @@ pub struct AppState {
     pub account_error: Option<str> = .None
     pub login_input: ui.TextField = ui.TextField {}
     pub peers: Vec<PairCard> = []
+    pub requests: Vec<PairCard> = []
+    pub awaiting: bool = false
     pub peers_error: Option<str> = .None
     pub domains: DomainBoard = DomainBoard {}
     pub system_domains: ResolutionStatus = .Checking
@@ -248,6 +253,12 @@ pub fn reduce(mut s: AppState, move msg: Msg, mut _cmds: ui.Cmds<Msg>) {
             s.pending = .OpenDeployment
         }
         .ScanDevices => { if !s.scanning && s.pending is .None && s.modal is .None { s.scan_due = true } }
+        .DecideAdmission { card, allow } => {
+            if s.account.is_some() && s.pending is .None && has_account_device(s.requests,card) {
+                s.pending = .Admission { card, allow }
+            }
+        }
+        .CancelAdmission => { if s.awaiting { s.pending = .Logout } }
         .DevicesPage(page) => { s.device_page = page }
         .CheckDevice(card) => { s.pending = .CheckPeer { card: card.raw, host: card.host } }
         .ConnectDevice(card) => {
@@ -520,6 +531,7 @@ pub fn execute_refresh(mut s: AppState) needs { std.sys.Process, std.sys.Fs, std
 
     match cli_whoami(cli_path, s.locale) {
         .Ok(acct) => {
+            if admission_status(mut s,acct) { return }
             s.account = .Some(acct)
             s.account_error = .None
         }
@@ -550,6 +562,7 @@ pub fn execute_refresh(mut s: AppState) needs { std.sys.Process, std.sys.Fs, std
     }
 
     if s.account.is_none() || previous != s.account {
+        s.requests = []
         s.agent_enabled = false
         s.domains = DomainBoard {}
         s.traffic = TrafficBoard {}
@@ -577,6 +590,25 @@ pub fn execute_cli_action(mut s: AppState, move action: PendingAction) needs { s
         }
         .RefreshAll => {
             execute_refresh(mut s)
+        }
+        .Admission { card, allow } => {
+            let .Some(cli) = s.cli_path else { return }
+            let args: Vec<str> = [if allow { "approve" } else { "reject" }, card.clone()]
+            if run_cli_action(cli, cat.desktop_cli.action_admission, move args, 12000000000, s.locale).is_ok() {
+                s.requests = s.requests.filter { item => item.raw != card }
+                s.notice = .Some(Notice {
+                    tone: .Ok
+                    title: if allow { cat.devices.admission_approved_title } else { cat.devices.admission_denied_title }
+                    detail: cat.devices.admission_decided_detail
+                })
+            } else {
+                s.notice = .Some(Notice {
+                    tone: .Warn
+                    title: cat.devices.admission_failed_title
+                    detail: cat.devices.admission_failed_detail
+                })
+            }
+            s.scan_due = true
         }
         .Domains { args } => execute_domain(mut s, move args)
         .SetupNetwork => {
@@ -622,6 +654,7 @@ pub fn execute_cli_action(mut s: AppState, move action: PendingAction) needs { s
                     s.domains = DomainBoard {}
                     s.traffic = TrafficBoard {}
                     s.server = ServerSettings {}
+                    if admission_status(mut s,acct) { return }
                     s.account = .Some(acct.clone())
                     s.account_error = .None
                     s.login_input.set("")
@@ -670,6 +703,7 @@ pub fn execute_cli_action(mut s: AppState, move action: PendingAction) needs { s
             s.cli_error = .None
             match cli_whoami(cli_path, s.locale) {
                 .Ok(acct) => {
+                    if admission_status(mut s,acct) { return }
                     s.account = .Some(acct.clone())
                     s.account_error = .None
                     s.notice = .Some(Notice {

@@ -15,7 +15,7 @@
       <div class="brand"><img src="/tandem.svg" alt="">Tandem<select id="gateLang" class="lang-select" data-i18n-aria-label="lang.label" aria-label="Language"></select></div>
       <img class="art" src="/pair.svg" alt="">
       <h1 data-i18n="gate.title">Manage Relay</h1>
-      <p data-i18n="gate.subtitle">Enter the admin code from this startup. The console locks automatically 30 minutes after launch.</p>
+      <p data-i18n="gate.subtitle">Reloading this tab keeps you signed in. The console closes automatically 30 minutes after startup; reloading does not extend it.</p>
       <label><span data-i18n="gate.codeLabel">Temporary admin code</span><input id="key" type="password" autocomplete="off" required maxlength="32" data-i18n-placeholder="gate.codePlaceholder" placeholder="Paste 32-character admin code"></label>
       <button class="primary" data-i18n="gate.unlock">Unlock Console</button>
       <details><summary data-i18n="gate.helpSummary">How do I get the admin code?</summary><p data-i18n="gate.helpText">Run this in your server Compose directory:</p><code>docker compose exec tandem-web cat /tmp/tandem-key</code></details>
@@ -32,11 +32,11 @@
     </aside>
     <main>
       <section id="devices">
-        <header><h1 data-i18n="devices.title">Devices</h1><button id="refresh" data-i18n="devices.refresh">Refresh</button><button id="newDevice" data-i18n="devices.new">Register Manually</button></header>
+        <header><h1 data-i18n="devices.title">Devices</h1><button id="refresh" data-i18n="devices.refresh">Refresh</button></header>
         <div class="tools"><input id="search" type="search" data-i18n-aria-label="devices.searchAria" data-i18n-placeholder="devices.searchPlaceholder" aria-label="Search devices" placeholder="Search devices, accounts, or public keys"><select id="accounts" data-i18n-aria-label="devices.filterAria" aria-label="Filter by account"></select></div>
         <p id="count"></p>
         <div id="rows" class="panel"></div>
-        <div id="empty" hidden><img src="/pair.svg" alt=""><h2 data-i18n="devices.emptyTitle">No devices yet</h2><p data-i18n="devices.emptyBody">Once a user pastes their account login info on a new device, it will join automatically.</p></div>
+        <div id="empty" hidden><img src="/pair.svg" alt=""><h2 data-i18n="devices.emptyTitle">No devices yet</h2><p data-i18n="devices.emptyBody">The first device joins directly. Approve subsequent requests on an already signed-in device.</p></div>
       </section>
       <section id="server" hidden>
         <header><h1 data-i18n="accounts.title">Accounts</h1></header>
@@ -45,10 +45,16 @@
           <p data-i18n="accounts.createDesc">Each user only needs to be provisioned once. Paste the same login line on their devices to discover each other automatically.</p>
           <label><span data-i18n="accounts.nameLabel">Account name</span><input id="username" required maxlength="32" pattern="[a-z0-9]+(-+[a-z0-9]+)*" autocomplete="off" list="known" data-i18n-placeholder="accounts.namePlaceholder" placeholder="e.g. studio"></label>
           <label><span data-i18n="accounts.pinLabel">Server public key</span><code id="pin"></code></label>
-          <label><span data-i18n="accounts.urlLabel">Client HTTPS URL</span><input id="url" type="url" required maxlength="256" data-i18n-placeholder="accounts.urlPlaceholder" placeholder="https://auth.example.com/account"></label>
-          <p id="accountHint" data-i18n="accounts.hintCreate">Double-check the HTTPS URL. The login key is shown only once.</p>
+          <p class="keygen-note">
+            <span data-i18n="accounts.keygenStep1">Run on a trusted computer:</span>
+            <code data-i18n="accounts.keygenCmd">tandem account keygen &lt;account&gt; &lt;https-url&gt; &lt;server-public-key&gt;</code>
+            <span data-i18n="accounts.keygenStep2">Save the output to a private file, then extract the public key with:</span>
+            <code data-i18n="accounts.publicCmd">tandem account public &lt; file</code>
+            <span data-i18n="accounts.keygenStep3">Never enter your login info or private key here.</span>
+          </p>
+          <label><span data-i18n="accounts.publicKeyLabel">Account public key</span><input id="publicKey" required maxlength="64" pattern="[a-f0-9]{64}" autocomplete="off" data-i18n-placeholder="accounts.publicKeyPlaceholder" placeholder="64-character account public key"></label>
+          <p id="accountHint"></p>
           <button id="issue" class="primary" data-i18n="accounts.submitCreate">Create Account</button>
-          <div id="share" hidden><p data-i18n="accounts.shareWarn">Save this to a password manager right away and send it only through an encrypted channel. It cannot be viewed again after leaving this page.</p><code id="line"></code><button type="button" id="copyLine" data-i18n="accounts.copyLine">Copy Login Info</button><button type="button" id="dismiss" data-i18n="accounts.dismiss">Clear</button></div>
         </form>
         <div id="accountList" class="panel"></div>
       </section>

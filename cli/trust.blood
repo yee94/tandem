@@ -1,0 +1,88 @@
+namespace tandem
+
+// A durable account signature is independent of the server's per-request reply.
+priv fn grant_body(pin: str, action: str, card: str) -> str {
+    "Tandem/device/v1|$pin|$action|$card"
+}
+
+priv fn trust_text(path: str) -> str needs { Windows, std.sys.Fs } fails { std.sys.IoError } {
+    if !std.sys.Fs.exists(path)? { return "" }
+    let .Ok(text) = try std.text.from_utf8_slice(read_private(path, DOMAIN_REQUEST)?) else { fail refused() }
+    move text
+}
+
+// Never clear learned revocations on logout or when a server omits a record.
+priv fn revoked_path(root: str, config: AccountServer, card: str) -> str {
+    "$root/blocked-${config.issuer}-${card[4..68]}"
+}
+
+priv fn valid_retained(keys: str) -> bool {
+    if keys == "-" { return true }
+    if keys.is_empty() || keys.len() > 120000 { return false }
+    for key in keys.split(",") {
+        if !valid_card("td1.$key.x") { return false }
+    }
+    true
+}
+
+priv fn remember_revocation(root: str, config: AccountServer, card: str, retained: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let path = revoked_path(root, config, card)
+    if !std.sys.Fs.exists(path)? { std.sys.write_text(path, retained)? }
+}
+
+priv fn trusted_reply(root: str, config: AccountServer, mine: str, op: str, peer: str, raw: str) -> str needs { Windows, std.sys.Fs, Sodium } fails { std.sys.IoError } {
+    let cards = Vec.new<str>()
+    let pending = Vec.new<str>()
+    let allowed = Set.new<str>()
+    if !valid_key(config.anchor) { fail refused() }
+    let _ = allowed.insert(config.anchor.clone())
+    for row in raw.lines() {
+        let f = row.split(" ")
+        if f.len() == 4 && f[0] == "allow" && valid_card(f[1]) { continue }
+        if f.len() == 4 && f[0] == "revoke" && valid_card(f[1]) && valid_retained(f[3]) {
+            let denial = grant_body(config.pin,"revoke:${config.expected}","${f[1]} ${f[3]}")
+            if authentic(config.issuer, denial, f[2]) { remember_revocation(root,config,f[1],f[3])? }
+            continue
+        }
+        if f.len() != 3 || !valid_card(f[1]) || (f[0] != "join" && f[0] != "pending") { fail refused() }
+        let body = grant_body(config.pin, "join:${config.expected}", f[1])
+        if !authentic(config.issuer, body, f[2]) { continue }
+        if f[0] == "pending" {
+            if pending.len() >= 256 { fail refused() }
+            pending.push(f[1].clone())
+            continue
+        }
+        if cards.len() >= 256 || conflicts(cards, f[1]) { fail refused() }
+        cards.push(f[1].clone())
+    }
+    // Approval edges are appended in order. Only a previously trusted signer may extend the chain.
+    let retained = Vec.new<str>()
+    for row in raw.lines() {
+        if !row.starts_with("allow ") { continue }
+        let f = row.split(" ")
+        if !allowed.contains(f[2]) || !authentic(f[2], approval_body(config,f[1]), f[3]) { continue }
+        let child = f[1][4..68]
+        let path = "$root/blocked-${config.issuer}-${f[2]}"
+        if std.sys.Fs.exists(path)? && !trust_text(path)?.split(",").contains(child) { continue }
+        if allowed.insert(child.clone()) && op == "retain" && f[2] == peer[4..68] { retained.push(child.clone()) }
+    }
+    if !allowed.contains(mine[4..68]) || !cards.contains(mine) || std.sys.Fs.exists(revoked_path(root, config, mine))? { fail refused() }
+    if op == "admission" { return config.expected.clone() }
+    if op == "retain" {
+        if !cards.contains(peer) || !allowed.contains(peer[4..68]) { fail refused() }
+        return if retained.is_empty() { "-" } else { std.text.join(retained,",") }
+    }
+    let result = Vec.new<str>()
+    if op == "inbox" {
+        for card in pending {
+            if !allowed.contains(card[4..68]) && !std.sys.Fs.exists(revoked_path(root, config, card))? { result.push("pending $card") }
+        }
+    }
+    for card in cards {
+        if !allowed.contains(card[4..68]) || card[4..68] == mine[4..68] || std.sys.Fs.exists(revoked_path(root, config, card))? { continue }
+        if op == "discover" || op == "inbox" { result.push("ready $card") }
+        else if card == peer { return if op == "check" { "ok" } else { "ready" } }
+    }
+    if op != "discover" && op != "inbox" { fail refused() }
+    std.text.join(result, "\n")
+}

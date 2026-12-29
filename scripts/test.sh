@@ -18,8 +18,18 @@ python3 relay/access.py
 build/tandem demo
 if [ "$(uname -s)" = Darwin ]; then
     sh scripts/test-controls.sh
-    bin=build/Tandem.app/Contents/MacOS
-    updater=build/Tandem.app/Contents/Helpers/Updater.app/Contents/MacOS/updater
+    contents=build/Tandem.app/Contents
+    minimum=$(plutil -extract LSMinimumSystemVersion raw "$contents/Info.plist")
+    test "$minimum" = 15.0
+    bin=$contents/MacOS
+    updater=$contents/Helpers/Updater.app/Contents/MacOS/updater
+    for executable in "$bin/tandem" "$bin/tandem-ui" "$bin/tandem-network" "$updater" \
+        "$contents/Frameworks/TandemControls.framework/TandemControls"; do
+        if [ "$(xcrun vtool -show-build "$executable" | awk '$1 == "minos" {print $2}')" != "$minimum" ]; then
+            echo "$executable: expected macOS deployment target $minimum" >&2
+            exit 1
+        fi
+    done
     test -x "$updater"
     if "$updater" verify; then echo 'Updater accepted an ad hoc signature' >&2; exit 1; fi
     test ! -e "$bin/tandem-lab"

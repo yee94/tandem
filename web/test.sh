@@ -28,12 +28,14 @@ start
 test "$(curl -qs -o /dev/null -w '%{http_code}' -d list "$url/admin")" = 401
 test "$(curl -qs -o /dev/null -w '%{http_code}' -H 'Host: invalid.example' -d list "$url/admin")" = 403
 test "$(post init)" = "$(docker exec "$name-relay" tandem server init)"
-line=$(post "$(printf 'create\tshared\thttps://relay.example.org/account')")
-test "$(post accounts)" = shared
-test "$line" != "$(post "$(printf 'rotate\tshared\thttps://relay.example.org/account')")"
-post "$(printf 'add\tstudio\t%s' "$card")"
+testclient() { docker exec -i -e HOME=/tmp "$name-relay" tandem "$@"; }
+line=$(testclient account keygen studio http://127.0.0.1:8080/account "$(post init)")
+public=$(printf '%s\n' "$line" | testclient account public)
+test "$(post "$(printf 'create\tstudio\t%s' "$public")")" = "$public"
+test "$(post accounts)" = studio
+test "$(post "$(printf 'rotate\tstudio\t%s' "$public")")" = "$public"
+printf '%s\n' "$line" | testclient login >/dev/null
 test "$(docker exec "$name-relay" tandem server list)" = "studio $card"
-docker exec -e HOME=/tmp "$name-relay" tandem login http://127.0.0.1:8080/account "$(post init)" >/dev/null
 old=$key
 docker rm -f "$name" >/dev/null
 start

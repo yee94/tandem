@@ -104,7 +104,7 @@ Local anonymous-pipe round-trip through the real `build/tandem-relay` binary; th
 | macOS ARM64 → local (HTTP) | 100/100 | **10.05 ms** | 11.38 ms | 11.71 ms |
 | Linux ARM64 → local (HTTP) | 100/100 | **4.89 ms** | 5.18 ms | 5.38 ms |
 
-Regular account requests are capped at **768 B** (observed 372–458 B up / 138–141 B down); encrypted domain sync uploads are capped at **2 MiB**. Raw data, reproduction scripts, and earlier synthetic-frame lab tests live in [benchmarks/README.md](benchmarks/README.md).
+Regular account requests are capped at **1 KiB**, device revocations at **128 KiB**, and encrypted domain sync uploads at **2 MiB**. Raw data, reproduction scripts, and earlier synthetic-frame lab tests live in [benchmarks/README.md](benchmarks/README.md).
 
 > Not yet measured: live cross-network TCP/UDP throughput, GUI idle CPU/memory, real desktop first-frame/latency, multi-client Relay concurrency.
 
@@ -114,7 +114,7 @@ Regular account requests are capped at **768 B** (observed 372–458 B up / 138�
 
 | Feature | Status |
 | --- | --- |
-| Single-creation accounts, auto-discovery, automatic access & revocation (sealed box) | Live |
+| Account enrollment, discovery, device approval and revocation (sealed box) | Supported |
 | End-to-end encrypted sync for root suffix, service aliases & rewrite rules | Live |
 | System resolution (`hostname.tandem`) & local SOCKS5 / port mapping | Available on macOS / Linux (glibc) / Windows |
 | [Device transport (TDP2)](SELF_HOSTING.md#设备间传输): IPv4 / IPv6 / optional UDP / relay / 64 streams | Experimental (macOS / Linux / Windows) |
@@ -132,7 +132,7 @@ Regular account requests are capped at **768 B** (observed 372–458 B up / 138�
 ### 1. Sign In or Self-Host
 
 - **Public trial**: Click **试用节点** on the login screen or [create an account](https://tandem.useyuri.top/) (supports enrollment, discovery, and encrypted domain sync; cross-device access requires an account on a self-hosted node with TDP2 enabled).
-- **Existing server**: Your admin creates the account once and shares the login line over an encrypted channel. Paste the same line on each device to auto-discover peers.
+- **Existing server**: Generate the login line on a trusted computer and give only the account public key to the admin. Paste the same line on each device. The first joins immediately. For each new device, compare fingerprints and select Allow on an existing device. Older installations must sign in again.
 - **Self-host**: Deploy `ghcr.io/yee94/tandem-relay:latest` (`amd64` / `arm64`) with [Docker Compose](SELF_HOSTING.md#docker-compose-部署). Add `--profile transport up -d relay link` to publish `8082/TCP`; overlay [compose.udp.yaml](relay/compose.udp.yaml) to enable `8082/UDP`. Or copy the [For AI prompt](SELF_HOSTING.md#for-ai--复制给你的-ai-助手).
 - **Web admin**: [Launch `tandem-web` on demand](SELF_HOSTING.md#临时开启-web-管理后台) to create accounts, rotate keys, or revoke devices.
 
@@ -165,12 +165,21 @@ On macOS, enable **Settings → AI Control** and click **Copy for AI** ([skills/
 # Admin
 export TANDEM_SERVER_DIR="$HOME/.tandem-server"
 build/tandem server init "https://auth.example.com/account"
-build/tandem server create studio https://auth.example.com/account
+# Trusted client. Set PIN to the server public key and use a new private file.
+umask 077
+build/tandem account keygen studio https://auth.example.com/account "$PIN" > "$PRIVATE_LOGIN_FILE"
+build/tandem account public < "$PRIVATE_LOGIN_FILE"
+# Admin receives only the printed account public key
+build/tandem server create studio "$ACCOUNT_PUBLIC_KEY"
 build/tandem server list
 
 # Client
 build/tandem identity
 build/tandem login < "$PRIVATE_LOGIN_FILE"  # Login line contains secret; stdin only
+# If pending, verify the request on an existing device and approve or reject it
+build/tandem requests
+build/tandem approve "$OTHER_CARD"
+# On the requesting device, complete sign-in
 build/tandem whoami
 build/tandem discover
 build/tandem list
@@ -193,7 +202,7 @@ pwsh -File scripts/windows.ps1 -VcpkgRoot C:\vcpkg
 
 ### macOS & Linux
 
-Requires [Blood 0.0.26](https://github.com/anomalyco/blood/releases/tag/v0.0.26), Clang (Linux 16+), libsodium, and system `curl` (macOS targets Apple Silicon / macOS 27+):
+Requires [Blood 0.0.26](https://github.com/anomalyco/blood/releases/tag/v0.0.26), Clang (Linux 16+), libsodium, and system `curl` (macOS targets Apple Silicon / macOS 15+):
 
 ```sh
 sh scripts/test.sh

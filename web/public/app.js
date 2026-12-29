@@ -1,11 +1,20 @@
 'use strict'
 const el = id => document.getElementById(id)
-const i18n = window.TandemI18n
+const i18n = window.TandemI18n || {
+  getLocale: () => 'en',
+  t: key => key,
+  setMode() {},
+  onChange() {},
+  apply() {}
+}
 const t = (key, vars) => i18n.t(key, vars)
 let key = '', devices = [], accountNames = [], timer, lockedAt, revision = 0
 let issued = new Set()
 let activeDialogDevice
 let noticeState = null
+const sessionName = 'tandem.admin.v1'
+const lifetime = 30 * 60 * 1000
+let expires = 0
 
 function showNotice(message) {
   const notice = el('notice')
@@ -27,9 +36,13 @@ function notifyKey(msgKey, vars) {
   showNotice(t(msgKey, vars))
 }
 
-function lock() {
+function lock(preserve = false) {
   revision++
+  if (!preserve) {
+    try { sessionStorage.removeItem(sessionName) } catch { /* Storage may be disabled. */ }
+  }
   key = ''
+  expires = 0
   devices = []
   accountNames = []
   activeDialogDevice = undefined
@@ -39,13 +52,20 @@ function lock() {
   el('gate').hidden = false
   issued.clear()
   el('accountList').replaceChildren()
-  for (const id of ['key','card','account','username','search','url']) el(id).value = ''
-  for (const id of ['pin','line','known','accounts','rows']) el(id).replaceChildren()
-  el('share').hidden = true
+  for (const id of ['key','card','account','username','search','publicKey']) el(id).value = ''
+  for (const id of ['pin','known','accounts','rows']) el(id).replaceChildren()
   el('key').focus()
 }
 
+function checkExpiry() {
+  if (!key || Date.now() >= expires) {
+    lock()
+    throw Error(t('err.expired'))
+  }
+}
+
 async function request(...fields) {
+  checkExpiry()
   const current = revision
   let response
   try {
@@ -58,6 +78,7 @@ async function request(...fields) {
   }
   const text = await response.text()
   if (current !== revision) throw Error(t('err.locked'))
+  checkExpiry()
   if (response.status === 401) lock()
   if (!response.ok) throw Error(response.headers.get('content-type')?.startsWith('text/plain') && text || t('err.failed'))
   return text
@@ -80,18 +101,19 @@ async function copy(value) {
 
 function renderDialogText() {
   const device = activeDialogDevice
-  el('title').textContent = device ? t('dialog.revokeTitle', { name: device.name }) : t('dialog.addTitle')
-  el('hint').textContent = device ? t('dialog.revokeHint') : t('dialog.addHint')
-  el('confirm').textContent = device ? t('dialog.revokeConfirm') : t('dialog.addConfirm')
-  el('confirm').classList.toggle('danger', !!device)
+  if (!device) return
+  el('title').textContent = t('dialog.revokeTitle', { name: device.name })
+  el('hint').textContent = t('dialog.revokeHint')
+  el('confirm').textContent = t('dialog.revokeConfirm')
+  el('confirm').classList.add('danger')
 }
 
 function edit(device) {
-  activeDialogDevice = device || null
+  activeDialogDevice = device
   el('change').reset()
-  el('account').readOnly = el('card').readOnly = !!device
-  el('account').value = device ? device.account : el('accounts').value
-  el('card').value = device?.card || ''
+  el('account').readOnly = el('card').readOnly = true
+  el('account').value = device.account
+  el('card').value = device.card
   renderDialogText()
   el('editor').showModal()
   if (device) el('cancel').focus()
@@ -137,7 +159,7 @@ function renderAccounts() {
   for (const name of accounts) {
     const row = node('div','')
     const choose = node('button', issued.has(name) ? t('accounts.manageKey') : t('accounts.enableLogin'))
-    choose.onclick = () => { el('username').value = name; clearLine(); el('url').focus() }
+    choose.onclick = () => { el('username').value = name; clearLine(); el('publicKey').focus() }
     const view = node('button', t('accounts.deviceCount', { count: devices.filter(d => d.account === name).length }))
     view.onclick = () => { el('accounts').value = name; el('search').value = ''; render(); page(false); refresh().catch(err => notify(err.message)) }
     row.append(node('strong',name),view,choose)
@@ -171,16 +193,23 @@ function page(server) {
   el('devicesTab').setAttribute('aria-pressed', !server)
 }
 
-el('unlock').onsubmit = task(el('unlock').querySelector('button'), async () => {
-  key = el('key').value.trim()
-  el('key').value = ''
-  if (!/^[0-9a-f]{32}$/.test(key)) throw Error(t('err.invalidCode'))
+async function unlock(value, deadline, server) {
+  if (!/^[0-9a-f]{32}$/.test(value)) throw Error(t('err.invalidCode'))
+  key = value
+  expires = deadline
+  clearTimeout(lockedAt)
+  lockedAt = setTimeout(lock, expires - Date.now())
   el('pin').textContent = await request('init')
   await refresh()
-  page(true)
+  page(server)
   el('gate').hidden = true
   el('workspace').hidden = false
-  lockedAt = setTimeout(lock, 30 * 60 * 1000)
+}
+const submit = el('unlock').querySelector('button')
+el('unlock').onsubmit = task(submit, async () => {
+  const value = el('key').value.trim()
+  el('key').value = ''
+  await unlock(value, Date.now() + lifetime, true)
 })
 el('devicesTab').onclick = task(el('devicesTab'), async () => { page(false); await refresh() })
 el('serverTab').onclick = task(el('serverTab'), async () => { page(true); await refresh() })
@@ -188,20 +217,40 @@ el('theme').onclick = () => {
   const root = document.documentElement
   root.dataset.theme = getComputedStyle(root).colorScheme === 'dark' ? 'light' : 'dark'
 }
-el('lock').onclick = lock
-window.addEventListener('pagehide', lock)
+el('lock').onclick = () => lock()
+// Pass the session to a reload in this tab only. Never extend the original deadline.
+window.addEventListener('pagehide', () => {
+  if (!el('workspace').hidden && key && expires > Date.now()) {
+    try {
+      sessionStorage.setItem(sessionName, JSON.stringify({ key, expires, server: el('devices').hidden }))
+    } catch { /* With storage disabled, reload requires a new login. */ }
+  }
+  lock(true)
+})
+window.addEventListener('pageshow', async event => {
+  let saved
+  try {
+    const raw = sessionStorage.getItem(sessionName)
+    sessionStorage.removeItem(sessionName)
+    if (!raw || event.persisted || performance.getEntriesByType('navigation')[0]?.type !== 'reload') return
+    saved = JSON.parse(raw)
+  } catch { return }
+  if (!Number.isSafeInteger(saved?.expires) || saved.expires <= Date.now() || saved.expires > Date.now() + lifetime) return
+  submit.disabled = true
+  try { await unlock(saved.key, saved.expires, saved.server !== false) }
+  catch (err) { lock(); notify(err.message) }
+  finally { submit.disabled = false }
+})
+document.addEventListener('visibilitychange', () => { if (key && Date.now() >= expires) lock() })
 el('search').oninput = el('accounts').onchange = render
-el('newDevice').onclick = () => edit(null)
 el('refresh').onclick = task(el('refresh'), async () => { await refresh(); notifyKey('notice.refreshed') })
 el('cancel').onclick = () => el('editor').close()
-el('editor').addEventListener('close', () => { activeDialogDevice = undefined })
+el('editor').addEventListener?.('close', () => { activeDialogDevice = undefined })
 el('change').onsubmit = task(el('confirm'), async () => {
-  const remove = el('card').readOnly
-  await request(remove ? 'remove' : 'add', el('account').value.trim(), el('card').value.trim())
+  await request('remove', el('account').value.trim(), el('card').value.trim())
   el('editor').close()
-  if (!remove) { el('search').value = ''; el('accounts').value = '' }
   await refresh()
-  notifyKey(remove ? 'notice.revoked' : 'notice.registered')
+  notifyKey('notice.revoked')
 })
 function updateIssue() {
   const reset = issued.has(el('username').value.trim())
@@ -209,28 +258,24 @@ function updateIssue() {
   el('accountHint').textContent = reset ? t('accounts.hintReset') : t('accounts.hintCreate')
 }
 function clearLine() {
-  el('line').replaceChildren()
-  el('share').hidden = true
+  el('publicKey').value = ''
   updateIssue()
 }
-el('url').oninput = el('username').oninput = el('dismiss').onclick = clearLine
+el('username').oninput = clearLine
 el('connection').onsubmit = task(el('issue'), async () => {
-  const url = el('url').value.trim()
+  const publicKey = el('publicKey').value.trim()
   const name = el('username').value.trim()
   const reset = issued.has(name)
   if (reset && !window.confirm(t('accounts.confirmReset', { name }))) return
+  await request(reset ? 'rotate' : 'create', name, publicKey)
   clearLine()
-  const line = await request(reset ? 'rotate' : 'create', name, url)
-  if (el('server').hidden || url !== el('url').value.trim() || name !== el('username').value.trim()) return
-  el('line').textContent = line
-  el('share').hidden = false
+  notifyKey('notice.accountRegistered')
   issued.add(name)
   updateIssue()
   await refresh()
 })
-el('copyLine').onclick = () => copy(el('line').textContent)
 
-for (const select of document.querySelectorAll('select.lang-select')) {
+for (const select of document.querySelectorAll?.('select.lang-select') || []) {
   select.addEventListener('change', event => {
     i18n.setMode(event.target.value)
   })

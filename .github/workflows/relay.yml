@@ -37,6 +37,7 @@ jobs:
           persist-credentials: false
       - name: Build and test native images
         run: |
+          node --test web/session.test.mjs
           docker compose -f relay/compose.yaml --profile admin --profile transport --profile legacy-bridge config -q
           for target in relay web; do
             docker build -f relay/Dockerfile --target "$target" --label "org.opencontainers.image.revision=$GITHUB_SHA" -t "$target:test" .

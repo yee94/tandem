@@ -82,7 +82,7 @@ header h1 { margin-right:auto }
 #empty p { margin-top:8px }
 #connection { max-width:700px }
 #connection button { justify-self:start }
-#share button { color:var(--blue); margin-top:6px }
+.keygen-note code { margin:8px 0 }
 dialog { padding:0; max-width:calc(100vw - 24px) }
 dialog::backdrop { background:#07152670; backdrop-filter:blur(5px) }
 footer { justify-content:flex-end }
@@ -118,4 +118,3 @@ footer { justify-content:flex-end }
 #accountList { margin-top:18px; padding:20px }
 #accountList > div { display:flex; align-items:center; gap:8px; padding:8px 0; flex-wrap:wrap }
 #accountList strong { margin-right:auto; overflow-wrap:anywhere }
-#share code { overflow-wrap:anywhere; white-space:pre-wrap }

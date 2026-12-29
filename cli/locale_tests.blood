@@ -92,3 +92,34 @@ test "RPC dispatch reflects TANDEM_LANG for error messages and rpc.info hint" {
         }
     }
 }
+
+test "v0.4.8 CLI strings are localized across all locales and format cleanly" {
+    let en = i18n.catalog(.En).cli
+    let zh = i18n.catalog(.Zh).cli
+    assert en.usage_account != zh.usage_account
+    assert en.server_issue_usage != zh.server_issue_usage
+    assert en.server_usage != zh.server_usage
+    assert en.help_approval != zh.help_approval
+    assert en.help_summary != zh.help_summary
+    assert en.login_full_cert_required != zh.login_full_cert_required
+    assert en.admission_stale != zh.admission_stale
+    assert en.founder_mismatch != zh.founder_mismatch
+    assert en.approve_before_unlock != zh.approve_before_unlock
+    assert en.upgrade_login_required != zh.upgrade_login_required
+
+    for loc in i18n.ALL_LOCALES {
+        let c = i18n.catalog(loc).cli
+        assert !c.usage_account.is_empty()
+        assert !c.server_issue_usage.is_empty()
+        assert !c.server_usage.is_empty()
+        assert !c.help_approval.is_empty()
+        assert !c.login_full_cert_required.is_empty()
+        assert !c.admission_stale.is_empty()
+        assert !c.founder_mismatch.is_empty()
+        assert !c.approve_before_unlock.is_empty()
+        assert !c.upgrade_login_required.is_empty()
+        let summary = i18n.fmt2(c.help_summary, "extras", "", "domain_help", domain_help(c))
+        assert !summary.contains("{extras}") && !summary.contains("{domain_help}")
+        assert summary.contains("account keygen") && summary.contains("create ACCOUNT PUBLIC_KEY")
+    }
+}

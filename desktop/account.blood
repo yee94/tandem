@@ -32,13 +32,30 @@ priv fn private_action(path: str, move args: Vec<str>, line: str, locale: i18n.L
 
 priv fn login_device(mut s: AppState, path: str, url: str, pin: str) -> std.Result<str, CliError> needs { std.sys.Process, std.sys.Env } {
     let line = std.mem.replace(mut s.credential, "")
-    if line.is_empty() { return cli_login(path, url, pin, s.locale) }
+    if line.is_empty() {
+        let cat = i18n.catalog(s.locale)
+        return .Err(.BadOutput { action: cat.desktop_cli.action_login_short, detail: cat.auth.login_full_line_required })
+    }
     s.login_input.set("")
     if !line.starts_with("$url $pin ") {
         let dc = i18n.catalog(s.locale).desktop_cli
         return .Err(.BadOutput { action: dc.action_login_short, detail: dc.detail_repaste_login })
     }
     private_action(path, ["login"], line, s.locale)
+}
+
+priv fn admission_status(mut s: AppState, text: str) -> bool {
+    s.awaiting = text.starts_with("pending ")
+    if !s.awaiting && !text.starts_with("rejected ") { return false }
+    s.account = .None
+    s.account_error = if s.awaiting { .None } else { .Some(i18n.catalog(s.locale).auth.admission_rejected) }
+    s.peers = []
+    s.requests = []
+    s.agent_enabled = false
+    s.login_input.set("")
+    s.scan_due = false
+    s.notice = .None
+    true
 }
 
 priv fn parse_directory(raw: str) -> Option<Vec<PairCard>> {
@@ -48,10 +65,23 @@ priv fn parse_directory(raw: str) -> Option<Vec<PairCard>> {
         if fields.len() != 2 || devices.len() >= 256 { return .None }
         let .Ok(card) = parse_card(fields[1]) else { return .None }
         let state = fields[0]
-        if state != "new" && state != "sent" && state != "received" && state != "ready" { return .None }
+        if state != "ready" { return .None }
         devices.push(move card)
     }
     .Some(move devices)
+}
+
+priv fn read_inbox(mut s: AppState, text: str) {
+    let ready = Vec.new<str>()
+    let requests = Vec.new<PairCard>()
+    for line in text.lines() {
+        if line.starts_with("pending ") {
+            let raw = line[8..line.len()]
+            if parse_card(raw) is .Ok(card) && requests.len()<256 { requests.push(card.clone()) }
+        } else { ready.push(line.clone()) }
+    }
+    s.requests = move requests
+    finish_discovery(mut s,parse_directory(std.text.join(ready,"\n")))
 }
 
 priv fn finish_discovery(mut s: AppState, result: Option<Vec<PairCard>>) {
@@ -68,7 +98,7 @@ priv fn finish_discovery(mut s: AppState, result: Option<Vec<PairCard>>) {
 
 // Drain the CLI pipe between frames so a slow network never blocks the device page.
 priv fn scan_devices(move job: Option<std.sys.IoChild>, mut buffer: std.bytes.Bytes, mut s: AppState) -> Option<std.sys.IoChild> from {} needs { std.sys.Process, std.sys.Env } {
-    let active = s.account.is_some() && (s.nav is .Devices || s.nav is .Domains) && s.modal is .None
+    let active = (s.account.is_some() || s.awaiting) && s.modal is .None
     if !active || s.scan_due {
         if move job is .Some(child) { child.abort() }
         s.scanning = false
@@ -76,7 +106,8 @@ priv fn scan_devices(move job: Option<std.sys.IoChild>, mut buffer: std.bytes.By
         s.scan_due = false
         buffer.clear()
         let .Some(path) = s.cli_path else { return .None }
-        let .Ok(cmd) = build_cli_command(path, ["domain", "directory"], 7_000_000_000, s.locale) else { return .None }
+        let args: Vec<str> = if s.awaiting { ["whoami"] } else { ["domain", "directory"] }
+        let .Ok(cmd) = build_cli_command(path, move args, 7_000_000_000, s.locale) else { return .None }
         let opts = std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .Null, own_group: true, reset_sigpipe: true }
         let spawned: std.Result<std.sys.IoChild, std.sys.IoError> = try std.sys.spawn_io(cmd, opts)
         let .Ok(child) = move spawned else { finish_discovery(mut s, .None); return .None }
@@ -96,7 +127,12 @@ priv fn scan_devices(move job: Option<std.sys.IoChild>, mut buffer: std.bytes.By
     if out is .Some(done) && done.status == (.Code { code: 0 }) && buffer.len() <= 1114112 {
         let text = buffer.to_str() ?? "!"
         let parts = "$text${done.stdout}".split("\n@root\t")
-        finish_discovery(mut s, parse_directory(parts[0]))
+        if s.awaiting {
+            s.scanning = false
+            if !admission_status(mut s,parts[0].trim()) { s.pending = .RefreshAll }
+            return .None
+        }
+        read_inbox(mut s,parts[0])
         if parts.len() == 2 && s.domains.problem.is_empty() {
             let rows = parse_snapshot(mut s.domains, "@root\t${parts[1]}", s.locale)
             apply_domains(mut s, "list", move rows)

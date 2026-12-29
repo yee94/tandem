@@ -11,7 +11,7 @@
   <header><img src="/app-icon.svg" width="54" height="54" alt="">Tandem <span data-i18n="header.badge">Public Trial Node</span><select id="lang" class="lang-select" data-i18n-aria-label="lang.label" aria-label="Language"></select></header>
   <section id="welcome">
     <h1 data-i18n="welcome.title">One account to connect your devices</h1>
-    <p data-i18n="welcome.desc">Apply just once. Paste the same login line on each computer so Tandem can discover your other devices.</p>
+    <p data-i18n="welcome.desc">Paste the same login line on each computer. The first device joins directly; subsequent devices require approval on a signed-in computer.</p>
     <button id="apply" data-i18n="welcome.apply">Get Trial Account</button>
     <small data-i18n="welcome.note">Keys are generated in this browser and cannot be recovered after leaving this page. Already have an account? Use your existing login info.</small>
   </section>
@@ -21,12 +21,12 @@
     <input id="line" type="password" readonly autocomplete="off" data-i18n-aria-label="issued.lineAria" aria-label="Full login info">
     <button id="copy" data-i18n="issued.copy">Copy Login Info</button>
     <button id="show" data-i18n="issued.show">Show</button>
-    <small data-i18n="issued.note">Save the entire line in a password manager. Anyone with it can join your account or remove devices. It cannot be recovered after refresh.</small>
+    <small data-i18n="issued.note">Save the entire line in a password manager. Anyone holding it can request to join — only approve devices whose fingerprint matches. It cannot be recovered after refresh.</small>
   </section>
   <div role="status" id="status"></div>
   <ol>
     <li data-i18n="steps.one">Open Tandem on each computer, paste the login info, and sign in.</li>
-    <li data-i18n="steps.two">View your other computers and their default domains in Devices.</li>
+    <li data-i18n="steps.two">On a signed-in computer, open Devices, verify the request fingerprint, and click Allow.</li>
     <li data-i18n="steps.three">The trial node provides account and discovery services only. Accessing TCP services requires a self-hosted node with TDP2 support.</li>
   </ol>
   <details><summary data-i18n="faq.addSummary">Already have an account — how do I add a device?</summary><p data-i18n="faq.addBody">Copy your original login info from your password manager. Applying again creates a separate account that cannot see devices on the old one. Give each computer a distinct hostname.</p></details>

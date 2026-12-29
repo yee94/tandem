@@ -121,7 +121,24 @@ test "all 5 locales render every screen and modal cleanly without horizontal ove
             let _ = scene.step_outline_with(lo, mut sh, text, draw_app)
             assert_inside(scene, root.child("identity_detail_dialog").child("center").child("content"), width)
 
-            // 2. Signed-in Devices view (populated + partial DNS) + Access modal + ConfirmRevoke + PermissionGuide
+            // 1b. Awaiting approval screen
+            let awaiting = AppState {
+                locale: loc
+                system_locale: loc
+                identity: .Some(local.clone())
+                cli_path: .Some(SAMPLE_CLI_PATH)
+                awaiting: true
+                pending: .None
+            }
+            scene.invalidate()
+            let _ = scene.step_outline_with(awaiting, mut sh, text, draw_app)
+            let waiting = root.child("waiting")
+            assert_inside(scene, waiting.child("title"), width)
+            assert_inside(scene, waiting.child("key"), width)
+            assert_inside(scene, waiting.child("hint"), width)
+            assert_inside(scene, waiting.child("cancel"), width)
+
+            // 2. Signed-in Devices view (populated + pending admission request + partial/off DNS) + Access modal + ConfirmRevoke + PermissionGuide
             let s = AppState {
                 locale: loc
                 system_locale: loc
@@ -129,6 +146,7 @@ test "all 5 locales render every screen and modal cleanly without horizontal ove
                 cli_path: .Some(SAMPLE_CLI_PATH)
                 identity: .Some(local.clone())
                 peers: [peer.clone()]
+                requests: [peer.clone()]
                 system_domains: .Partial
                 pending: .None
             }
@@ -147,6 +165,24 @@ test "all 5 locales render every screen and modal cleanly without horizontal ove
             let dev_tb = main_pane.child("dev_page").child("dev_toolbar")
             assert_inside(scene, dev_tb.child("actions").child("device_actions").child("refresh_btn"), width)
             assert_inside(scene, dev_tb.child("dev_tb_l").child("partial"), width)
+            let dev_body = main_pane.child("dev_page").child("dev_scroll").child("dev_body")
+            let req_row = dev_body.child("request_0")
+            assert_inside(scene, req_row.child("identity").child("name"), width)
+            assert_inside(scene, req_row.child("identity").child("key"), width)
+            assert_inside(scene, req_row.child("deny"), width)
+            assert_inside(scene, req_row.child("approve"), width)
+            let .Some(deny_r) = scene.rect_of(req_row.child("deny")) else { assert false; return }
+            let .Some(approve_r) = scene.rect_of(req_row.child("approve")) else { assert false; return }
+            assert deny_r.x + deny_r.w <= approve_r.x
+
+            s.system_domains = .Off
+            scene.invalidate()
+            let _ = scene.step_outline_with(s, mut sh, text, draw_app)
+            if std.os.macos() || std.os.windows() {
+                assert_inside(scene, dev_tb.child("dev_tb_l").child("authorize"), width)
+            }
+            assert_inside(scene, dev_tb.child("actions").child("device_actions").child("refresh_btn"), width)
+            s.system_domains = .Partial
 
             s.modal = .Access { card: peer.clone() }
             scene.invalidate()

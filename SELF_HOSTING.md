@@ -1,10 +1,10 @@
 # 自己部署 Tandem Relay 账号服务器
 
-管理员为每位用户开通一次账号。用户在自己的设备上使用同一行登录信息，设备自动加入并获得设备域名。账号服务负责身份核验，协调服务支持加密中继。
+用户在可信电脑上生成登录信息，管理员登记账号公钥。首台设备直接加入。其他新设备粘贴同一行登录信息后，由任一已授权设备核对指纹并允许。协调服务支持加密中继。
 
 **已有账号？** 在桌面端粘贴完整的 `HTTPS地址 服务器公钥 账号名 账号密钥`，核对服务器和账号后登录。设备页每 15 秒自动发现同账号设备，也可以立即刷新。登录信息含账号密钥，只通过加密渠道交付并保存在密码管理器里。设置页只复制公开的服务器信息，不能用它添加设备。
 
-**旧版升级** 请一起升级账号服务、协调服务、Web 管理端及客户端。新协议拒绝明文请求，旧客户端无法连接新版 Relay。保留原数据卷，已登记设备仍可使用原服务器地址、公钥和本机身份登录。仅在原账号尚未开通自助登录时执行「开通登录」。
+**旧版升级** 一起升级账号、协调、Web 管理端及所有客户端，保留原数据卷。旧登记不会自动获得信任。先在一台可信电脑上重新粘贴完整登录信息，再逐台批准其他设备。若旧密钥可能已泄漏，先在本地生成新密钥，登记新公钥后立即在持有原域名配置的可信设备上登录。只有服务器地址和公钥无法加入。
 
 ## For AI · 复制给你的 AI 助手
 
@@ -82,9 +82,9 @@ docker compose exec -T tandem-web cat /tmp/tandem-key
 ssh -N -L 127.0.0.1:8081:127.0.0.1:8081 user@relay.example.com
 ```
 
-输入上面输出的 32 位管理码。在「账号管理」填写账号名和完整 HTTPS 端点，点击「创建账号」。立即保存并安全交付整行登录信息，离开页面后无法取回。选择已有账号可以重置密钥或查看设备。在「设备管理」可按账号筛选或撤销设备，撤销会取消设备访问权限。
+输入上面输出的 32 位管理码。在「账号管理」填写账号名和下节提取的账号公钥，点击「创建账号」。请勿把登录行或私钥输入后台。设备管理仅支持移除登记，批准新设备请在已授权客户端操作。
 
-**管理码只供管理员使用，不要发给设备用户，也不要将管理端口接到公网。** 刷新或锁定页面会清除浏览器中的管理码。要立即使该码失效，请关闭管理容器。Relay 会继续运行。
+**管理码只供管理员使用，不要发给设备用户，也不要将管理端口接到公网。** 刷新当前标签页时，页面通过 `sessionStorage` 暂存管理码并向后台重新验证，验证通过后恢复原来的管理页。刷新不会延长后台运行时间。点击「锁定后台」会清除本页的登录状态。要立即使管理码失效，请关闭管理容器。Relay 会继续运行。
 
 ```sh
 docker compose stop tandem-web
@@ -92,16 +92,24 @@ docker compose stop tandem-web
 
 ### 用命令行开通账号
 
-在安全终端操作。账号名可用小写字母、数字和连字符，最多 32 个字符。将 `$URL` 换成上面配置好的 HTTPS 端点。
+在可信客户端操作。账号名可用小写字母、数字和连字符，最多 32 个字符。`$URL` 为 HTTPS 端点，`$PIN` 为核对过的服务器公钥。`$PRIVATE_LOGIN_FILE` 指向新建的私密文件，妥善保管其中的登录信息。
 
 ```sh
 ACCOUNT='studio'
-docker compose exec -T relay tandem server create "$ACCOUNT" "$URL"
+umask 077
+tandem account keygen "$ACCOUNT" "$URL" "$PIN" > "$PRIVATE_LOGIN_FILE"
+tandem account public < "$PRIVATE_LOGIN_FILE"
 ```
 
-这条命令只输出一次完整登录信息。客户端也可用密码管理器将它通过标准输入交给 `tandem login`。不要把密钥放在命令参数里。每个账号最多 256 台设备，同一账号内设备名必须唯一。`tandem discover` 返回同账号下其他设备的标识。`ready` 表示账号授权有效，设备是否在线需要实际连接验证。
+管理员将上一步输出的公钥填入 `ACCOUNT_PUBLIC_KEY`，在服务器执行
 
-`tandem server accounts` 列出已开通登录的账号，`tandem server list` 列出设备。用户可以在设备页用完整登录信息验证后移出其他设备。管理员可运行 `docker compose exec -T relay tandem server remove "$ACCOUNT" "$CARD"` 撤销指定设备公钥。若设备丢失且可能保存了账号密钥，还须运行 `docker compose exec -T relay tandem server rotate "$ACCOUNT" "$URL"` 并安全交付新密钥。重置密钥不会自动撤销已登记设备，移出设备也不会自动重置密钥。
+```sh
+docker compose exec -T relay tandem server create "$ACCOUNT" "$ACCOUNT_PUBLIC_KEY"
+```
+
+用 `tandem login < "$PRIVATE_LOGIN_FILE"` 登录。返回 `pending` 时，在已有设备运行 `tandem requests`，与申请机的 `tandem identity` 核对后运行 `tandem approve "$CARD"` 或 `tandem reject "$CARD"`。申请机运行 `tandem whoami` 查询并完成登录，桌面版自动查询。待审时可以用 `tandem logout` 取消。每个账号最多 256 台设备，主机名必须唯一。已批准的同一设备退出后重新登录可直接恢复。退出所有设备不会重置首台身份。
+
+`tandem server accounts` 列出账号，`tandem server list` 列出登记。优先在可信设备运行 `tandem revoke "$CARD" < "$PRIVATE_LOGIN_FILE"`。客户端保留已验签的撤销记录，恶意服务器仍可向尚未收到记录的节点隐瞒撤销。管理员执行 `tandem server remove "$ACCOUNT" "$CARD"` 只能在该服务器上禁用登记。全部可信设备丢失或密钥泄漏时，在本地重新生成登录信息并运行 `docker compose exec -T relay tandem server rotate "$ACCOUNT" "$NEW_PUBLIC_KEY"` 更换公钥，所有设备需要重新登录并审批。
 
 ### 备份与升级
 
@@ -253,7 +261,7 @@ URL='https://auth.example.com/account'
 
 ```sh
 ACCOUNT='studio'
-./tandem server create "$ACCOUNT" "$URL"
+./tandem server create "$ACCOUNT" "$ACCOUNT_PUBLIC_KEY"
 ```
 
 通过加密渠道交付登录信息。已绑定其他账号的设备不能直接覆盖绑定。

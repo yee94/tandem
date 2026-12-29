@@ -19,6 +19,7 @@ priv extern service WinLocale {
 }
 
 priv extern service MenuBar {
+    fn notify_request(host: [u8]) = "tandem_notify_request"
     fn widgets_begin() = "tandem_widgets_begin"
     fn widgets_end() = "tandem_widgets_end"
     fn widget(key: u64, spec: [u8], value: [u8], enabled: i32, x: f32, y: f32, w: f32, h: f32, cx: f32, cy: f32, cw: f32, ch: f32) = "tandem_widget"
@@ -58,8 +59,8 @@ priv fn declare_window(s: AppState, mut sh: ui.app.Shell<ui.app.Main, Msg>) {
     if std.os.macos() && (s.menu_enabled || s.nav is .Settings) { sh.every("menu", std.time.Duration { ns: 1_000_000_000 }, .Noop) }
     if std.os.macos() && (s.theme_mode is .System || s.language_mode is .System) { sh.every("theme", std.time.Duration { ns: 1_000_000_000 }, .Noop) }
     if s.account.is_some() && s.nav is .Devices { sh.every("system_domains", std.time.Duration { ns: 1_000_000_000 }, .Noop) }
-    if s.account.is_some() && (s.nav is .Devices || s.nav is .Domains) && s.modal is .None {
-        sh.every("discovery", std.time.Duration { ns: 15_000_000_000 }, .ScanDevices)
+    if (s.account.is_some() || s.awaiting) && s.modal is .None {
+        sh.every("discovery", std.time.Duration { ns: if s.awaiting { 3_000_000_000 } else { 15_000_000_000 } }, .ScanDevices)
         if s.scanning { sh.every("discovery_io", std.time.Duration { ns: 100_000_000 }, .Noop) }
     }
 }
@@ -486,7 +487,27 @@ priv fn run_desktop() -> u8 needs { ui.WindowHost, std.sys.Process, std.sys.Fs, 
             }
         }
         let scanning = state.scanning
+        let previous_requests = state.requests.clone()
         scan = scan_devices(move scan, mut scan_buffer, mut state)
+        if scanning && !state.scanning {
+            let cat = i18n.catalog(state.locale)
+            for request in state.requests {
+                if !has_account_device(previous_requests, request.raw) {
+                    if std.os.macos() {
+                        let title = cat.menu.notify_admission_title
+                        let body = i18n.fmt1(cat.menu.notify_admission_body, "host", request.host)
+                        MenuBar.notify_request("$title\t$body")
+                    }
+                    state.notice = .Some(Notice {
+                        tone: .Warn
+                        title: cat.devices.admission_new_title
+                        detail: i18n.fmt1(cat.devices.admission_new_detail, "host", request.host)
+                    })
+                    break
+                }
+            }
+            if state.pending is .RefreshAll { r.wake_now() }
+        }
         probe = sync_presence(move probe, mut state, hosting.active && hosting.phase is .Ready, mut changed)
         let requested = state.agent_enabled
         agent = sync_agent(move agent, mut state)

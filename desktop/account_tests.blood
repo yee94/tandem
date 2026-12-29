@@ -1,5 +1,23 @@
 namespace tandem_ui
 
+test "pending requests are never actionable peers and awaiting login has no account" {
+    let s = AppState { pending:.None,account:.Some("studio"),cli_path:.Some(SAMPLE_CLI_PATH) }
+    read_inbox(mut s,"pending $SAMPLE_PEER_CARD\n")
+    assert s.requests.len()==1 && s.peers.is_empty()
+    let cmds = ui.Cmds.new<Msg>()
+    reduce(mut s,.DecideAdmission { card:SAMPLE_PEER_CARD,allow:true },mut cmds)
+    assert take_pending(mut s)==.Admission { card:SAMPLE_PEER_CARD,allow:true }
+    let scene = ui.Scene.open<Msg>(1280u64,740.0,580.0)
+    let sh = ui.FakeShell {}
+    let text = ui.OutlineText {}
+    let _ = scene.step_outline_with(s,mut sh,text,draw_app)
+    assert admission_status(mut s,"pending studio") && s.awaiting && s.account.is_none() && s.requests.is_empty()
+    let _ = scene.step_outline_with(s,mut sh,text,draw_app)
+    assert sh.hits > 0
+    assert admission_status(mut s,"rejected studio") && !s.awaiting && s.account.is_none()
+    assert !admission_status(mut s,"studio")
+}
+
 test "login credentials stay outside displayed and saved server information" {
     let s = AppState {}
     let public = "https://auth.example/account $SAMPLE_SERVER_PIN"

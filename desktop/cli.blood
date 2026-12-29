@@ -232,23 +232,6 @@ pub fn cli_identity(cli_path: str, locale: i18n.Locale) -> std.Result<PairCard, 
     }
 }
 
-/// 调用 `tandem login <url> <pin>` 核验服务端公钥与设备归属后保存配置，成功返回账号名。
-pub fn cli_login(cli_path: str, url: str, pin: str, locale: i18n.Locale) -> std.Result<str, CliError> needs { std.sys.Process, std.sys.Env } {
-    let dc = i18n.catalog(locale).desktop_cli
-    let args: Vec<str> = ["login", url.clone(), pin.clone()]
-    let stdout = match run_cli_action(cli_path, dc.action_login, move args, CLI_TIMEOUT_NS, locale) {
-        .Ok(s) => s
-        .Err(e) => return .Err(move e)
-    }
-    match parse_single_line(stdout, dc.detail_login_missing_account) {
-        .Ok(account) => .Ok(account)
-        .Err(detail) => .Err(.BadOutput {
-            action: dc.action_login
-            detail
-        })
-    }
-}
-
 /// 调用 `tandem whoami` 在线核验并返回当前已登录账号名。
 pub fn cli_whoami(cli_path: str, locale: i18n.Locale) -> std.Result<str, CliError> needs { std.sys.Process, std.sys.Env } {
     let dc = i18n.catalog(locale).desktop_cli

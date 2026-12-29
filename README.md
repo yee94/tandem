@@ -104,7 +104,7 @@ Tandem
 | macOS ARM64 → 本机（HTTP） | 100/100 | **10.05 ms** | 11.38 ms | 11.71 ms |
 | Linux ARM64 → 本机（HTTP） | 100/100 | **4.89 ms** | 5.18 ms | 5.38 ms |
 
-常规账号请求上限 **768 B**（实测上行 372–458 B / 下行 138–141 B），加密域名配置上传上限 **2 MiB**。完整原始数据、复现脚本与早期合成帧实验见 [benchmarks/README.md](benchmarks/README.md)。
+常规账号请求上限 **1 KiB**，设备撤销请求上限 **128 KiB**，加密域名配置上传上限 **2 MiB**。完整原始数据、复现脚本与早期合成帧实验见 [benchmarks/README.md](benchmarks/README.md)。
 
 > 未测项：真实跨网 TCP/UDP 转发吞吐、GUI 常驻 CPU/内存、真实远程桌面首帧与延迟、Relay 多客户端高并发。
 
@@ -114,7 +114,7 @@ Tandem
 
 | 功能 | 状态 |
 | --- | --- |
-| 一次开户、自动发现、自动授权与撤销（sealed box 加密） | 已上线 |
+| 一次开户、自动发现、新设备审批与撤销（sealed box 加密） | 支持 |
 | 域名根后缀、服务别名与重写规则的端到端加密同步 | 已上线 |
 | 系统解析（`主机名.tandem`）与本机 SOCKS5 / 端口映射 | macOS / Linux（glibc）/ Windows 可用 |
 | [设备间传输（TDP2）](SELF_HOSTING.md#设备间传输)：IPv4 / IPv6 / 可选 UDP / 中继 / 64 流复用 | 实验性（macOS / Linux / Windows） |
@@ -132,7 +132,7 @@ Tandem
 ### 1. 登录或自建服务器
 
 - **试用节点**：登录页点「试用节点」或[申请个人账号](https://tandem.useyuri.top/)（支持开户、设备发现和域名加密同步；跨机访问需在启用 TDP2 的自部署节点开户）。
-- **已有服务器**：管理员开户一次并加密交付登录信息，各设备粘贴同一行即可自动发现彼此。
+- **已有服务器**：在可信电脑生成登录信息，管理员只登记账号公钥。各设备粘贴同一行，首台直接加入。后续新设备需在已登录设备的「设备」页核对指纹并点「允许」。升级旧版需重新登录。
 - **自己部署**：用 [Docker Compose](SELF_HOSTING.md#docker-compose-部署) 启动 `ghcr.io/yee94/tandem-relay:latest`（`amd64` / `arm64`），启用设备间传输加 `--profile transport up -d relay link`（发布 `8082/TCP`；叠加 [compose.udp.yaml](relay/compose.udp.yaml) 开启 `8082/UDP`），也可用 [For AI 部署指令](SELF_HOSTING.md#for-ai--复制给你的-ai-助手)。
 - **Web 后台**：按需[临时开启 `tandem-web`](SELF_HOSTING.md#临时开启-web-管理后台)创建账号、重置密钥或撤销设备。
 
@@ -165,12 +165,21 @@ Mac 登录后开启「设置 → AI 操作」并点「复制给 AI」，发给�
 # 管理员
 export TANDEM_SERVER_DIR="$HOME/.tandem-server"
 build/tandem server init "https://auth.example.com/account"
-build/tandem server create studio https://auth.example.com/account
+# 在可信客户端执行，PIN 为上一步的服务器公钥，PRIVATE_LOGIN_FILE 指向新的私密文件
+umask 077
+build/tandem account keygen studio https://auth.example.com/account "$PIN" > "$PRIVATE_LOGIN_FILE"
+build/tandem account public < "$PRIVATE_LOGIN_FILE"
+# 管理员仅接收上一行输出的账号公钥
+build/tandem server create studio "$ACCOUNT_PUBLIC_KEY"
 build/tandem server list
 
 # 客户端
 build/tandem identity
 build/tandem login < "$PRIVATE_LOGIN_FILE"  # 登录信息含密钥，只走标准输入
+# 如返回 pending，在已登录设备运行 requests，核对后 approve 或 reject
+build/tandem requests
+build/tandem approve "$OTHER_CARD"
+# 在申请设备查询并完成登录
 build/tandem whoami
 build/tandem discover
 build/tandem list
@@ -193,7 +202,7 @@ pwsh -File scripts/windows.ps1 -VcpkgRoot C:\vcpkg
 
 ### macOS 和 Linux
 
-需要 [Blood 0.0.26](https://github.com/anomalyco/blood/releases/tag/v0.0.26)、Clang（Linux 16+）、libsodium 和系统 `curl`（macOS 面向 Apple Silicon / macOS 27+）：
+需要 [Blood 0.0.26](https://github.com/anomalyco/blood/releases/tag/v0.0.26)、Clang（Linux 16+）、libsodium 和系统 `curl`（macOS 面向 Apple Silicon / macOS 15+）：
 
 ```sh
 sh scripts/test.sh

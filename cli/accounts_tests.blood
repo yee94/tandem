@@ -33,7 +33,27 @@ test "discovery excludes self and other accounts, returns active account members
         let rows: Vec<str> = ["studio $a", "studio $b", "other $c"]
         let now: i64 = 1800000000000000000
         let scan = Intent { account: "studio", mine: a.clone(), peer: "-", op: "discover", issued: now }
-        assert directory(rows, scan) == "ready $b"
+        let issuer = fixture_key(4, mut sk)
+        std.sys.write_text("$root/account-studio", issuer)?
+        let proof = signed(sk, grant_body(issuer, "join:studio", b))?.split("|")[4].clone()
+        std.sys.write_text("$root/cert-${b[4..68]}", proof)?
+        let self_cert = signed(sk, grant_body(issuer,"join:studio",a))?.split("|")[4].clone()
+        std.sys.write_text("$root/cert-${a[4..68]}",self_cert)?
+        let config = AccountServer { url: "", pin: issuer.clone(), expected: "studio", issuer:issuer.clone(), anchor:a[4..68].clone() }
+        let unapproved = directory(root,rows,scan)?
+        assert trusted_reply(root,config,a,"discover","-",unapproved)? == ""
+        let parent = fixture_key(1,mut sk)
+        let body = approval_body(config,b)
+        let edge = signed(sk,body)?
+        std.sys.write_text(admission_file(root,"studio",issuer),"$parent\nallow $b $parent ${edge[(body.len()+1)..edge.len()]}\n")?
+        let raw = directory(root, rows, scan)?
+        assert !raw.contains(c)
+        assert trusted_reply(root, config, a, "discover", "-", raw)? == "ready $b"
+        assert trusted_reply(root, config, a, "discover", "-", "join $a $self_cert\njoin $c $proof")? == ""
+        for op in ["desktop", "relay", "check"] {
+            assert (try trusted_reply(root, config, a, op, c, raw)).is_err()
+            assert (try trusted_reply(root, config, a, op, b, "ready")).is_err()
+        }
         assert (try enroll(root, rows, "other", b)).is_err()
     }
 }
