@@ -2,16 +2,14 @@
 
 **中文** | [English](README.en.md)
 
-**Tandem** 是用 Blood 编写的跨网络设备互联工具，支持远程桌面和 TCP 服务访问，保留现有的系统代理和默认路由。
+**Tandem** 是基于 Blood 的轻量 Tailscale，把不同网络下的机器连成可直接访问的节点：**用 `设备名.tandem` 打开远程桌面、访问对方本机端口与服务**，不改系统网络，不影响现有的 Clash、FlClash 或 VPN。安装包：macOS **3.53 MiB**、Windows **2.42 MiB**、Linux x86_64 **994 KiB**。
 
-![Mac mini 和 MacBook 共用三条域名映射。ai.tandem 和 lab.tandem 分别通往两台设备上的 Magpie，logs.tandem 通往 Runmark。](assets/tandem-routing.webp)
+![Tandem 域名分配看板](assets/screenshots/domains-light.png)
 
-**域名只需分配一次。** 在 Mac mini 上配置好 `logs.tandem`，换到同账号的 MacBook，打开同一个地址就能访问同一个 Runmark 服务。
-
-- **自研 TDP2 协议**：内网 TCP 优先、IPv6 TCP 直连、可选 UDP 直连、TCP 中继自动回退；单会话复用 64 条并发流，切路不掉线。
-- **零网络侵入**：不建 TUN、不改系统代理、不接管默认路由、不劫持全局 DNS、不改 `hosts`，与 Clash / FlClash 直接共存。
-- **零运行时依赖**：Blood 0.0.26 原生编译，无 Electron、Node.js 或 Go 运行时。
-- **AI 原生 + 实时速率**：设置页单开关启用本机 Unix Socket RPC（内置 Skill）；macOS 菜单栏常驻上下行速率。
+- **域名一次配置，全设备同步**：同账号设备自动获得 `主机名.tandem`，域名别名与根后缀在设备间端到端加密同步，换台电脑打开同一个地址即可访问。
+- **自研 TDP2 加密传输**：内网 IPv4 TCP → IPv6 TCP → 可选 UDP 直连 → TCP 中继自动回退；单会话复用 64 条并发流，切路不掉线。
+- **零网络侵入**：不建 TUN、不改系统代理、不接管默认路由、不劫持全局 DNS、不改 `hosts`。
+- **零运行时依赖**：Blood 0.0.26 原生编译，无 Electron、Node.js 或 Go 运行时；内置 AI 操作 RPC 与 macOS 菜单栏速率。
 
 ---
 
@@ -40,23 +38,23 @@ Existing network
   Browser / Apps  --->  System DNS & Proxy  --->  Clash / FlClash / VPN  --->  Internet
 
 Tandem
-  Login / Discover --->  HTTPS /account (sealed box)  --->  Relay server
+  Login / Sync    --->  HTTPS /account (sealed box)  --->  Relay server
   TCP / Desktop   --->  TDP2 encrypted link          --->  Direct IPv4 TCP > IPv6 TCP > UDP direct > TCP relay
   AI control      --->  ~/.tandem/agent.sock
-  dev.tandem      --->  System resolver + loopback  --->  Peer TCP service
-                  --->  Local SOCKS5 gateway         --->  Peer TCP service
+  dev.tandem      --->  System resolver + loopback   --->  Peer TCP service
+                  --->  Local SOCKS5 (127.0.0.1:17890)
 ```
 
 自研应用层传输协议 **TDP2**（源码公开，细节见 [transport/README.md](transport/README.md)）：
 
 | 维度 | 设计 |
 | --- | --- |
-| 加密与绑定 | `TDL1` 记录头（16 B，作 AAD）+ `XChaCha20-Poly1305`（随机 24 B nonce）；握手用临时 `X25519` + `Ed25519` 双向签名绑定账号、服务器公钥、会话范围与双方临时密钥 |
-| 自动选路 | 内网直连（IPv4 TCP，支持企业内网和 VPN）→ IPv6 TCP 直连 → 可选 UDP 直连（`TDO2` 44 B 映射查询，支持 IPv6）→ 回退加密 TCP 中继；内网恢复后自动切回 |
-| UDP 直连 | Linux 客户端和协调服务默认关闭，追加 `--udp` 开启。macOS 和 Windows 默认开启。任一端使用 `--no-udp` 即可跳过 UDP，保留内网直连、IPv6 直连与中继 |
-| 复用与窗口 | 单会话最多 **64 条**并发 TCP 流；**128 条**接收窗口与累计 ACK；UDP 数据报 ≤ 1,200 B（载荷 1,135 B），TCP 记录 ≤ 64 KiB（载荷 65,471 B） |
+| 加密与绑定 | `TDL1` 记录头（16 B，作 AAD）+ `XChaCha20-Poly1305`（随机 24 B nonce）；临时 `X25519` + `Ed25519` 双向签名绑定账号、服务器公钥、会话范围与双方临时密钥 |
+| 自动选路 | 内网 IPv4 TCP（支持路由内网与 VPN）→ IPv6 TCP → 可选 UDP 直连（`TDO2` 映射查询，支持 IPv6）→ 加密 TCP 中继；内网恢复后自动切回 |
+| UDP 开关 | macOS / Windows 默认开启；Linux 客户端与协调服务默认关闭（加 `--udp` 开启）。任一端加 `--no-udp` 即可跳过 UDP |
+| 复用与窗口 | 单会话最多 **64 条**并发 TCP 流；**128 条**接收窗口与累计 ACK；UDP ≤ 1,200 B，TCP 记录 ≤ 64 KiB |
 | 切路不断连 | 确认超时或链路中断时，按原序把未确认密文重发到 TCP 中继，保留已有本机连接 |
-| 访问与撤销 | 不碰 TUN / 代理 / 路由 / 全局 DNS / `hosts`；每 15 s 复核账号归属，撤销后在复核时断开 |
+| 撤销与隔离 | 不碰 TUN / 代理 / 路由 / 全局 DNS / `hosts`；每 15 s 复核账号归属，撤销即断开 |
 
 ---
 
@@ -64,25 +62,23 @@ Tandem
 
 | 维度 | Tandem | 常见方案 |
 | --- | --- | --- |
-| 体积与运行时 | Blood 原生编译，桌面包 **2–3 MiB** | 常附带 Chromium / 完整运行时 |
-| 网络共存 | 零系统接管，与 Clash / FlClash / VPN 直接共存 | 常建虚拟网卡或接管 DNS，易冲突 |
-| 协议与路径 | 自研 TDP2，Direct IPv4 TCP → IPv6 TCP → 可选 UDP → TCP 中继自动切换 | 多依赖单一固定通道或重型协议栈 |
-| 账号与信任 | 一次开户、多设备自动发现并授权 | 常需复杂 ACL 或会员体系 |
-| 设备域名 | 默认 `主机名.tandem`，按端口访问 TCP 服务 | 多依赖 IP:端口或自建 CA |
-| 运维与 AI | 轻量 Relay + 按需 Web 后台；内置 Unix Socket RPC 与 Skill | 常驻重型控制面，需额外封装 |
+| 体积与运行时 | Blood 原生编译，**1–3.5 MiB** | 常附带 Chromium / 完整运行时 |
+| 网络共存 | 零系统接管，与 Clash / FlClash / VPN 共存 | 常建虚拟网卡或接管 DNS，易冲突 |
+| 协议与路径 | 自研 TDP2，四级路径自动选路与回退 | 多依赖单一通道或重型协议栈 |
+| 账号与域名 | 一次开户、自动发现、域名加密跨设备同步 | 常需复杂 ACL 或手工配置每台设备 |
+| 运维与 AI | 轻量 Relay + 按需 Web 后台；内置 RPC 与 Skill | 常驻重型控制面，需额外封装 |
 
 ---
 
-## 包体积
+## 包体积（v0.4.3 Release）
 
-| 产物 | 大小 | 内容 | 来源 |
-| --- | ---: | --- | --- |
-| `Tandem-macOS-arm64.zip` | **3.09 MiB** | `tandem-ui`、`tandem`、`Updater.app`、图标与 SVG | 0.2.0 本地构建 |
-| `Tandem-Windows-x64.zip` | **2.15 MiB** | `tandem-ui.exe`、`tandem.exe`、SVG | CI（`0dc76eb`） |
-| `Tandem-linux-arm64.tar.gz` | **838 KiB** | `tandem`、`authority.cgi`、`tandem-relay`、`tandem-lab` | 0.1 本地构建 |
-| `Tandem-linux-x86_64.tar.gz` | **1.36 MiB** | 同上，静态链接 `libsodium 1.0.23` | 0.1 本地构建 |
+| 产物 | 大小 | 内容 |
+| --- | ---: | --- |
+| `Tandem-macOS-arm64.zip` | **3.53 MiB** | `tandem-ui`、`tandem`、`Updater.app`、图标与 SVG |
+| `Tandem-Windows-x64.zip` | **2.42 MiB** | `tandem-ui.exe`、`tandem.exe`、SVG |
+| `Tandem-linux-x86_64.tar.gz` | **994 KiB** | `tandem`、`authority.cgi` 等 CLI 与服务端程序 |
 
-单文件大小：macOS ARM64（0.2.0）`tandem-ui` **2.63 MiB**、`tandem` **1.34 MiB**、`updater` **493 KiB**、`authority.cgi` **478 KiB**、`Tandem.icns` **935 KiB**；Linux ARM64（0.1）`tandem` **642 KiB**、`authority.cgi` **322 KiB**、`tandem-relay` **130 KiB**。
+下载：[GitHub Releases](https://github.com/yee94/tandem/releases/latest)（附 SHA-256 校验文件）。
 
 ---
 
@@ -108,7 +104,7 @@ Tandem
 | macOS ARM64 → 本机（HTTP） | 100/100 | **10.05 ms** | 11.38 ms | 11.71 ms |
 | Linux ARM64 → 本机（HTTP） | 100/100 | **4.89 ms** | 5.18 ms | 5.38 ms |
 
-常规账号请求上限 **768 B**（实测上行 372–458 B / 下行 138–141 B），加密域名配置上传上限 **2 MiB**。桌面端登录后会运行设备访问进程。早期本地合成桌面帧实验（320×180 RGBA、RSS 4.55 MiB、与真实远程桌面无关）及全部原始数据与复现脚本见 [benchmarks/README.md](benchmarks/README.md)。
+常规账号请求上限 **768 B**（实测上行 372–458 B / 下行 138–141 B），加密域名配置上传上限 **2 MiB**。完整原始数据、复现脚本与早期合成帧实验见 [benchmarks/README.md](benchmarks/README.md)。
 
 > 未测项：真实跨网 TCP/UDP 转发吞吐、GUI 常驻 CPU/内存、真实远程桌面首帧与延迟、Relay 多客户端高并发。
 
@@ -119,15 +115,15 @@ Tandem
 | 功能 | 状态 |
 | --- | --- |
 | 一次开户、自动发现、自动授权与撤销（sealed box 加密） | 已上线 |
-| [设备间传输（TDP2）](SELF_HOSTING.md#设备间传输)：内网 TCP / IPv6 TCP / 可选 UDP 打洞 / TCP 中继 / 64 流复用 | 实验性（macOS / Linux / Windows） |
-| 远程桌面：在设备列表点「连接桌面」。Mac 之间自动启用隐私遮罩，Windows 使用系统 RDP | 实验性（Windows 未做真机验收） |
-| 流量日志（本机时区，区分内网直连 / IPv6 直连 / UDP 直连 / 中继 / 失败，无正文） | 已上线 |
-| macOS 菜单栏实时速率与同账号服务入口 | 已上线 |
-| AI 操作 RPC（单开关 `~/.tandem/agent.sock` + 内置 Skill） | 已上线（macOS / Linux） |
-| macOS 自动更新（系统 `curl`，无需 `gh`） | 已上线 |
+| 域名根后缀、服务别名与重写规则的端到端加密同步 | 已上线 |
+| 系统解析（`主机名.tandem`）与本机 SOCKS5 / 端口映射 | macOS / Linux（glibc）/ Windows 可用 |
+| [设备间传输（TDP2）](SELF_HOSTING.md#设备间传输)：IPv4 / IPv6 / 可选 UDP / 中继 / 64 流复用 | 实验性（macOS / Linux / Windows） |
+| 远程桌面（Mac 间自动隐私遮罩，Windows 调用系统 RDP） | 实验性（Windows 未做真机验收） |
+| 流量日志（本机时区，区分四条路径与失败，无正文） | 已上线 |
+| macOS 菜单栏速率与服务快捷入口、自动更新（系统 `curl`） | 已上线 |
+| AI 操作 RPC（`~/.tandem/agent.sock` + 内置 Skill） | 已上线（macOS / Linux） |
 | Docker `tandem-relay` & 按需开启 `tandem-web` | 已上线 |
-| `.tandem` 域名看板、前缀重写与预览 | 设备域名可访问，自定义路径仅预览 |
-| 系统名称解析 / 自定义服务路径转发 | macOS、Linux（glibc）、Windows 可启用系统解析，路径重写仅支持预览 |
+| 自定义服务路径重写实际转发 | 规划中（当前仅预览） |
 
 ---
 
@@ -135,44 +131,33 @@ Tandem
 
 ### 1. 登录或自建服务器
 
-- **试用节点**：在登录页点「试用节点」，或直接[申请个人账号](https://tandem.useyuri.top/)（浏览器生成密钥，只提交公钥与签名）。新版节点支持开户、设备发现和加密域名同步。跨机访问需要在支持 TDP2 的自部署节点开户。
-- **已有服务器**：管理员开户一次，把完整登录信息通过加密渠道交付；设备登录后自动发现同账号设备。
-- 用 [Docker Compose](SELF_HOSTING.md#docker-compose-部署) 自行部署 `ghcr.io/yee94/tandem-relay:latest`（`amd64` / `arm64`），启用设备间传输加 `--profile transport up -d relay link`。默认发布 `8082/TCP`，叠加 [compose.udp.yaml](relay/compose.udp.yaml) 开启 UDP 并发布 `8082/UDP`。也可用 [For AI 部署指令](SELF_HOSTING.md#for-ai--复制给你的-ai-助手)。
+- **试用节点**：登录页点「试用节点」或[申请个人账号](https://tandem.useyuri.top/)（支持开户、设备发现和域名加密同步；跨机访问需在启用 TDP2 的自部署节点开户）。
+- **已有服务器**：管理员开户一次并加密交付登录信息，各设备粘贴同一行即可自动发现彼此。
+- **自己部署**：用 [Docker Compose](SELF_HOSTING.md#docker-compose-部署) 启动 `ghcr.io/yee94/tandem-relay:latest`（`amd64` / `arm64`），启用设备间传输加 `--profile transport up -d relay link`（发布 `8082/TCP`；叠加 [compose.udp.yaml](relay/compose.udp.yaml) 开启 `8082/UDP`），也可用 [For AI 部署指令](SELF_HOSTING.md#for-ai--复制给你的-ai-助手)。
 - **Web 后台**：按需[临时开启 `tandem-web`](SELF_HOSTING.md#临时开启-web-管理后台)创建账号、重置密钥或撤销设备。
 
-### 2. 设备间连接与端口转发
+### 2. 访问设备与配置域名
 
-同账号设备自动获得 `主机名.tandem`。桌面端登录后自动运行设备访问服务，Linux CLI 运行 `tandem link up`。同账号的其他设备可访问本机 `127.0.0.1` 上所有 TCP 服务，请保留服务自身的登录验证。需要新版客户端、账号服务和 TDP2 协调服务。
+同账号设备登录后自动启动访问服务（Linux CLI 运行 `tandem link up`），并获得 `主机名.tandem`。同账号设备可访问彼此 `127.0.0.1` 上的 TCP 服务，请保留业务服务自身认证。
 
-在「设备 → 访问」复制完整的 HTTP 链接，Mac 还可用默认浏览器打开该链接。设备图标右下角的绿点表示在线，灰点表示离线，空心点表示状态尚未确认。自定义端口、HTTPS 和本地 TCP 映射在「设置 → TCP 端口转发」中设置。本地访问端口留空时自动分配。
-
-在签名版 macOS 或 Windows 客户端的「设备」页点击「授权系统解析」。Linux（glibc + systemd）和 Windows 也可以运行 `tandem network install`。首次安装需要管理员授权，日常使用普通账号运行 `tandem link up` 或登录桌面端即可。
-
-用普通浏览器打开 `http://dev.tandem:3000/`，或在终端运行 `ssh dev.tandem`，前提是对端已开启对应服务。Tandem 只解析已分配的完整域名，不更改默认路由或全局代理。运行 `tandem domain root team.test` 会同时修改同账号设备域名和已有别名的后缀。
-
-根域名、服务别名、目标设备、地址和重写规则在同账号设备间端到端加密同步。新版只读取账号配置，旧版本机域名需重新分配。详见[升级和密钥重置](SELF_HOSTING.md#设备域名与访问)。
-
-未启用系统解析时，可使用 SOCKS5 或本地端口映射。
-
-```sh
-tandem domain machines
-curl --noproxy '' --proxy socks5h://127.0.0.1:17890 http://dev.tandem:3000/
-# 不支持 SOCKS5 的客户端可改用下面的命令，使用期间保持进程运行
-tandem link access dev.tandem 3000 13000
-```
-
-映射建立后连接 `127.0.0.1:13000`。`ready` 只表示同账号授权有效，连通性以目标服务的响应为准。详见[设备域名与访问](SELF_HOSTING.md#设备域名与访问)。
-
-### 3. 域名看板与 AI 操作
-
-![Tandem 域名分配看板](assets/screenshots/domains-light.png)
-
-- **服务别名**。在「域名分配 → 分配域名」选择设备，填写短名和端口即可用别名的 80 端口访问服务。HTTPS 回环地址使用 443，证书由目标服务提供。别名由用户创建。带路径、重写规则或非回环地址的配置仅支持预览。
+- **系统解析（推荐）**：在签名版 macOS / Windows 客户端的「设备」页点「授权系统解析」（Linux glibc + systemd 和 Windows 也可运行 `tandem network install`，首次需管理员授权）。之后可直接用浏览器打开 `http://dev.tandem:3000/` 或 `ssh dev.tandem`。
+- **免系统解析**：使用本机 SOCKS5 或端口映射：
   ```sh
-  build/tandem domain add Magpie "$OTHER_CARD" http://127.0.0.1:3456/magpie magpie --rewrite /api /v1
-  build/tandem domain preview magpie '/api/users?page=1'
+  tandem domain machines
+  curl --noproxy '' --proxy socks5h://127.0.0.1:17890 http://dev.tandem:3000/
+  tandem link access dev.tandem 3000 13000
   ```
-- **AI 操作**：Mac 登录后开启「设置 → AI 操作」并点「复制给 AI」，发给可执行本机命令的 AI（[操作指南 skills/tandem/SKILL.md](skills/tandem/SKILL.md)）。macOS / Linux 也可手动运行 `tandem rpc serve`，仅监听 `~/.tandem/agent.sock`，关闭即停。
+- **服务别名与根域名**：在「域名分配 → 分配域名」选设备、填短名和端口即可用别名 80 端口（HTTPS 用 443）访问；配置会加密同步到同账号所有设备。改根后缀：`tandem domain root team.test`。路径重写规则目前仅支持预览：
+  ```sh
+  build/tandem domain add API "$OTHER_CARD" http://127.0.0.1:8080/api api --rewrite /api /v1
+  build/tandem domain preview api '/api/users?page=1'
+  ```
+
+详见[设备域名与访问](SELF_HOSTING.md#设备域名与访问)。
+
+### 3. AI 操作
+
+Mac 登录后开启「设置 → AI 操作」并点「复制给 AI」，发给可执行本机命令的 AI（[skills/tandem/SKILL.md](skills/tandem/SKILL.md)）。macOS / Linux 也可手动运行 `tandem rpc serve`，仅监听 `~/.tandem/agent.sock`，关闭即停。
 
 ### 4. CLI 账号与设备命令
 
@@ -189,7 +174,6 @@ build/tandem login < "$PRIVATE_LOGIN_FILE"  # 登录信息含密钥，只走标�
 build/tandem whoami
 build/tandem discover
 build/tandem list
-# 将 OTHER_CARD 设为列表中目标设备的完整标识。
 build/tandem status "$OTHER_CARD"
 build/tandem traffic
 build/tandem traffic clear
