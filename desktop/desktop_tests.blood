@@ -437,3 +437,30 @@ test "redesigned navigation, drawers, dialogs, inbox auto-open, and responsive v
     let _ = scene.step_outline_with(s, mut sh, text, draw_app)
     assert(sh.presented >= 7u64)
 }
+
+priv fn workspace_input(mut s: AppState, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    reduce(mut s, move msg, mut cmds)
+    move cmds
+}
+
+test "workspace theme button and refresh shortcut work without interrupting a modal" {
+    let s = AppState { account: .Some("studio"), pending: .None }
+    let scene = ui.Scene.open<Msg>(1280u64, 740.0, 580.0)
+    let sh = ui.FakeShell {}
+    let text = ui.OutlineText {}
+    let _ = scene.step_outline_with(s, mut sh, text, draw_app)
+    let sidebar = ui.key("root").child("ws_root").child("ws_sidebar_wrap").child("ws_sidebar")
+    let toggle = sidebar.child("sb_brand").child("theme_btn")
+    scene.input_with(mut s, .Activate { id: toggle }, draw_app, workspace_input)
+    assert(s.theme is .Light)
+    let _ = scene.step_outline_with(s, mut sh, text, draw_app)
+    scene.input_with(mut s, .Key { key: .Char { ch: 'r' }, mods: ui.Mods { cmd: true } }, draw_app, workspace_input)
+    assert(s.pending is .RefreshAll)
+    s.pending = .None
+    s.modal = .PairDrawer
+    scene.invalidate()
+    let _ = scene.step_outline_with(s, mut sh, text, draw_app)
+    scene.input_with(mut s, .Key { key: .Char { ch: 'r' }, mods: ui.Mods { cmd: true } }, draw_app, workspace_input)
+    assert(s.pending is .None)
+    assert(s.modal is .PairDrawer)
+}

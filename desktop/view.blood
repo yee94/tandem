@@ -254,8 +254,19 @@ priv fn draw_feedback_strip(s: AppState, t: shadcn.Theme, sc: SemanticColors, mu
     }
 }
 
+priv fn draw_theme_button(t: shadcn.Theme, mut v: ui.View<Msg>) {
+    shadcn.button(
+        mut v,
+        "theme_btn",
+        if t.dark { "切换浅色外观" } else { "切换深色外观" },
+        shadcn.ButtonProps { variant: .Ghost, size: .IconSm, icon: if t.dark { "sun.max" } else { "moon" } },
+        t,
+        .ToggleTheme,
+    )
+}
+
 /// 左侧避让窗口控制，右侧把刷新和外观切换收进同一块玻璃。
-priv fn draw_logged_out_topbar(s: AppState, t: shadcn.Theme, mut v: ui.View<Msg>) {
+priv fn draw_logged_out_topbar(t: shadcn.Theme, mut v: ui.View<Msg>) {
     let bar_st = v.style(ui.Style {
         pad: ui.Insets { left: 92.0, right: 18.0, top: 0.0, bottom: 0.0 }
     })
@@ -274,16 +285,7 @@ priv fn draw_logged_out_topbar(s: AppState, t: shadcn.Theme, mut v: ui.View<Msg>
                 t,
                 .RefreshAll,
             )
-            let theme_ic = if s.theme is .Light { "moon" } else { "sun.max" }
-            let theme_lbl = if s.theme is .Light { "切换深色外观" } else { "切换浅色外观" }
-            shadcn.button(
-                mut v,
-                "lo_theme_btn",
-                theme_lbl,
-                shadcn.ButtonProps { variant: .Ghost, size: .IconSm, icon: theme_ic },
-                t,
-                .ToggleTheme,
-            )
+            draw_theme_button(t, mut v)
         }
     }
 }
@@ -291,7 +293,7 @@ priv fn draw_logged_out_topbar(s: AppState, t: shadcn.Theme, mut v: ui.View<Msg>
 /// 未登录首屏以设备和登录框为中心，本机配对卡作为辅助操作。
 priv fn draw_logged_out_screen(s: AppState, t: shadcn.Theme, sc: SemanticColors, mut v: ui.View<Msg>) {
     v.col("lo_layout", ui.Box.fill()) { mut v =>
-        draw_logged_out_topbar(s, t, mut v)
+        draw_logged_out_topbar(t, mut v)
 
         let stage_pad = v.style(ui.Style {
             pad: ui.Insets { left: 28.0, right: 28.0, top: 8.0, bottom: 48.0 }
@@ -482,7 +484,7 @@ priv fn draw_logged_out_screen(s: AppState, t: shadcn.Theme, sc: SemanticColors,
 }
 
 /// 悬浮边栏，顶部留出 macOS 窗口控制区域。
-priv fn draw_workspace_sidebar(s: AppState, t: shadcn.Theme, sc: SemanticColors, mut v: ui.View<Msg>) {
+priv fn draw_workspace_sidebar(s: AppState, t: shadcn.Theme, mut v: ui.View<Msg>) {
     let side_st = v.style(ui.Style {
         bg: .Some(t.sidebar)
         color: .Some(t.sidebar_foreground)
@@ -497,10 +499,12 @@ priv fn draw_workspace_sidebar(s: AppState, t: shadcn.Theme, sc: SemanticColors,
             v.rect("traffic_spacer", ui.Box { w: .Fill, h: .Fixed { pt: 44.0 } })
             v.decorative()
 
-            let brand_pad = v.style(ui.Style { pad: ui.Insets { left: 16.0, top: 2.0, right: 14.0, bottom: 14.0 } })
+            let brand_pad = v.style(ui.Style { pad: ui.Insets { left: 16.0, right: 10.0, bottom: 6.0 } })
             v.row("sb_brand", ui.Box { h: .Hug, align: .Center, gap: 9.0, style: brand_pad }) { mut v =>
                 draw_brand_mark(mut v, "sb_logo", 22.0, t.sidebar_foreground, t.primary)
-                shadcn.text(mut v, "sb_title", "Tandem", t, 17.0, ui.FACE_SEMIBOLD, t.sidebar_foreground)
+                let title = v.style(ui.Style { font: t.font(17.0, ui.FACE_SEMIBOLD), color: .Some(t.sidebar_foreground) })
+                v.text_box("sb_title", "Tandem", .Fill, .Hug, title)
+                draw_theme_button(t, mut v)
             }
 
             let nav_pad = v.style(ui.Style { pad: ui.Insets.xy(10.0, 6.0) })
@@ -528,54 +532,6 @@ priv fn draw_workspace_sidebar(s: AppState, t: shadcn.Theme, sc: SemanticColors,
                     t,
                     .SelectNav { tab: .Identity },
                 )
-            }
-
-            // 底部无边框账号入口与轻工具区
-            let foot_pad = v.style(ui.Style { pad: ui.Insets.all(10.0) })
-            v.col("sb_footer", ui.Box { h: .Hug, gap: 6.0, style: foot_pad }) { mut v =>
-                if s.account is .Some(acct) {
-                    let acct_st = v.style(ui.Style {
-                        bg: .Some(ui.Color.clear())
-                        hover_bg: .Some(t.sidebar_accent)
-                        radius: 8.0
-                        corners: .Rounded
-                        pad: ui.Insets.xy(10.0, 8.0)
-                    })
-                    v.row("sb_acct_card", ui.Box { h: .Hug, align: .Center, justify: .SpaceBetween, gap: 8.0, style: acct_st }) { mut v =>
-                        v.on_click(.SelectNav { tab: .Identity })
-                        v.row("sb_acct_l", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 8.0 }) { mut v =>
-                            let dot_st = v.style(ui.Style { bg: .Some(sc.teal), corners: .Capsule })
-                            v.rect("sb_dot", ui.Box { w: .Fixed { pt: 7.0 }, h: .Fixed { pt: 7.0 }, style: dot_st })
-                            v.decorative()
-                            let name_st = v.style(ui.Style { font: t.font(12.5, ui.FACE_MEDIUM), color: .Some(t.sidebar_foreground) })
-                            v.text_box("sb_acct_name", acct, .Fill, .Hug, name_st)
-                        }
-                        shadcn.icon(mut v, "sb_acct_chev", "chevron.right", 11.0, t.muted_foreground)
-                    }
-                }
-
-                v.row("sb_tools", ui.Box { h: .Hug, gap: 4.0, align: .Center }) { mut v =>
-                    v.col("sb_refresh_wrap", ui.Box { w: .Fill, h: .Hug }) { mut v =>
-                        shadcn.button(
-                            mut v,
-                            "refresh_btn",
-                            "刷新",
-                            shadcn.ButtonProps { variant: .Ghost, size: .Sm, icon: "arrow.clockwise", full: true },
-                            t,
-                            .RefreshAll,
-                        )
-                    }
-                    let theme_ic = if s.theme is .Light { "moon" } else { "sun.max" }
-                    let theme_lbl = if s.theme is .Light { "切换深色外观" } else { "切换浅色外观" }
-                    shadcn.button(
-                        mut v,
-                        "theme_btn",
-                        theme_lbl,
-                        shadcn.ButtonProps { variant: .Ghost, size: .IconSm, icon: theme_ic },
-                        t,
-                        .ToggleTheme,
-                    )
-                }
             }
         }
     }
@@ -864,7 +820,8 @@ priv fn draw_identity_view(s: AppState, t: shadcn.Theme, sc: SemanticColors, mut
 /// 已登录双栏主工作区。
 priv fn draw_logged_in_workspace(s: AppState, t: shadcn.Theme, sc: SemanticColors, mut v: ui.View<Msg>) {
     v.row("ws_root", ui.Box.fill()) { mut v =>
-        draw_workspace_sidebar(s, t, sc, mut v)
+        if s.modal is .None { v.key(.Char { ch: 'r' }, ui.Mods { cmd: true }, .RefreshAll) }
+        draw_workspace_sidebar(s, t, mut v)
         v.col("ws_main", ui.Box.fill()) { mut v =>
             match s.nav {
                 .Devices => draw_devices_view(s, t, sc, mut v)
