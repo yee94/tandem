@@ -1,25 +1,33 @@
 namespace tandem
 
-// The reusable login line is issued once. Only the verification key lives on disk.
+// Generate the reusable login line only on the trusted client.
+priv fn account_command(args: Vec<str>) -> u8 needs { std.sys.Stdio, Sodium } fails { std.sys.IoError } {
+    if args.len() == 2 && args[1] == "public" {
+        let line = (std.sys.Stdio.read_all_bytes(512)?.to_str() ?? "").trim().split(" ")
+        if line.len() != 4 || !valid_url(line[0]) || !valid_key(line[1]) || !valid_account(line[2]) { fail refused() }
+        return print_line(account_public(line[3])?)?
+    }
+    if args.len() != 5 || args[1] != "keygen" || !valid_account(args[2]) || !valid_url(args[3]) || !valid_key(args[4]) {
+        return error("用法：tandem account keygen ACCOUNT URL PIN | account public < LOGIN_FILE")
+    }
+    let seed = Vec.filled<u8>(32, 0)
+    defer Sodium.clear(mut seed)
+    Sodium.random(mut seed)
+    print_line("${args[3]} ${args[4]} ${args[2]} ${std.enc.hex_str(seed)}")?
+}
+
 priv fn issue_account(root: str, args: Vec<str>) -> u8 needs { Windows, std.sys.Fs, std.sys.Stdio, Sodium } fails { std.sys.IoError } {
-    if args.len() != 4 || !valid_account(args[2]) || !valid_url(args[3]) || !args[3].starts_with("https://") {
-        return error("用法：tandem server create|rotate 账号 HTTPS地址")
+    if args.len() != 4 || !valid_account(args[2]) || !valid_key(args[3]) {
+        return error("用法：tandem server create|rotate ACCOUNT ACCOUNT_PUBLIC_KEY")
     }
     let file = "$root/account-${args[2]}"
     if std.sys.Fs.exists(file)? != (args[1] == "rotate") { return error("账号已开通或尚未创建。重置登录密钥请显式使用 rotate。") }
-    let seed = Vec.filled<u8>(32, 0)
-    defer Sodium.clear(mut seed)
-    let sk = Vec.filled<u8>(64, 0)
-    defer Sodium.clear(mut sk)
-    let pk = Vec.filled<u8>(32, 0)
-    let identity = read_seed(root)?
-    defer Sodium.clear(mut identity)
-    if Sodium.derive(mut pk, mut sk, identity) != 0 { fail refused() }
-    let pin = std.enc.hex_str(pk)
-    Sodium.random(mut seed)
-    if Sodium.derive(mut pk, mut sk, seed) != 0 { fail refused() }
-    std.sys.write_text(file, std.enc.hex_str(pk))?
-    print_line("${args[3]} $pin ${args[2]} ${std.enc.hex_str(seed)}")?
+    std.sys.write_text(file, args[3])?
+    print_line(args[3])?
+}
+
+priv fn account_public(credential: str) -> str needs { Sodium } fails { std.sys.IoError } {
+    account_proof(credential, "")?
 }
 
 priv fn account_proof(credential: str, message: str) -> str needs { Sodium } fails { std.sys.IoError } {
@@ -29,6 +37,7 @@ priv fn account_proof(credential: str, message: str) -> str needs { Sodium } fai
     defer Sodium.clear(mut sk)
     let pk = Vec.filled<u8>(32, 0)
     if seed.len() != 32 || Sodium.derive(mut pk, mut sk, seed) != 0 { fail refused() }
+    if message.is_empty() { return std.enc.hex_str(pk) }
     let proof = signed(sk, message)?
     proof[(message.len()+1)..proof.len()].clone()
 }
@@ -58,29 +67,49 @@ priv fn remove_device(root: str, rows: Vec<str>, card: str) needs { Windows, std
 }
 
 // A device signature alone cannot add devices or revoke another device.
-priv fn account_change(root: str, rows: Vec<str>, f: Vec<str>, intent: Intent) needs { Windows, std.sys.Fs, Sodium } fails { std.sys.IoError } {
+priv fn account_change(root: str, rows: Vec<str>, f: Vec<str>, intent: Intent) -> str needs { Windows, std.sys.Fs, Sodium } fails { std.sys.IoError } {
     let proof = f[4].split(":")
-    if proof.len() != 2 || !valid_account(intent.account) { fail refused() }
+    if proof.len() != (if intent.op == "join" { 3u64 } else { 4u64 }) || !valid_account(intent.account) { fail refused() }
     let public = read_private("$root/account-${intent.account}", 64)?
-    let payload = "Tandem/account/v1|${f[1]}|${f[2]}|${f[3]}|${proof[0]}|${f[5]}|${f[6]}"
-    if !authentic(std.text.from_utf8_slice(public) ?? "", payload, proof[1]) { fail refused() }
+    let issuer = std.text.from_utf8_slice(public) ?? ""
+    let payload = "Tandem/account/v2|${f[1]}|${f[2]}|${f[3]}|${proof[0]}|${f[5]}|${f[6]}"
+    if !authentic(issuer, payload, proof[1]) { fail refused() }
+    let card = if intent.op == "join" { intent.mine.clone() } else { proof[0].clone() }
+    let grant = if intent.op == "join" { card.clone() } else { "$card ${proof[3]}" }
+    if !valid_card(card) || !authentic(issuer, grant_body(f[1], f[3], grant), proof[2]) { fail refused() }
     if intent.op == "join" {
         if proof[0] != "-" || std.sys.Fs.exists("$root/revoked-${intent.mine[4..68]}")? { fail refused() }
         accept_once(root, intent)?
-        enroll(root, rows, intent.account, intent.mine)?
+        return request_admission(root, rows, intent, issuer, proof[2])?
     } else {
         if !valid_card(proof[0]) || proof[0] == intent.mine || owner(rows, intent.mine) != .Some(intent.account.clone()) || owner(rows, proof[0]) != .Some(intent.account.clone()) { fail refused() }
         accept_once(root, intent)?
+        let file = "$root/denied-${intent.account}-$issuer"
+        let old = trust_text(file)?
+        if old.len() > 1048576 { fail refused() }
+        if !valid_retained(proof[3]) { fail refused() }
+        std.sys.write_text(file, "${old}revoke $card ${proof[2]} ${proof[3]}\n")?
         remove_device(root, rows, proof[0])?
     }
+    "ok"
 }
 
-priv fn directory(rows: Vec<str>, intent: Intent) -> str {
+priv fn directory(root: str, rows: Vec<str>, intent: Intent) -> str needs { Windows, std.sys.Fs, Sodium } fails { std.sys.IoError } {
+    let issuer = trust_text("$root/account-${intent.account}")?
+    if !valid_key(issuer) { fail refused() }
+    let denied = trust_text("$root/denied-${intent.account}-$issuer")?
+    let file = admission_file(root,intent.account,issuer)
+    let ledger = trust_text(file)?.lines()
     let result = Vec.new<str>()
+    for row in ledger { if row.starts_with("allow ") { result.push(row.clone()) } }
+    if intent.op == "inbox" { for row in trust_text("$file-wait")?.lines() { result.push(row.clone()) } }
     for row in rows {
         let parts = row.split(" ")
-        if parts[0] != intent.account || parts[1] == intent.mine { continue }
-        result.push("ready ${parts[1]}")
+        if parts[0] != intent.account { continue }
+        if parts[1] != intent.mine && intent.op != "discover" && intent.op != "inbox" && parts[1] != intent.peer { continue }
+        let cert = trust_text("$root/cert-${parts[1][4..68]}")?
+        if cert.len() == 128 { result.push("join ${parts[1]} $cert") }
     }
-    std.text.join(result, "\n")
+    let grants = std.text.join(result, "\n")
+    "$denied$grants"
 }

@@ -182,12 +182,15 @@ with contextlib.ExitStack() as stack:
             for cmd in ['iptables', 'ip6tables']:
                 subprocess.run(prefix[node] + [cmd, '-I', 'OUTPUT', '-p', 'udp', '-j', 'DROP'], check=True)
     time.sleep(0.2)
-    cli('admin', 'server', 'init')
-    line = cli('admin', 'server', 'create', 'lab', 'https://test.invalid/account')
+    pin = cli('admin', 'server', 'init')
+    line = cli('alice', 'account', 'keygen', 'lab', 'https://test.invalid/account', pin)
+    cli('admin', 'server', 'create', 'lab', cli('alice', 'account', 'public', data=line.encode()))
     login = ('http://127.0.0.1:38080/account ' + line.split(' ', 1)[1] + '\n').encode()
     for device in ['alice', 'bob']:
         cli(device, 'login', data=login)
     a, b = cli('alice', 'identity'), cli('bob', 'identity')
+    cli('alice', 'approve', b)
+    assert cli('bob', 'whoami') == 'lab'
     server = job('admin', 'serve', endpoint)
     time.sleep(0.2)
     assert server[0].poll() is None, 'listener exited'

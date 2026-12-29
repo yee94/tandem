@@ -94,12 +94,92 @@ with contextlib.ExitStack() as stack:
                NO_PROXY='*', no_proxy='*', TANDEM_SYSTEM_DOMAINS='0')
     account = listen(Authority)
     ports = [listen(Echo), listen(Echo)]
-    run('admin', 'server', 'init')
-    login = run('admin', 'server', 'create', 'lab', 'https://example.org/account')
+    pin = run('admin', 'server', 'init')
+    def issue(action):
+        login = run('Alice', 'account', 'keygen', 'lab', 'https://example.org/account', pin)
+        public = run('Alice', 'account', 'public', data=login.encode())
+        assert run('admin', 'server', action, 'lab', public) == public
+        return login
+    login = issue('create')
     line = (login.replace('https://example.org', f'http://127.0.0.1:{account}') + '\n').encode()
-    for name in ('Alice', 'Bob'):
-        run(name, 'login', data=line)
+    assert run('Alice', 'login', data=line) == 'lab'
+    assert run('Bob', 'login', data=line) == 'pending lab'
     bob = run('Bob', 'identity')
+    def denied(host, *args):
+        try:
+            run(host, *args)
+        except subprocess.CalledProcessError:
+            return
+        raise AssertionError(f'unexpected authorization: {args[0]}')
+
+    registry = base / 'registry'
+    assert run('Bob', 'whoami') == 'pending lab'
+    assert run('Alice', 'requests') == 'pending ' + bob
+    run('Bob', 'logout')
+    assert not run('Alice', 'requests')
+    assert run('Bob', 'login', data=line) == 'pending lab'
+    assert not run('Alice', 'discover')
+    denied('Alice', 'status', bob)
+    denied('Bob', 'discover')
+    denied('Bob', 'domain', 'list')
+    denied('Bob', 'approve', bob)
+    # Even with a genuine login certificate and server signature, membership needs an approval.
+    queue = next(registry.glob('admission-*-wait'))
+    cert = queue.read_text().split()[2]
+    directory = registry / 'accounts'
+    original = directory.read_bytes()
+    directory.write_bytes(original + f'\nlab {bob}'.encode())
+    (registry / ('cert-' + bob[4:68])).write_text(cert)
+    os.chmod(registry / ('cert-' + bob[4:68]), 0o600)
+    assert not run('Alice', 'discover')
+    denied('Alice', 'status', bob)
+    denied('Bob', 'whoami')
+    directory.write_bytes(original)
+    run('Alice', 'reject', bob)
+    assert run('Bob', 'whoami') == 'rejected lab'
+    assert run('Bob', 'login', data=line) == 'pending lab'
+    run('Alice', 'approve', bob)
+    denied('Alice', 'approve', bob)
+    assert run('Bob', 'whoami') == 'lab'
+    assert not run('Alice', 'requests')
+    # Removing the first device must not lock out the device it approved.
+    (base / 'Founder').mkdir()
+    (base / 'Member').mkdir()
+    spare = run('Founder', 'account', 'keygen', 'spare', f'http://127.0.0.1:{account}/account', pin).encode()
+    run('admin', 'server', 'create', 'spare', run('Founder', 'account', 'public', data=spare))
+    run('Founder', 'login', data=spare)
+    run('Member', 'login', data=spare)
+    run('Founder', 'approve', run('Member', 'identity'))
+    assert run('Member', 'whoami') == 'spare'
+    run('Member', 'revoke', run('Founder', 'identity'), data=spare)
+    assert not run('Member', 'discover')
+    (base / 'Successor').mkdir()
+    assert run('Successor', 'login', data=spare) == 'pending spare'
+    run('Member', 'approve', run('Successor', 'identity'))
+    assert run('Successor', 'whoami') == 'spare'
+    assert run('Member', 'identity') in run('Successor', 'discover')
+    saved = registry.joinpath('account-lab').read_bytes()
+    assert line.split()[-1] not in (base / 'Alice' / '.tandem' / 'login').read_bytes()
+    # A compromised authority can register its own key and issue genuine server replies.
+    (base / 'Stranger').mkdir()
+    other = issue('rotate').replace('https://example.org', f'http://127.0.0.1:{account}')
+    run('Stranger', 'login', data=other.encode())
+    stranger = run('Stranger', 'identity')
+    registry.joinpath('account-lab').write_bytes(saved)
+    assert run('Alice', 'discover') == 'ready ' + bob
+    for op in ['status', 'check']:
+        denied('Alice', op, stranger)
+    denied('Alice', 'link', 'presence', stranger, '--no-udp')
+    # A copied certificate does not authorize a different public key.
+    (registry / ('cert-' + stranger[4:68])).write_bytes((registry / ('cert-' + bob[4:68])).read_bytes())
+    assert run('Alice', 'discover') == 'ready ' + bob
+    denied('Alice', 'status', stranger)
+    run('admin', 'server', 'remove', 'lab', stranger)
+    local = base / 'Alice' / '.tandem' / 'login'
+    local.write_bytes(b' '.join(local.read_bytes().split()[:3]))
+    denied('Alice', 'discover')
+    denied('Alice', 'login', *login.split()[:2])
+    run('Alice', 'login', data=line)
     run('Alice', 'domain', 'root', 'team.test')
     entry = run('Alice', 'domain', 'add', 'Portal', bob, '8000', 'portal')
     alias_id = entry.split('\t')[0]
@@ -121,10 +201,12 @@ with contextlib.ExitStack() as stack:
     for file in [store, base / 'Alice' / '.tandem' / 'domain-cache']:
         raw = file.read_bytes()
         assert all(token not in raw for token in (b'team.test', b'Portal', alice.encode(), line.split()[-1]))
-    rotated = run('admin', 'server', 'rotate', 'lab', 'https://example.org/account')
+    rotated = issue('rotate')
     line = (rotated.replace('https://example.org', f'http://127.0.0.1:{account}') + '\n').encode()
     run('Alice', 'domain', 'unlock', data=line)
-    run('Bob', 'login', data=line)
+    assert run('Bob', 'login', data=line) == 'pending lab'
+    run('Alice', 'approve', bob)
+    assert run('Bob', 'whoami') == 'lab'
     assert 'updated.team.test' in run('Bob', 'domain', 'list')
     run('Alice', 'domain', 'remove', alias_id)
     assert not run('Bob', 'domain', 'list')
@@ -134,9 +216,22 @@ with contextlib.ExitStack() as stack:
     (base / 'Offline').mkdir()
     run('Offline', 'login', data=line)
     offline = run('Offline', 'identity')
+    run('Bob', 'approve', offline)
+    assert run('Offline', 'whoami') == 'lab'
     assert offline in run('Alice', 'discover')
+    before = (registry / 'accounts').read_bytes()
     run('Alice', 'revoke', offline, data=line)
     assert offline not in run('Alice', 'discover')
+    assert offline not in run('Bob', 'discover')
+    after = (registry / 'accounts').read_bytes()
+    revocations = next(registry.glob('denied-lab-*'))
+    records = revocations.read_bytes()
+    (registry / 'accounts').write_bytes(before)
+    revocations.write_bytes(b'')
+    assert offline not in run('Bob', 'discover')
+    denied('Bob', 'status', offline)
+    (registry / 'accounts').write_bytes(after)
+    revocations.write_bytes(records)
     for args, data in [(('status', bob), None), (('domain', 'list'), None), (('login',), line)]:
         try:
             run('Offline', *args, data=data)

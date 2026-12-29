@@ -3,8 +3,8 @@ Package {
     entry: "tandem_ui.main"
     caps: [.Fs, .Process, .Env, .Clock]
     ffi: Ffi {
-        symbols: ["ShellExecuteW", "tandem_system_dark", "tandem_menu_enabled", "tandem_menu_set", "tandem_menu_clicked", "tandem_menu_rate", "tandem_desktop_permissions", "tandem_rd_request_permission", "tandem_controls_open", "tandem_controls_sync", "tandem_controls_event", "tandem_widgets_begin", "tandem_widgets_end", "tandem_widget", "tandem_widget_event", "tandem_widget_text"]
-        macos: Link { c_sources: ["menu.m", "permissions.m", "controls.m"], frameworks: ["ApplicationServices"] }
+        symbols: ["ShellExecuteW", "tandem_system_dark", "tandem_menu_enabled", "tandem_menu_set", "tandem_menu_clicked", "tandem_menu_rate", "tandem_desktop_permissions", "tandem_rd_request_permission", "tandem_controls_open", "tandem_controls_sync", "tandem_controls_event", "tandem_widgets_begin", "tandem_widgets_end", "tandem_widget", "tandem_widget_event", "tandem_widget_text", "tandem_notify_request"]
+        macos: Link { c_sources: ["menu.m", "permissions.m", "controls.m"], frameworks: ["ApplicationServices", "UserNotifications"] }
         windows: Link { libs: ["shell32"], ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"] }
     }
     deps: [

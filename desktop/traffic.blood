@@ -27,7 +27,7 @@ priv fn traffic_kind(kind: str) -> str {
         "discover" => "设备发现"
         "domains" => "同步域名"
         "putdomains" => "更新域名"
-        "inbox" => "收取邀请"
+        "inbox" => "查询设备申请"
         "check" => "核对设备"
         "pair" => "设备配对"
         "forget" => "解除配对"

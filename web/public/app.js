@@ -23,9 +23,8 @@ function lock() {
   el('gate').hidden = false
   issued.clear()
   el('accountList').replaceChildren()
-  for (const id of ['key','card','account','username','search','url']) el(id).value = ''
-  for (const id of ['pin','line','known','accounts','rows']) el(id).replaceChildren()
-  el('share').hidden = true
+  for (const id of ['key','card','account','username','search','publicKey']) el(id).value = ''
+  for (const id of ['pin','known','accounts','rows']) el(id).replaceChildren()
   el('key').focus()
 }
 
@@ -64,13 +63,13 @@ async function copy(value) {
 
 function edit(device) {
   el('change').reset()
-  el('account').readOnly = el('card').readOnly = !!device
-  el('account').value = device ? device.account : el('accounts').value
-  el('card').value = device?.card || ''
-  el('title').textContent = device ? `撤销 ${device.name} 的登记？` : '登记设备'
-  el('hint').textContent = device ? '这台设备将无法登录，设备访问权限也会失效。' : '请与设备持有人核对主机名和公钥。填写新账号名即可首次登记。'
-  el('confirm').textContent = device ? '确认撤销' : '登记设备'
-  el('confirm').classList.toggle('danger', !!device)
+  el('account').readOnly = el('card').readOnly = true
+  el('account').value = device.account
+  el('card').value = device.card
+  el('title').textContent = `撤销 ${device.name} 的登记？`
+  el('hint').textContent = '仅从服务器移除。如需在其他设备上记录永久撤销，请先从可信客户端移除。'
+  el('confirm').textContent = '确认撤销'
+  el('confirm').classList.add('danger')
   el('editor').showModal()
   if (device) el('cancel').focus()
 }
@@ -122,7 +121,7 @@ async function refresh() {
   for (const name of accounts) {
     const row = node('div','')
     const choose = node('button',issued.has(name) ? '管理密钥' : '开通登录')
-    choose.onclick = () => { el('username').value = name; clearLine(); el('url').focus() }
+    choose.onclick = () => { el('username').value = name; clearLine(); el('publicKey').focus() }
     const view = node('button',`${devices.filter(d => d.account === name).length} 台设备`)
     view.onclick = () => { el('accounts').value = name; el('search').value = ''; render(); page(false); refresh().catch(err => notify(err.message)) }
     row.append(node('strong',name),view,choose)
@@ -164,40 +163,33 @@ el('theme').onclick = () => {
 el('lock').onclick = lock
 window.addEventListener('pagehide', lock)
 el('search').oninput = el('accounts').onchange = render
-el('newDevice').onclick = () => edit(null)
 el('refresh').onclick = task(el('refresh'), async () => { await refresh(); notify('已刷新设备登记') })
 el('cancel').onclick = () => el('editor').close()
 el('change').onsubmit = task(el('confirm'), async () => {
-  const remove = el('card').readOnly
-  await request(remove ? 'remove' : 'add', el('account').value.trim(), el('card').value.trim())
+  await request('remove', el('account').value.trim(), el('card').value.trim())
   el('editor').close()
-  if (!remove) { el('search').value = ''; el('accounts').value = '' }
   await refresh()
-  notify(remove ? '已撤销登记' : '设备已登记')
+  notify('已撤销登记')
 })
 function updateIssue() {
   const reset = issued.has(el('username').value.trim())
   el('issue').textContent = reset ? '重置登录密钥' : '创建账号'
-  el('accountHint').textContent = reset ? '重置后旧登录信息不能再加入新设备。已登记设备仍可使用，丢失的设备需单独撤销。' : '请核对 HTTPS 地址，登录密钥仅显示一次。'
+  el('accountHint').textContent = reset ? '更换公钥后所有设备都需使用新登录信息重新登录。' : '仅登记账号公钥。'
 }
 function clearLine() {
-  el('line').replaceChildren()
-  el('share').hidden = true
+  el('publicKey').value = ''
   updateIssue()
 }
-el('url').oninput = el('username').oninput = el('dismiss').onclick = clearLine
+el('username').oninput = clearLine
 el('connection').onsubmit = task(el('issue'), async () => {
-  const url = el('url').value.trim()
+  const publicKey = el('publicKey').value.trim()
   const name = el('username').value.trim()
   const reset = issued.has(name)
   if (reset && !window.confirm(`确认重置 ${name} 的登录密钥？旧密钥将立即失效。`)) return
+  await request(reset ? 'rotate' : 'create', name, publicKey)
   clearLine()
-  const line = await request(reset ? 'rotate' : 'create', name, url)
-  if (el('server').hidden || url !== el('url').value.trim() || name !== el('username').value.trim()) return
-  el('line').textContent = line
-  el('share').hidden = false
+  notify('已登记账号公钥，请使用本地保存的登录信息登录。')
   issued.add(name)
   updateIssue()
   await refresh()
 })
-el('copyLine').onclick = () => copy(el('line').textContent)

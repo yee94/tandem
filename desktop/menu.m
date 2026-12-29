@@ -1,4 +1,21 @@
 #import <AppKit/AppKit.h>
+#import <UserNotifications/UserNotifications.h>
+
+void tandem_notify_request(const uint8_t *bytes, size_t length) {
+    if (!NSBundle.mainBundle.bundleIdentifier || ![NSBundle.mainBundle.bundlePath hasSuffix:@".app"]) return;
+    NSString *host = [[NSString alloc] initWithBytes:bytes length:length encoding:NSUTF8StringEncoding];
+    UNUserNotificationCenter *center = UNUserNotificationCenter.currentNotificationCenter;
+    [center requestAuthorizationWithOptions:UNAuthorizationOptionAlert | UNAuthorizationOptionSound
+                        completionHandler:^(BOOL granted, NSError *error) {
+        if (!granted || error) return;
+        UNMutableNotificationContent *content = [UNMutableNotificationContent new];
+        content.title = @"新设备申请加入 Tandem";
+        content.body = [NSString stringWithFormat:@"请前往设备页核对 %@ 的指纹并处理申请。", host];
+        content.sound = UNNotificationSound.defaultSound;
+        [center addNotificationRequest:[UNNotificationRequest requestWithIdentifier:@"tandem.admission" content:content trigger:nil]
+                 withCompletionHandler:nil];
+    }];
+}
 
 static NSStatusItem *item;
 static BOOL clicked;

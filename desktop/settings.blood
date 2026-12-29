@@ -224,7 +224,7 @@ priv fn draw_exchange(s: AppState, t: shadcn.Theme, sc: SemanticColors, mut v: u
             v.rect("arrows", ui.Box { h: .Fixed { pt: 26.0 } })
             v.decorative()
             v.row("inbound", ui.Box { h: .Fixed { pt: 31.0 }, align: .Center, justify: .Center }) { mut v =>
-                shadcn.text(mut v, "login", "收到登录信息", t, 13.0, ui.FACE_MEDIUM, sc.teal)
+                shadcn.text(mut v, "login", "登记账号公钥", t, 13.0, ui.FACE_MEDIUM, sc.teal)
             }
             v.row("actors", ui.Box { h: .Fill, justify: .SpaceBetween, align: .Center }) { mut v =>
                 for actor in ["这台电脑", "账号服务器"] {
@@ -239,7 +239,7 @@ priv fn draw_exchange(s: AppState, t: shadcn.Theme, sc: SemanticColors, mut v: u
 
 priv fn join_action(first: bool, t: shadcn.Theme, mut v: ui.View<Msg>) {
     let title = if first { "申请试用账号或联系管理员开户" } else { "在自己的设备上使用同一行登录信息" }
-    let hint = if first { "登录信息含密钥，请妥善保存，不要转发。" } else { "同账号设备可通过设备域名 访问本机 TCP 服务。" }
+    let hint = if first { "登录信息含密钥，请妥善保存，不要转发。" } else { "首台直接加入。后续设备需在已登录设备上允许。" }
     v.row(if first { "send" } else { "receive" }, ui.Box { h: .Hug, align: .Center, gap: 10.0 }) { mut v =>
         shadcn.icon(mut v, "number", if first { "1.circle.fill" } else { "2.circle.fill" }, 21.0, t.primary)
         v.col("instructions", ui.Box { w: .Fill, h: .Hug, gap: 5.0 }) { mut v =>

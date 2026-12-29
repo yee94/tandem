@@ -70,12 +70,6 @@ priv layer MockLoggedInProcess: std.sys.Process {
         if sub == "list" && cmd.args.len() == 1u64 {
             return ok_output("$SAMPLE_PEER_CARD\n")
         }
-        if sub == "login" && cmd.args.len() == 3u64 {
-            if cmd.args[1u64] == "https://tandem.example" && cmd.args[2u64] == SAMPLE_SERVER_PIN {
-                return ok_output("alice@example\n")
-            }
-            return err_output(1u8, "server pin mismatch")
-        }
         if sub == "check" && cmd.args.len() == 2u64 && cmd.args[1u64] == SAMPLE_PEER_CARD {
             return ok_output("482-917\n")
         }

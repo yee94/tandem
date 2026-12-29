@@ -10,7 +10,7 @@
   <header><img src="/app-icon.svg" width="54" height="54" alt="">Tandem <span>公共试用节点</span></header>
   <section id="welcome">
     <h1>一个账号，连接你的设备</h1>
-    <p>只需申请一次。在每台电脑上粘贴同一行登录信息，Tandem 就能发现其他设备。</p>
+    <p>每台电脑粘贴同一行登录信息。首台直接加入，后续设备需在已登录电脑上允许。</p>
     <button id="apply">申请试用账号</button>
     <small>密钥在此浏览器生成，离开页面后无法找回。已有账号？请直接使用原来的登录信息。</small>
   </section>
@@ -20,12 +20,12 @@
     <input id="line" type="password" readonly autocomplete="off" aria-label="完整登录信息">
     <button id="copy">复制登录信息</button>
     <button id="show">显示</button>
-    <small>请把完整的一行存入密码管理器。任何拿到它的人都能加入账号或移除设备。刷新后无法找回。</small>
+    <small>请把完整的一行存入密码管理器。持有人可申请加入，请只批准指纹匹配的设备。刷新后无法找回。</small>
   </section>
   <div role="status" id="status"></div>
   <ol>
     <li>在每台电脑打开 Tandem，粘贴登录信息并登录。</li>
-    <li>在「设备」中查看其他电脑及其默认域名。</li>
+    <li>在已登录电脑的「设备」页核对申请指纹，点击「允许」。</li>
     <li>试用节点仅提供账号与发现服务。访问 TCP 服务需要支持 TDP2 的自部署节点。</li>
   </ol>
   <details><summary>已有账号，怎么添加设备？</summary><p>从密码管理器复制原来的登录信息。重新申请会创建独立账号，无法发现旧账号的设备。请为各台电脑设置不同的主机名。</p></details>

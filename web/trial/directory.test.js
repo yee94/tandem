@@ -30,18 +30,27 @@ test('account isolation, automatic access, replay and revocation', () => {
   for (const name of ['one', 'two']) db.prepare('INSERT INTO accounts VALUES (?,?)').run(name, name)
   function send(mine, op, target = '-', account = 'one', issued = ++stamp) {
     return registry.handle({ mine, op, account, target, stamp: String(issued),
-      prove(key) { assert.equal(key, account); return target },
+      prove(key) { assert.equal(key, account); return { peer: target, signature: 'proof' } },
+      approval(issuer, anchor, card, proof) { assert.equal(proof, 'signed') },
       reply(name, state) { assert.equal(name, account); return state }
     }, now)
   }
   send(a, 'join')
+  assert.equal(send(b, 'join'), `pending ${'a'.repeat(64)}`)
+  assert.equal(send(b, 'admission'), 'pending')
+  assert.throws(() => send(b, 'domains', '0'))
+  assert.match(send(a, 'inbox'), /pending td1\.b/)
+  send(a, 'reject', b)
+  assert.equal(send(b, 'admission'), 'rejected')
   send(b, 'join')
+  send(a, 'approve', `${b}:signed`)
+  assert.match(send(b, 'admission'), /allow td1\.b/)
   send(c, 'join', '-', 'two')
   assert.throws(() => send(c, 'join'))
   assert.throws(() => send(c, 'discover'))
   assert.throws(() => send(a, 'relay', c))
   assert.throws(() => send(a, 'pair', b))
-  assert.equal(send(a, 'discover'), `ready ${b}`)
+  assert.ok(send(a, 'discover').includes(`join ${b} proof`))
   const snapshot = `1:${'af'.repeat(128)}`
   assert.equal(send(a, 'domains', '0'), 'same')
   assert.equal(send(a, 'putdomains', snapshot), 'saved')
@@ -51,18 +60,18 @@ test('account isolation, automatic access, replay and revocation', () => {
   assert.throws(() => send(c, 'domains', '0'))
   assert.throws(() => send(c, 'putdomains', snapshot))
   assert.throws(() => send(a, 'putdomains', '2:portal.tandem'))
-  assert.equal(send(a, 'desktop', b), 'ready')
-  assert.equal(send(b, 'relay', a), 'ready')
+  assert.ok(send(a, 'desktop', b).includes(`join ${b} proof`))
+  assert.ok(send(b, 'relay', a).includes(`join ${a} proof`))
   assert.throws(() => send(a, 'leave', b))
   assert.throws(() => send(a, 'leave', '-', 'two'))
   const stale = stamp
   assert.equal(send(b, 'leave'), 'left')
   assert.equal(send(b, 'leave'), 'left')
-  assert.equal(send(a, 'discover'), '')
+  assert.ok(!send(a, 'discover').includes(`join ${b}`))
   assert.throws(() => send(b, 'login'))
   assert.throws(() => send(b, 'join', '-', 'one', stale))
   send(b, 'join')
-  assert.equal(send(a, 'discover'), `ready ${b}`)
+  assert.ok(send(a, 'discover').includes(`join ${b} proof`))
   assert.throws(() => send(b, 'leave', '-', 'one', stale))
   assert.throws(() => send(a, 'revoke', b, 'one', 1n))
   send(a, 'revoke', b)
@@ -71,6 +80,6 @@ test('account isolation, automatic access, replay and revocation', () => {
   assert.throws(() => send(a, 'relay', b))
   assert.throws(() => send(b, 'join'))
   assert.throws(() => send(b, 'login'))
-  assert.equal(send(a, 'discover'), '')
+  assert.ok(send(a, 'discover').includes(`revoke ${b} proof`))
   db.close()
 })

@@ -28,11 +28,11 @@
     </aside>
     <main>
       <section id="devices">
-        <header><h1>设备管理</h1><button id="refresh">刷新</button><button id="newDevice">手动登记</button></header>
+        <header><h1>设备管理</h1><button id="refresh">刷新</button></header>
         <div class="tools"><input id="search" type="search" aria-label="搜索设备" placeholder="搜索设备、账号或公钥"><select id="accounts" aria-label="筛选账号"></select></div>
         <p id="count"></p>
         <div id="rows" class="panel"></div>
-        <div id="empty" hidden><img src="/pair.svg" alt=""><h2>暂无设备</h2><p>用户在新设备上粘贴账号登录信息后，设备会自动加入。</p></div>
+        <div id="empty" hidden><img src="/pair.svg" alt=""><h2>暂无设备</h2><p>首台设备直接加入。后续申请请在已登录设备上审批。</p></div>
       </section>
       <section id="server" hidden>
         <header><h1>账号管理</h1></header>
@@ -41,10 +41,10 @@
           <p>每位用户只需开通一次。在自己的设备上使用同一行登录信息，登录后自动发现同账号设备。</p>
           <label>账号名<input id="username" required maxlength="32" pattern="[a-z0-9]+(-+[a-z0-9]+)*" autocomplete="off" list="known" placeholder="例如 studio"></label>
           <label>服务器公钥<code id="pin"></code></label>
-          <label>客户端使用的 HTTPS 地址<input id="url" type="url" required maxlength="256" placeholder="https://auth.example.com/account"></label>
-          <p id="accountHint">请核对 HTTPS 地址，登录密钥仅显示一次。</p>
+          <p>在可信电脑上运行 <code>tandem account keygen 账号名 HTTPS地址 服务器公钥</code>，将输出保存到私密文件。用 <code>tandem account public &lt; 文件名</code> 提取公钥。请勿在此输入登录信息或私钥。</p>
+          <label>账号公钥<input id="publicKey" required maxlength="64" pattern="[a-f0-9]{64}" autocomplete="off" placeholder="64 位账号公钥"></label>
+          <p id="accountHint"></p>
           <button id="issue" class="primary">创建账号</button>
-          <div id="share" hidden><p>请立即保存到密码管理器，只通过加密渠道发给账号持有人。离开此页后无法再次查看。</p><code id="line"></code><button type="button" id="copyLine">复制登录信息</button><button type="button" id="dismiss">清除</button></div>
         </form>
         <div id="accountList" class="panel"></div>
       </section>

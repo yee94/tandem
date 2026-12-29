@@ -58,18 +58,12 @@ priv fn admin(args: Vec<str>) -> u8 needs { Windows, std.sys.Env, std.sys.Stdio,
     }
     if cmd == "create" || cmd == "rotate" { return issue_account(root, args)? }
     if cmd == "list" && args.len() == 2 { return print_line(std.text.join(rows, "\n"))? }
-    if args.len() != 4 || !valid_account(args[2]) || !valid_card(args[3]) || !valid_key(args[3][4..68]) {
-        return error("用法：tandem server init [HTTPS_URL] | list | add ACCOUNT CARD | remove ACCOUNT CARD")
+    if cmd != "remove" || args.len() != 4 || !valid_account(args[2]) || !valid_card(args[3]) || !valid_key(args[3][4..68]) {
+        return error("用法：tandem server init [HTTPS_URL] | list | remove ACCOUNT CARD")
     }
     let row = "${args[2]} ${args[3]}"
-    if cmd == "add" {
-        enroll(root, rows, args[2], args[3])?
-        let block = "$root/revoked-${args[3][4..68]}"
-        if std.sys.Fs.exists(block)? { std.sys.Fs.remove(block)? }
-    } else if cmd == "remove" {
-        if !rows.contains(row) { return error("未找到绑定。") }
-        remove_device(root, rows, args[3])?
-    } else { return error("未知管理命令。") }
+    if !rows.contains(row) { return error("未找到绑定。") }
+    remove_device(root, rows, args[3])?
     0
 }
 
@@ -78,7 +72,8 @@ priv fn admin(args: Vec<str>) -> u8 needs { Windows, std.sys.Env, std.sys.Stdio,
 priv fn decide(rows: Vec<str>, pin: str, request: str, now: i64) -> Option<str> needs { Sodium } {
     if request.len() > DOMAIN_REQUEST { return .None }
     let f = request.split("|")
-    if request.len() + 48 > 768 && !(f.get_cloned(3) ?? "").starts_with("putdomains:") { return .None }
+    let action = f.get_cloned(3) ?? ""
+    if request.len() + 48 > 1024 && !action.starts_with("putdomains:") && !(action.starts_with("revoke:") && request.len() <= 131072) { return .None }
     if f.len() != 8 || f[0] != "TQ1" || f[1] != pin || !valid_card(f[2]) || f[5].len() != 64 { return .None }
     if (std.enc.hex_decode_vec(f[5]) ?? []).len() != 32 { return .None }
     let when = std.num.parse_i64(f[6]) ?? 0
@@ -94,7 +89,7 @@ priv fn decide(rows: Vec<str>, pin: str, request: str, now: i64) -> Option<str> 
         }
         return .Some(scope[1].clone())
     }
-    if scope.len() == 2 && (scope[0] == "join" || scope[0] == "revoke") && valid_account(scope[1]) {
+    if scope.len() == 2 && (scope[0] == "join" || scope[0] == "revoke" || scope[0] == "admission") && valid_account(scope[1]) {
         // Account proof is mandatory in account_change before any mutation or reply.
         return .Some(scope[1].clone())
     }
@@ -102,7 +97,9 @@ priv fn decide(rows: Vec<str>, pin: str, request: str, now: i64) -> Option<str> 
     if f[3] != "login" && (scope.len() != 2 || scope[1] != account) { return .None }
     if scope[0] == "domains" || scope[0] == "putdomains" {
         if !valid_snapshot(f[4], scope[0] == "putdomains") { return .None }
-    } else if f[3] == "login" || scope[0] == "discover" {
+    } else if scope[0] == "approve" || scope[0] == "reject" {
+        if !valid_card(f[4].split(":")[0]) { return .None }
+    } else if f[3] == "login" || scope[0] == "discover" || scope[0] == "inbox" {
         if f[4] != "-" { return .None }
     } else {
         if scope[0] != "desktop" && scope[0] != "check" && scope[0] != "relay" { return .None }
@@ -128,10 +125,27 @@ priv fn answer(root: str, ciphertext: [u8]) -> str needs { Windows, std.sys.Fs, 
     let .Some(account) = decide(rows, std.enc.hex_str(pk), request, now) else { fail refused() }
     let f = request.split("|")
     let intent = Intent { account: account.clone(), mine: f[2].clone(), peer: f[4].clone(), op: f[3].split(":")[0].clone(), issued: std.num.parse_i64(f[6]) ?? 0 }
+    let issuer = trust_text("$root/account-$account")?
+    if !valid_key(issuer) { fail refused() }
+    let waiting = intent.op == "admission" && owner(rows, intent.mine) != .Some(account.clone())
+    if intent.op != "join" && intent.op != "leave" && !waiting {
+        let cert = trust_text("$root/cert-${intent.mine[4..68]}")?
+        if !authentic(issuer, grant_body(f[1], "join:$account", intent.mine), cert) { fail refused() }
+    }
     let state = if intent.op == "join" || intent.op == "revoke" {
         account_change(root, rows, f, intent)?
+    } else if waiting {
+        let file = admission_file(root, account, issuer)
+        if trust_text("$file-wait")?.contains("pending ${intent.mine} ") { "pending" } else { "rejected" }
+    } else if intent.op == "approve" || intent.op == "reject" {
+        decide_admission(root, rows, intent, f[1], issuer)?
         "ok"
     } else if intent.op == "leave" {
+        let file = admission_file(root, account, issuer)
+        let queue = trust_text("$file-wait")?.lines()
+        let rest = Vec.new<str>()
+        for row in queue { if !row.starts_with("pending ${intent.mine} ") { rest.push("$row\n") } }
+        if rest.len() != queue.len() { std.sys.write_text("$file-wait", std.text.join(rest,""))? }
         let kept = rows.filter { row => row.split(" ")[1][4..68] != intent.mine[4..68] }
         if kept.len() != rows.len() {
             accept_once(root, intent)?
@@ -139,8 +153,8 @@ priv fn answer(root: str, ciphertext: [u8]) -> str needs { Windows, std.sys.Fs, 
         }
         "left"
     } else if intent.op == "domains" || intent.op == "putdomains" { domain_exchange(root, intent)? }
-    else if intent.op == "discover" { directory(rows, intent) }
-    else if intent.op == "login" || intent.op == "check" { "ok" } else { "ready" }
+    else if intent.op == "login" { "ok" }
+    else { directory(root, rows, intent)? }
     let response = signed(sk, "TA1|$account|$state|$request")?
     let fields = response.split("|")
     std.enc.hex_str(seal_for(intent.mine[4..68], "$account|$state|${fields[fields.len() - 1]}")?)

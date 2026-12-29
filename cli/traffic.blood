@@ -82,7 +82,7 @@ priv fn record_transfer(root: str, op: str, at: i64, sample: Transfer, micros: u
 priv fn traffic_line(op: str, at: i64, sample: Transfer, micros: u64, ok: bool) -> str {
     let kind = op.split(":")[0]
     // The protocol's relay operation only checks consent. No payload is relayed.
-    let action = match kind { "relay" => "status", "join" => "login", "revoke" => "forget", _ => kind.clone() }
+    let action = match kind { "relay" => "status", "join" | "admission" => "login", "approve" => "pair", "reject" | "revoke" => "forget", _ => kind.clone() }
     let result = if ok { "ok" } else { "failed" }
     let address = if traffic_address(sample.address) { " ${sample.address}" } else { "" }
     let remote = if sample.remote.len() <= 64 && traffic_address(sample.remote) { " ${sample.remote}" } else { "" }

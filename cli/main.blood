@@ -93,6 +93,7 @@ priv fn run(args: Vec<str>, lab: bool) -> u8 needs { Windows, std.sys.Fs, std.sy
         return print_line(if args[1]=="install" { "系统解析已安装。" } else { "系统解析已移除。" })?
     }
     if op == "help" || op == "--help" {
+        let _ = print_line("新设备审批  requests | approve CARD | reject CARD | whoami（等待审批时查询结果）")?
         if !std.os.macos() { let _=print_line("系统解析  network install | network remove")? }
         let extras = if lab { " | demo | bench-account CARD" } else { "" }
         let _ = print_line("设备访问  link up | link access HOST.tandem PORT [LOCAL] | link socks HOST.tandem LOCAL")?
@@ -101,16 +102,18 @@ priv fn run(args: Vec<str>, lab: bool) -> u8 needs { Windows, std.sys.Fs, std.sy
         let _ = print_line("link 优先级  内网直连 > IPv6 直连 > UDP 直连 > 中继。Linux 默认关闭 UDP，使用 --udp 开启，--no-udp 关闭。")?
         let _ = print_line("加密传输  send CARD IP:PORT[,IP:PORT] [RELAY] | receive CARD IP:PORT [RELAY] | server bridge IP:PORT")?
         let _ = print_line("单连接端口转发  connect CARD IP:PORT[,IP:PORT] [LOCAL:]SERVICE [RELAY] | share CARD IP:PORT SERVICE [RELAY]")?
-        return print_line("Tandem  •  identity | login [URL PIN] | settings | traffic [clear] | whoami | logout | discover | list | check CARD | revoke CARD | desktop CARD | status CARD$extras\nlogin 和 revoke 从标准输入读取完整账号登录信息。\n${domain_help()}\nAI 操作  tandem rpc serve | rpc call METHOD [JSON]\n管理端  tandem server init [HTTPS_URL] | create ACCOUNT URL | rotate ACCOUNT URL | list | add ACCOUNT CARD | remove ACCOUNT CARD")?
+        return print_line("Tandem  •  identity | login | settings | traffic [clear] | whoami | logout | discover | list | check CARD | revoke CARD | desktop CARD | status CARD$extras\nlogin 和 revoke 从标准输入读取完整账号登录信息。\n${domain_help()}\nAI 操作  tandem rpc serve | rpc call METHOD [JSON]\n本机开户  tandem account keygen ACCOUNT URL PIN | account public < LOGIN_FILE\n管理端  tandem server init [HTTPS_URL] | create ACCOUNT PUBLIC_KEY | rotate ACCOUNT PUBLIC_KEY | list | remove ACCOUNT CARD")?
     }
     if op == "server" { return admin(args)? }
+    if op == "account" { return account_command(args)? }
     if lab && op == "demo" && args.len() == 1 { return run_demo()? }
-    let simple = op == "identity" || op == "list" || op == "logout" || op == "whoami" || op == "settings" || op == "traffic" || op == "discover"
+    let simple = op == "identity" || op == "list" || op == "logout" || op == "whoami" || op == "settings" || op == "traffic" || op == "discover" || op == "requests"
+    let decision = op == "approve" || op == "reject"
     let unlock = op == "domain" && args.len() == 2 && args[1] == "unlock"
-    if !simple && op != "domain" && op != "check" && op != "revoke" && op != "desktop" && op != "login" && op != "status" && !(lab && op == "bench-account") { return error("未知命令，运行 tandem help。") }
+    if !simple && !decision && op != "domain" && op != "check" && op != "revoke" && op != "desktop" && op != "login" && op != "status" && !(lab && op == "bench-account") { return error("未知命令，运行 tandem help。") }
     let card = args.get_cloned(1) ?? ""
     if op == "login" {
-        if args.len() != 1 && (args.len() != 3 || !valid_url(args[1]) || !valid_key(args[2])) { return error("服务器地址或公钥无效。") }
+        if args.len() != 1 { return error("请重新粘贴完整账号登录信息以签发设备证书。") }
     } else if op == "traffic" {
         if args.len() != 1 && !(args.len() == 2 && card == "clear") { return error("用法  tandem traffic [clear]") }
     } else if op != "domain" && ((simple && args.len() != 1) || (!simple && (args.len() != 2 || !valid_card(card)))) { return error("参数或设备标识无效。") }
@@ -142,7 +145,18 @@ priv fn run(args: Vec<str>, lab: bool) -> u8 needs { Windows, std.sys.Fs, std.sy
     if Sodium.derive(mut pk, mut sk, seed) != 0 { return error("设备身份生成失败。") }
     let mine = local_card(pk) catch { std.sys.IoError { .. } => return error("无法读取有效的本机局域网名称。") }
     if op == "identity" { return print_line(mine)? }
+    if op == "whoami" && std.sys.Fs.exists("$root/waiting")? { return print_line(finish_admission(root,mine,sk)?)? }
+    if decision || op == "requests" {
+        let inbox = authorize(root,mine,sk,"inbox","-")?.lines().filter { row => row.starts_with("pending ") }
+        if !decision { return print_line(std.text.join(inbox,"\n"))? }
+        if !inbox.contains("pending $card") || authorize(root,mine,sk,op,card)? != "ok" { return error("申请已更新，请刷新设备列表。") }
+        return print_line("ok")?
+    }
     if op == "logout" {
+        if std.sys.Fs.exists("$root/waiting")? {
+            let pending = parse_session(trust_text("$root/waiting")?)?
+            if query(root,pending,mine,sk,"leave:${pending.expected}","-")?.state != "left" { fail refused() }
+        }
         if std.sys.Fs.exists("$root/login")? {
             let result = authorize(root, mine, sk, "leave", "-") ?? ""
             if result != "left" { return error("未能确认本机已从账号移除。请检查网络和账号服务器版本后重试。") }
@@ -150,34 +164,58 @@ priv fn run(args: Vec<str>, lab: bool) -> u8 needs { Windows, std.sys.Fs, std.sy
         logout(root)?
         return print_line("已退出并清空本机域名与流量记录。")?
     }
-    if op == "revoke" || unlock {
+    if op == "revoke" {
         let config = login_config(root)?
         if config.url != line[0] || config.pin != line[1] || config.expected != line[2] { return error("请使用当前账号的登录信息。") }
         config.credential = line[3].clone()
-        if unlock {
-            let _ = query(root, config, mine, sk, "join:${line[2]}", "-")?
-            install_domain_key(root, config, mine, sk)?
-            return print_line(config.expected)?
-        }
-        let _ = query(root, config, mine, sk, "revoke:${line[2]}", card)?
+        if account_public(config.credential)? != config.issuer || card[4..68] == mine[4..68] { fail refused() }
+        let directory = query(root,login_config(root)?,mine,sk,"discover:${config.expected}","-")?
+        config.retained = trusted_reply(root,config,mine,"retain",card,directory.state)?
+        remember_revocation(root, config, card, config.retained)?
+        if query(root, config, mine, sk, "revoke:${line[2]}", card)?.state != "ok" { fail refused() }
         return print_line("已移除设备。")?
     }
-    if op == "login" {
-        let server = if account { AccountServer { url: line[0].clone(), pin: line[1].clone(), expected: line[2].clone(), credential: line[3].clone() } }
-            else { AccountServer { url: args[1].clone(), pin: args[2].clone() } }
-        let action = if account { "join:${server.expected}" } else { "login" }
+    if op == "login" || unlock {
+        let server = AccountServer { url: line[0].clone(), pin: line[1].clone(), expected: line[2].clone(), credential: line[3].clone(), issuer: account_public(line[3])? }
+        let action = "join:${server.expected}"
+        server.certificate = account_proof(server.credential, grant_body(server.pin, action, mine))?
+        if std.sys.Fs.exists(revoked_path(root, server, mine))? { fail refused() }
+        let prefix = "${server.url} ${server.pin} ${server.expected}"
+        let previous = trust_text("$root/login")?
+        let same = previous == prefix || previous.starts_with("$prefix ")
+        if unlock && !same { return error("请使用当前账号的登录信息。") }
         let result = try query(root, server, mine, sk, action, "-")
         let .Ok(reply) = result else { return error("登录失败。请检查账号登录信息、设备名是否重复及服务器版本。") }
         let id = reply.account.clone()
-        let config = "${server.url} ${server.pin} $id"
-        let previous = read_private("$root/login", 512) ?? []
-        if !std.bytes.eq(previous, config) { logout(root)? }
+        let state = reply.state.split(" ")
+        if state.len() != 2 || (state[0] != "ok" && state[0] != "pending") || !valid_key(state[1]) { fail refused() }
+        server.anchor = state[1].clone()
+        let anchor_file = "$root/founder-${server.issuer}"
+        let pinned = trust_text(anchor_file)?
+        if !pinned.is_empty() && pinned != server.anchor { return error("首台设备身份不匹配，已停止登录。") }
+        let config = "$prefix ${server.issuer} ${server.certificate} ${server.anchor}"
+        if state[0] == "pending" {
+            if unlock { return error("请先在已授权设备上批准申请，再使用新登录信息登录。") }
+            logout(root)?
+            install_domain_key(root,server,mine,sk)?
+            std.sys.write_text("$root/waiting",config)?
+            return print_line("pending $id")?
+        }
+        if server.anchor != mine[4..68] {
+            let session = parse_session(config)?
+            let proof = query(root,session,mine,sk,"admission:$id","-")?
+            let _ = trusted_reply(root,session,mine,"admission","-",proof.state)?
+        }
+        if !same { logout(root)? }
+        install_domain_key(root, server, mine, sk)?
+        if std.sys.Fs.exists("$root/waiting")? { std.sys.Fs.remove("$root/waiting")? }
+        std.sys.write_text(anchor_file,server.anchor)?
         std.sys.write_text("$root/login", config)?
-        if account { install_domain_key(root, server, mine, sk)? }
         record_transfer(root, "login", reply.at, reply.sample, reply.micros, true) ?? ()
         return print_line(id)?
     }
     if !std.sys.Fs.exists("$root/login")? { return error("请先登录账号。") }
+    if op == "whoami" && (try login_config(root)).is_err() { return error("请重新粘贴完整登录信息，升级设备授权。") }
     if op == "list" { return print_line(std.text.join(account_cards(authorize(root, mine, sk, "discover", "-")?)?, "\n"))? }
     if op == "discover" { return print_line(authorize(root, mine, sk, "discover", "-")?)? }
     if op == "domain" { return domain_command(args, root, mine, sk)? }

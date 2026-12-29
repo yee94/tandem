@@ -24,11 +24,11 @@ start() {
     exit 1
 }
 admin() { docker exec "$name" tandem server "$@"; }
-client() {
+client() (
     host=$1
     shift
     docker exec -i -e HOME=/tmp "$name-$host" tandem "$@"
-}
+)
 ready() {
     for i in $(seq 1 100); do
         if grep -q "$2" "$1"; then return; fi
@@ -46,13 +46,21 @@ for path in identity authority.cgi tandem; do
 done
 pin=$(admin init)
 test "$(admin init https://relay.example.org/account)" = "https://relay.example.org/account $pin"
-line=$(admin create studio https://relay.example.org/account | sed "s|https://relay.example.org/account|$url|")
-test "$(admin accounts)" = studio
-if admin create studio https://relay.example.org/account >/dev/null 2>&1; then exit 1; fi
 for host in a b; do
     docker run -d --network host --name "$name-$host" --hostname "test-$host" "$image" sleep 180 >/dev/null
+    if [ "$host" = a ]; then
+        line=$(client a account keygen studio "$url" "$pin")
+        public=$(printf '%s\n' "$line" | client a account public)
+        admin create studio "$public" >/dev/null
+        test "$(admin accounts)" = studio
+        if admin create studio "$public" >/dev/null 2>&1; then exit 1; fi
+    fi
     if client "$host" login "$url" "$pin" >/dev/null 2>&1; then exit 1; fi
     printf '%s\n' "$line" | client "$host" login >/dev/null
+    if [ "$host" = b ]; then
+        test "$(client b whoami)" = 'pending studio'
+        client a approve "$(client b identity)" >/dev/null
+    fi
     test "$(client "$host" whoami)" = studio
 done
 a=$(client a identity)
@@ -133,7 +141,12 @@ done
 wait
 for i in 1 2 3 4; do test "$(cat "$tmp/http-$i")" = 403; done
 echo 'Automatic discovery and four multiplexed HTTP requests passed.'
-new=$(admin rotate studio https://relay.example.org/account | sed "s|https://relay.example.org/account|$url|")
+new=$(client a account keygen studio "$url" "$pin")
+admin rotate studio "$(printf '%s\n' "$new" | client a account public)" >/dev/null
+printf '%s\n' "$new" | client a login >/dev/null
+printf '%s\n' "$new" | client b login >/dev/null
+client a approve "$b" >/dev/null
+test "$(client b whoami)" = studio
 if printf '%s\n' "$line" | client a revoke "$b" >/dev/null 2>&1; then exit 1; fi
 printf '%s\n' "$new" | client a revoke "$b" >/dev/null
 test -z "$(client a discover)"

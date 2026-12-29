@@ -39,13 +39,16 @@ export function authority(seed) {
       requireValid(Math.abs(Number(BigInt(stamp) / 1000000n) - now) <= 30000)
       verify(deviceKey(mine), f.slice(0, 7).join('|'), signature)
       const [op, account] = scope.split(':')
-      requireValid(data.length <= 768 || op === 'putdomains')
+      requireValid(data.length <= 1024 || op === 'putdomains' || (op === 'revoke' && data.length <= 131072))
       requireValid(scope === 'login' || /^[a-z]+:[a-z0-9-]{1,32}$/.test(scope) && op !== 'login')
       function prove(key) {
         const parts = target.split(':')
-        requireValid(parts.length === 2)
-        verify(key, `Tandem/account/v1|${pin}|${mine}|${scope}|${parts[0]}|${challenge}|${stamp}`, parts[1])
-        return parts[0]
+        requireValid(parts.length === (op === 'join' ? 3 : 4))
+        if (op === 'revoke') requireValid(parts[3] === '-' || (parts[3].length <= 120000 && parts[3].split(',').every(k => /^[a-f0-9]{64}$/.test(k))))
+        verify(key, `Tandem/account/v2|${pin}|${mine}|${scope}|${parts[0]}|${challenge}|${stamp}`, parts[1])
+        const subject = op === 'join' ? mine : `${parts[0]} ${parts[3]}`
+        verify(key, `Tandem/device/v1|${pin}|${scope}|${subject}`, parts[2])
+        return { peer: parts[0], signature: parts.slice(2).join(' ') }
       }
       function reply(name, state) {
         const body = `${name}|${state}`
@@ -55,7 +58,10 @@ export function authority(seed) {
         const box = nacl.box(encode(`${body}|${proof}`), nonce(pair.publicKey, peer), peer, pair.secretKey)
         return hex(concatBytes(pair.publicKey, box))
       }
-      return { op, account, mine, target, stamp, prove, reply }
+      function approval(issuer, anchor, card, proof) {
+        verify(deviceKey(mine), `Tandem/approve/v1|${pin}|${account}|${issuer}|${anchor}|${card}`, proof)
+      }
+      return { op, account, mine, target, stamp, prove, reply, approval }
     }
   }
 }

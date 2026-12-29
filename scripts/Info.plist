@@ -7,7 +7,7 @@
   <key>CFBundleExecutable</key><string>tandem-ui</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleVersion</key><string>1</string>
-  <key>CFBundleShortVersionString</key><string>0.4.5</string>
-  <key>LSMinimumSystemVersion</key><string>27.0</string>
+  <key>CFBundleShortVersionString</key><string>0.4.6</string>
+  <key>LSMinimumSystemVersion</key><string>15.0</string>
   <key>NSHighResolutionCapable</key><true/>
 </dict></plist>
