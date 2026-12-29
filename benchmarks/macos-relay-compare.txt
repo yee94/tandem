@@ -1,0 +1,12 @@
+serial 20 payload=65536 wire=65592 frames=1600 MiB/s=20.00 client_cpu=7.13% relay_cpu=0.94% total=8.07% client_MiB=1.92 relay_MiB=1.75
+serial 20 payload=65480 wire=65536 frames=1601 MiB/s=20.00 client_cpu=6.52% relay_cpu=0.33% total=6.85% client_MiB=1.91 relay_MiB=1.73
+pipeline 20 payload=65480 wire=65536 frames=1601 MiB/s=20.00 client_cpu=6.55% relay_cpu=0.35% total=6.90% client_MiB=1.94 relay_MiB=1.72
+serial peak payload=65536 wire=65592 frames=4096 MiB/s=272.14 client_cpu=90.56% relay_cpu=10.01% total=100.57% client_MiB=1.92 relay_MiB=1.75
+serial peak payload=65480 wire=65536 frames=4099 MiB/s=311.98 client_cpu=96.24% relay_cpu=3.47% total=99.70% client_MiB=1.89 relay_MiB=1.73
+pipeline peak payload=65480 wire=65536 frames=4099 MiB/s=650.05 client_cpu=198.13% relay_cpu=9.57% total=207.70% client_MiB=1.92 relay_MiB=1.73
+serial peak payload=65536 wire=65592 frames=4096 MiB/s=271.76 client_cpu=90.67% relay_cpu=9.90% total=100.57% client_MiB=1.94 relay_MiB=1.75
+serial peak payload=65480 wire=65536 frames=4099 MiB/s=312.30 client_cpu=96.26% relay_cpu=3.43% total=99.69% client_MiB=1.89 relay_MiB=1.73
+pipeline peak payload=65480 wire=65536 frames=4099 MiB/s=544.12 client_cpu=171.90% relay_cpu=10.07% total=181.97% client_MiB=1.92 relay_MiB=1.73
+serial peak payload=65536 wire=65592 frames=4096 MiB/s=247.39 client_cpu=84.53% relay_cpu=10.34% total=94.87% client_MiB=1.92 relay_MiB=1.75
+serial peak payload=65480 wire=65536 frames=4099 MiB/s=310.55 client_cpu=95.01% relay_cpu=3.70% total=98.71% client_MiB=1.89 relay_MiB=1.73
+pipeline peak payload=65480 wire=65536 frames=4099 MiB/s=649.72 client_cpu=197.95% relay_cpu=9.71% total=207.67% client_MiB=1.92 relay_MiB=1.73

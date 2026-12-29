@@ -1,5 +1,22 @@
 namespace tandem_ui
 
+test "trial node button opens the application page from login and settings without switching account" {
+    let login = ui.key("root").child("lo_layout").child("lo_stage").child("lo_col").child("lo_login_zone").child("login_help")
+    let settings = ui.key("root").child("ws_root").child("ws_main").child("settings").child("toolbar").child("nodes")
+    for signed_in in [false, true] {
+        let s = AppState { nav: .Settings, pending: .None }
+        if signed_in { s.account = .Some("studio") }
+        let button = if signed_in { settings.child("trial") } else { login.child("trial") }
+        let scene = ui.Scene.open<Msg>(1280u64, 740.0, 580.0)
+        let sh = ui.FakeShell {}
+        let _ = scene.step_outline_with(s, mut sh, ui.OutlineText {}, draw_app)
+        let .Some(rect) = scene.rect_of(button) else { assert false; return }
+        assert rect.x >= 0.0 && rect.x + rect.w <= 740.0 && rect.y >= 0.0 && rect.y + rect.h <= 580.0
+        scene.input_with(mut s, .Activate { id: button }, draw_app, workspace_input)
+        assert s.pending is .OpenTrial && s.account.is_some() == signed_in
+    }
+}
+
 test "settings stays at the bottom of the sidebar and opens at both window sizes" {
     let nav = ui.key("root").child("ws_root").child("ws_sidebar_wrap").child("ws_sidebar").child("sb_nav")
     let button = nav.child("nav_settings")
@@ -25,6 +42,10 @@ test "join guide actions return to one login input and self hosting opens the pr
     reduce(mut s, .SelfHost, mut cmds)
     assert s.pending is .OpenDeployment && s.modal is .None
     assert DEPLOYMENT_URL == "https://github.com/yee94/tandem/blob/main/SELF_HOSTING.md"
+    reduce(mut s, .JoinHelp, mut cmds)
+    reduce(mut s, .Trial, mut cmds)
+    assert s.pending is .OpenTrial && s.modal is .None
+    assert TRIAL_URL == "https://tandem.useyuri.top/"
 }
 
 test "server switch needs a valid combined line and explicit confirmation" {
@@ -40,12 +61,26 @@ test "server switch needs a valid combined line and explicit confirmation" {
     assert s.pending == .ApplyServer { url: "https://auth.example/account", pin: SAMPLE_SERVER_PIN }
 }
 
+priv layer TrafficClock: std.sys.Clock {
+    fn now() -> u64 { 0 }
+    fn wall() -> std.time.Timestamp { std.time.Timestamp { ns: 0 } }
+    fn sleep(d: std.time.Duration) {}
+    fn zone_offset(t: std.time.Timestamp) -> i64 fails { std.sys.IoError } {
+        if t.ns < 86401000000000 { -18000 } else { 19800 }
+    }
+}
+
 test "traffic has honest empty filters, timestamps, rates and explicit clear confirmation" {
-    let .Some(rows) = parse_traffic("86400 login direct 768 256 500000 ok\n86401 check unknown 0 0 0 failed") else { assert false; return }
-    assert transfer_time(rows[1].at) == "00:00:01"
+    let parsed = provide { TrafficClock } {
+        assert parse_traffic("bad").is_none()
+        assert transfer_time(99999999999) == "—"
+        parse_traffic("86400 login direct 768 256 500000 ok\n86401 check unknown 0 0 0 failed")
+    }
+    let .Some(rows) = parsed else { assert false; return }
+    assert rows[0].local_time == "19:00:00"
+    assert rows[1].local_time == "05:30:01"
     assert transfer_speed(rows[0]) == "2.0 KiB/s"
     assert transfer_speed(rows[1]) == "—"
-    assert parse_traffic("bad").is_none()
     let s = AppState { pending: .None, nav: .Traffic, account: .Some("studio"), traffic: TrafficBoard { rows: move rows } }
     let cmds = ui.Cmds.new<Msg>()
     reduce(mut s, .FilterTraffic("relay"), mut cmds)

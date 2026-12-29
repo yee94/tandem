@@ -51,6 +51,7 @@ pub enum PendingAction {
     Domains { pub args: Vec<str> }
     LoadSettings
     OpenDeployment
+    OpenTrial
     ApplyServer { pub url: str, pub pin: str }
     CopyServer
     Traffic { pub clear: bool }
@@ -85,6 +86,7 @@ pub enum Msg {
     Domain(DomainMsg)
     JoinHelp
     SelfHost
+    Trial
     CopyServer
     ApplyServer
     ConfirmServer
@@ -202,6 +204,10 @@ pub fn reduce(mut s: AppState, move msg: Msg, mut _cmds: ui.Cmds<Msg>) {
         }
         .Domain(event) => update_domain(mut s, move event)
         .JoinHelp => { s.modal = .JoinHelp }
+        .Trial => {
+            s.modal = .None
+            s.pending = .OpenTrial
+        }
         .SelfHost => {
             s.modal = .None
             s.pending = .OpenDeployment
@@ -642,7 +648,7 @@ pub fn execute_refresh(mut s: AppState) needs { std.sys.Process, std.sys.Fs } {
 }
 
 /// 执行需要 CLI 参与的单次前台动作。
-pub fn execute_cli_action(mut s: AppState, move action: PendingAction) needs { std.sys.Process, std.sys.Fs } {
+pub fn execute_cli_action(mut s: AppState, move action: PendingAction) needs { std.sys.Process, std.sys.Fs, std.sys.Clock } {
     match move action {
         .None => {
             s.busy_label = ""
@@ -654,7 +660,7 @@ pub fn execute_cli_action(mut s: AppState, move action: PendingAction) needs { s
         .LoadSettings => load_settings(mut s)
         .ApplyServer { url, pin } => apply_server(mut s, url, pin)
         .Traffic { clear } => load_traffic(mut s, clear)
-        .Revoke { .. } | .CopyAgent | .OpenDeployment | .CheckUpdate | .CopyServer | .CopyDomain { .. } | .CopyIdentity { .. } | .PasteIntoLoginField | .PasteIntoPairField => {
+        .Revoke { .. } | .CopyAgent | .OpenDeployment | .OpenTrial | .CheckUpdate | .CopyServer | .CopyDomain { .. } | .CopyIdentity { .. } | .PasteIntoLoginField | .PasteIntoPairField => {
             s.busy_label = ""
         }
         .Inbox => {

@@ -116,12 +116,12 @@ Control-plane request cap: **768 B**. Observed traffic logs: **372–458 B up / 
 
 Local pipe round-trip through the real `build/tandem-relay` binary; the client process performs both XChaCha20-Poly1305 encryption and decryption. CPU is single-core share:
 
-| Scenario | Chunk | Rate | Client CPU | Relay CPU | Total CPU | Client RSS | Relay RSS |
+| Scenario | Record size | Rate | Client CPU | Relay CPU | Total CPU | Client RSS | Relay RSS |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| Paced 20 MiB/s (5 s) | 64 KiB | **20.01 MiB/s** | 7.18% | **0.99%** | **8.18%** | 1.97 MiB | **1.75 MiB** |
-| Paced 20 MiB/s (5 s) | 256 KiB | **20.04 MiB/s** | 6.68% | **0.61%** | **7.29%** | 2.70 MiB | **1.94 MiB** |
-| Unpaced peak | 64 KiB | **270.90 MiB/s** | 90.35% | 10.14% | 100.49% | 1.94 MiB | 1.75 MiB |
-| Unpaced peak | 256 KiB | **296.90 MiB/s** | 93.71% | 6.53% | 100.24% | 2.69 MiB | 1.94 MiB |
+| Serial, paced (5 s) | 64 KiB | **20.00 MiB/s** | 6.52% | 0.33% | **6.85%** | 1.91 MiB | 1.73 MiB |
+| Pipelined, paced (5 s) | 64 KiB | **20.00 MiB/s** | 6.55% | 0.35% | **6.90%** | 1.94 MiB | 1.72 MiB |
+| Serial, unpaced (median) | 64 KiB | **311.98 MiB/s** | 96.24% | 3.47% | 99.70% | 1.89 MiB | 1.73 MiB |
+| Pipelined, unpaced (median) | 64 KiB | **649.72 MiB/s** | 197.95% | 9.71% | 207.67% | 1.92 MiB | 1.73 MiB |
 
 ### CPU & Memory (Control Plane & Lab Process)
 
@@ -157,6 +157,7 @@ Not yet measured: live cross-network TCP/UDP/TLS throughput, GUI idle CPU/memory
 
 ### 1. Sign In or Self-Host
 
+- **Public trial** — Choose 试用节点 on the login or settings screen or [create an account](https://tandem.useyuri.top/). Your browser generates the key and submits only the public key and signature. Save the complete login line in a password manager before leaving. Reuse it on every device. A new application creates a separate account.
 - **Join an existing server**: The admin creates your account once. Store the complete login line in a password manager and paste it on each device. Select a discovered device, compare fingerprints and accept the invitation on the other device. You can decline, cancel, unpair or verify your account key to remove a device.
 - **Self-host**: Deploy `ghcr.io/yee94/tandem-relay:latest` (`amd64` / `arm64`) via [Docker Compose](SELF_HOSTING.md#docker-compose-部署) or copy the [For AI prompt](SELF_HOSTING.md#for-ai--复制给你的-ai-助手).
 - **Web admin**: [Launch `tandem-web` on demand](SELF_HOSTING.md#临时开启-web-管理后台) to create accounts, rotate login keys and revoke devices.

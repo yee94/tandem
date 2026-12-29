@@ -1,5 +1,11 @@
 namespace tandem_ui
 
+priv const TRIAL_URL: str = "https://tandem.useyuri.top/"
+
+priv fn trial_button(mut v: ui.View<Msg>, t: shadcn.Theme) {
+    shadcn.button(mut v, "trial", "试用节点", shadcn.ButtonProps { variant: .Secondary, size: .Sm, icon: "globe" }, t, .Trial)
+}
+
 priv const DEPLOYMENT_URL: str = "https://github.com/yee94/tandem/blob/main/SELF_HOSTING.md"
 
 priv fn help_link(mut v: ui.View<Msg>, key: str, label: str, t: shadcn.Theme, move event: Msg) {
@@ -15,19 +21,19 @@ priv extern service WinShell {
     fn open(hwnd: u64, verb: u64, @ptr url: [u16], params: u64, dir: u64, show: i32) -> i64 = "ShellExecuteW"
 }
 
-priv fn open_deployment(mut s: AppState) needs { std.sys.Process, WinShell } {
+priv fn open_page(mut s: AppState, url: str) needs { std.sys.Process, WinShell } {
     if std.os.windows() {
-        if WinShell.open(0, 0, std.sys.utf8_to_utf16_nul(DEPLOYMENT_URL), 0, 0, 1) <= 32 {
-            s.notice = .Some(Notice { tone: .Warn, title: "未能打开 GitHub 部署指南", detail: DEPLOYMENT_URL })
+        if WinShell.open(0, 0, std.sys.utf8_to_utf16_nul(url), 0, 0, 1) <= 32 {
+            s.notice = .Some(Notice { tone: .Warn, title: "未能打开网页", detail: url.clone() })
         }
         return
     }
     let cmd = std.sys.command("/usr/bin/open")
-    cmd.args = [DEPLOYMENT_URL]
+    cmd.args = [url.clone()]
     cmd.timeout_ns = 5000000000
     let result: Option<std.sys.Output> = try std.sys.Process.run(cmd)
-    if result.is_none() {
-        s.notice = .Some(Notice { tone: .Warn, title: "未能打开 GitHub 部署指南", detail: DEPLOYMENT_URL })
+    if !(result is .Some(out) && out.status == (.Code { code: 0 })) {
+        s.notice = .Some(Notice { tone: .Warn, title: "未能打开网页", detail: url.clone() })
     }
 }
 
@@ -74,7 +80,10 @@ priv fn draw_settings(s: AppState, t: shadcn.Theme, sc: SemanticColors, mut v: u
     v.col("settings", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.xy(26.0, 0.0) }) { mut v =>
         v.row("toolbar", ui.Box { h: .Fixed { pt: 72.0 }, align: .Center, justify: .SpaceBetween, pad: ui.Insets { top: 6.0 } }) { mut v =>
             shadcn.text(mut v, "title", "设置", t, 23.0, ui.FACE_SEMIBOLD, t.foreground)
-            help_link(mut v, "help", "自己部署", t, .SelfHost)
+            v.row("nodes", ui.Box { w: .Hug, h: .Hug, gap: 12.0 }) { mut v =>
+                trial_button(mut v, t)
+                help_link(mut v, "help", "自己部署", t, .SelfHost)
+            }
         }
         v.scroll("scroll", ui.Box.fill()) { mut v =>
             v.col("body", ui.Box { h: .Hug, gap: 16.0, pad: ui.Insets.xy(0.0, 14.0) }) { mut v =>
@@ -159,7 +168,7 @@ priv fn draw_exchange(s: AppState, t: shadcn.Theme, sc: SemanticColors, mut v: u
                 shadcn.text(mut v, "login", "收到登录信息", t, 13.0, ui.FACE_MEDIUM, sc.teal)
             }
             v.row("actors", ui.Box { h: .Fill, justify: .SpaceBetween, align: .Center }) { mut v =>
-                for actor in ["这台电脑", "服务器管理员"] {
+                for actor in ["这台电脑", "账号服务器"] {
                     v.row(actor, ui.Box { w: .Fixed { pt: 128.0 }, h: .Hug, justify: .Center }) { mut v =>
                         shadcn.text(mut v, "label", actor, t, 12.5, ui.FACE_MEDIUM, t.muted_foreground)
                     }
@@ -170,7 +179,7 @@ priv fn draw_exchange(s: AppState, t: shadcn.Theme, sc: SemanticColors, mut v: u
 }
 
 priv fn join_action(first: bool, t: shadcn.Theme, mut v: ui.View<Msg>) {
-    let title = if first { "请管理员开通一次账号" } else { "在自己的设备上使用同一行登录信息" }
+    let title = if first { "申请试用账号或联系管理员开户" } else { "在自己的设备上使用同一行登录信息" }
     let hint = if first { "登录信息含密钥，请妥善保存，不要转发。" } else { "设备会自动加入，配对需双方确认。" }
     v.row(if first { "send" } else { "receive" }, ui.Box { h: .Hug, align: .Center, gap: 10.0 }) { mut v =>
         shadcn.icon(mut v, "number", if first { "1.circle.fill" } else { "2.circle.fill" }, 21.0, t.primary)
@@ -191,14 +200,14 @@ priv fn draw_server_modals(s: AppState, t: shadcn.Theme, sc: SemanticColors, mut
         shadcn.alert_dialog_footer(mut v, "buttons", "取消", "验证并切换", false, t, .CloseModal, .ConfirmServer)
     }
     shadcn.dialog(mut v, "join_guide", s.modal is .JoinHelp, 488.0, t, .CloseModal) { mut v =>
-        shadcn.text(mut v, "title", "加入已有服务器", t, 18.0, ui.FACE_SEMIBOLD, t.foreground)
+        shadcn.text(mut v, "title", "获取登录信息", t, 18.0, ui.FACE_SEMIBOLD, t.foreground)
         draw_exchange(s, t, sc, mut v)
         v.col("steps", ui.Box { h: .Hug, gap: 20.0, pad: ui.Insets { top: 8.0, bottom: 4.0 } }) { mut v =>
             join_action(true, t, mut v)
             join_action(false, t, mut v)
         }
         v.row("option", ui.Box { h: .Hug, align: .Center, justify: .Center }) { mut v =>
-            shadcn.text(mut v, "prompt", "还没有服务器？", t, 12.5, ui.FACE_REGULAR, t.muted_foreground)
+            shadcn.button(mut v, "trial", "试用节点", shadcn.ButtonProps { variant: .Link, size: .Xs }, t, .Trial)
             shadcn.button(mut v, "setup", "自己部署", shadcn.ButtonProps { variant: .Link, size: .Xs }, t, .SelfHost)
         }
     }

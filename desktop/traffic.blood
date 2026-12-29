@@ -3,7 +3,7 @@ namespace tandem_ui
 priv const TRAFFIC_PAGE: u64 = 10
 
 pub struct TrafficItem {
-    pub at: u64
+    pub local_time: str
     pub kind: str
     pub route: str
     pub up: u64
@@ -46,7 +46,7 @@ priv fn route_title(route: str) -> str {
     }
 }
 
-priv fn parse_traffic(text: str) -> Option<Vec<TrafficItem>> {
+priv fn parse_traffic(text: str) -> Option<Vec<TrafficItem>> needs { std.sys.Clock } {
     let rows = Vec.new<TrafficItem>()
     for line in text.lines() {
         let f = line.split(" ")
@@ -58,7 +58,7 @@ priv fn parse_traffic(text: str) -> Option<Vec<TrafficItem>> {
             if value > 99999999999 { return .None }
             numbers.push(value)
         }
-        rows.push(TrafficItem { at: numbers[0], kind: traffic_kind(f[1]), route: f[2].clone(), up: numbers[1], down: numbers[2], micros: numbers[3], ok: f[6] == "ok" })
+        rows.push(TrafficItem { local_time: transfer_time(numbers[0]), kind: traffic_kind(f[1]), route: f[2].clone(), up: numbers[1], down: numbers[2], micros: numbers[3], ok: f[6] == "ok" })
     }
     .Some(move rows)
 }
@@ -69,7 +69,7 @@ priv fn traffic_matches(b: TrafficBoard) -> Vec<TrafficItem> {
 
 priv fn traffic_pages(b: TrafficBoard) -> u64 { (traffic_matches(b).len() + TRAFFIC_PAGE - 1) / TRAFFIC_PAGE }
 
-priv fn load_traffic(mut s: AppState, clear: bool) needs { std.sys.Process } {
+priv fn load_traffic(mut s: AppState, clear: bool) needs { std.sys.Process, std.sys.Clock } {
     let .Some(path) = s.cli_path else { return }
     let args: Vec<str> = if clear { ["traffic", "clear"] } else { ["traffic"] }
     match run_cli_action(path, "流量日志", move args, CLI_TIMEOUT_NS) {
@@ -81,10 +81,11 @@ priv fn load_traffic(mut s: AppState, clear: bool) needs { std.sys.Process } {
     }
 }
 
-priv fn two_digits(n: u64) -> str { if n < 10 { "0$n" } else { "$n" } }
-
-priv fn transfer_time(ts: u64) -> str {
-    "${two_digits(ts / 3600 % 24)}:${two_digits(ts / 60 % 60)}:${two_digits(ts % 60)}"
+priv fn transfer_time(ts: u64) -> str needs { std.sys.Clock } {
+    if ts > 9223372036 { return "—" }
+    let local: Option<std.time.DateTime> = try std.time.local(std.time.Timestamp { ns: ts.to_i64() * 1000000000 })
+    let .Some(dt) = local else { return "—" }
+    std.time.format_civil(dt, "%H:%M:%S")
 }
 
 priv fn transfer_size(n: u64) -> str {
@@ -169,7 +170,7 @@ priv fn draw_transfer(item: Option<TrafficItem>, index: u64, compact: bool, t: s
     let status: ui.Sizing = .Fixed { pt: 40.0 }
     v.row_ix(index, ui.Box { h: .Fixed { pt: if header { 36.0 } else { 42.0 } }, align: .Center, gap: if compact { 4.0 } else { 9.0 } }) { mut v =>
         if item is .Some(r) {
-            v.text_box("time", transfer_time(r.at), time, .Hug, style)
+            v.text_box("time", r.local_time, time, .Hug, style)
             v.text_box("kind", r.kind, request, .Hug, style)
             let path = v.style(ui.Style { font, color: .Some(t.primary) })
             v.text_box("route", route_title(r.route), route, .Hug, path)
@@ -179,7 +180,7 @@ priv fn draw_transfer(item: Option<TrafficItem>, index: u64, compact: bool, t: s
             let outcome = v.style(ui.Style { font, color: .Some(if r.ok { sc.teal } else { sc.warn }) })
             v.text_box("result", if r.ok { "成功" } else { "失败" }, status, .Hug, outcome)
         } else {
-            v.text_box("time", "时间 UTC", time, .Hug, style)
+            v.text_box("time", "本地时间", time, .Hug, style)
             v.text_box("kind", "请求", request, .Hug, style)
             v.text_box("route", "路径", route, .Hug, style)
             v.text_box("bytes", "上行 / 下行", .Fill, .Hug, style)

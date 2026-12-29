@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Tandem · 公共试用节点</title>
+<link rel="stylesheet" href="/style.css">
+<link rel="icon" href="/app-icon.svg">
+<script src="/apply.js" defer></script>
+<main>
+  <header><img src="/app-icon.svg" width="54" height="54" alt="">Tandem <span>公共试用节点</span></header>
+  <section id="welcome">
+    <h1>一个账号，连接你的设备</h1>
+    <p>只需申请一次。在每台电脑上粘贴同一行登录信息，Tandem 就能发现其他设备。</p>
+    <button id="apply">申请试用账号</button>
+    <small>密钥在此浏览器生成，离开页面后无法找回。已有账号？请直接使用原来的登录信息。</small>
+  </section>
+  <section id="issued" hidden>
+    <h1>保存你的登录信息</h1>
+    <p id="name"></p>
+    <input id="line" type="password" readonly autocomplete="off" aria-label="完整登录信息">
+    <button id="copy">复制登录信息</button>
+    <button id="show">显示</button>
+    <small>请把完整的一行存入密码管理器。任何拿到它的人都能加入账号或移除设备。刷新后无法找回。</small>
+  </section>
+  <div role="status" id="status"></div>
+  <ol>
+    <li>在每台电脑打开 Tandem，粘贴登录信息并登录。</li>
+    <li>在「设备」中选择另一台电脑，发起配对。</li>
+    <li>在另一台电脑核对指纹，确认无误后接受。</li>
+  </ol>
+  <details><summary>已有账号，怎么添加设备？</summary><p>从密码管理器复制原来的登录信息。重新申请会创建独立账号，无法发现旧账号的设备。请为各台电脑设置不同的主机名。</p></details>
+  <details><summary>公共节点会保存什么？</summary><p>节点保存账号公钥、设备公钥、主机名和配对状态。设备请求和回复均加密。远程桌面和 Web 流量不经过此节点。试用服务有访问频率限制。</p></details>
+  <footer>tandem.useyuri.top <a href="https://github.com/yee94/tandem/blob/main/SELF_HOSTING.md">自己部署</a></footer>
+</main>
+</html>

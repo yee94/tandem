@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <defs>
+    <linearGradient id="ocean" x1="25%" y1="0%" x2="65%" y2="100%">
+      <stop stop-color="#47caff"/><stop offset=".48" stop-color="#007cf0"/><stop offset="1" stop-color="#0043a5"/>
+    </linearGradient>
+    <linearGradient id="glass" x2="0%" y2="100%">
+      <stop stop-color="#ffffff" stop-opacity=".98"/><stop offset="1" stop-color="#bdeaff" stop-opacity=".86"/>
+    </linearGradient>
+  </defs>
+  <rect x="21" y="21" width="214" height="214" rx="49" fill="url(#ocean)"/>
+  <rect x="23" y="23" width="210" height="210" rx="47" stroke="#ffffff" stroke-opacity=".28" stroke-width="2" fill="none"/>
+  <rect x="103" y="59" width="96" height="76" rx="16" fill="#99edff" fill-opacity=".64" stroke="#cefaff" stroke-width="2"/>
+  <rect x="55" y="103" width="96" height="76" rx="16" fill="url(#glass)" stroke="#ffffff" stroke-width="2"/>
+  <rect x="103" y="103" width="48" height="32" rx="10" fill="#218bee"/>
+  <path d="M77 194H129" stroke="#e9faff" stroke-width="10" stroke-linecap="round"/>
+  <path d="M178 146Q180 166 201 168Q180 170 178 191Q176 170 155 168Q176 166 178 146Z" fill="#a4f4ff"/>
+</svg>

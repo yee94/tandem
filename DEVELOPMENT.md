@@ -35,6 +35,10 @@ Windows CI 使用固定版本的官方 PowerShell 安装脚本，按 workspace �
 
 ## 账号约束
 
+公共试用节点位于 `web/trial/`。在该目录执行 `npm ci`、`node --test directory.test.js`，使用已授权的 Cloudflare 账号执行 `npx wrangler@4 deploy`。仅 `public/` 服务于公网，原自部署 Web 管理端单独运行。`POST /apply` 验证浏览器生成的账号公钥和签名，`POST /account` 兼容原客户端的加密协议。`GET /node` 返回服务器公钥，可在部署前后比对。
+
+`Directory` 的 `tandem-v1` 实例以 SQLite 持久保存节点身份、账号公钥、设备和配对。升级时保留该实例、绑定和迁移历史。删除实例将使已有登录信息失效。按 IP 在各边缘节点限流，申请每分钟 5 次，设备请求每分钟 180 次。
+
 `server create` 生成随机账号密钥，仅持久化公钥。`login` 从标准输入读取登录行，使用账号签名证明新设备归属；撤销其他设备同样需要账号签名。已登记设备用自身密钥登录。`discover` 只返回同账号下的其他设备，发现和配对分开；`list` 仍为本地记录。`logout` 清理本地配置，保留设备身份。
 
 公网使用 HTTPS。客户端将签名请求用 libsodium sealed box 封给预先核对的服务器公钥，CGI 解密验签后把绑定该请求的签名回复加密给设备公钥。请求为二进制，回复使用十六进制。代理与 CGI 之间仍是密文。仅隔离测试可用字面回环地址 HTTP，消息加密不变。旧版明文协议不再接收。Relay 可读账号、设备和配对状态，系统桌面会话独立协商安全性。

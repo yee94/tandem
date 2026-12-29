@@ -69,10 +69,11 @@ priv fn check_update(manual: bool) -> bool needs { std.sys.Process } {
 priv fn flush_pending(
     mut r: ui.app.Runner<ui.app.Main, Msg>,
     mut s: AppState,
-) -> bool needs { ui.WindowHost, std.sys.Process, std.sys.Fs, WinShell } {
+) -> bool needs { ui.WindowHost, std.sys.Process, std.sys.Fs, std.sys.Clock, WinShell } {
     let action = take_pending(mut s)
     match move action {
-        .OpenDeployment => { open_deployment(mut s); true }
+        .OpenDeployment => { open_page(mut s, DEPLOYMENT_URL); true }
+        .OpenTrial => { open_page(mut s, TRIAL_URL); true }
         .Revoke { card } => {
             let line = ""
             let _ = r.with_window(ui.app.MAIN) { mut w => line = (w.clipboard_read() ?? "").trim() }
@@ -142,7 +143,7 @@ priv fn flush_pending(
     }
 }
 
-priv fn run_desktop() -> u8 needs { ui.WindowHost, std.sys.Process, std.sys.Fs, std.sys.Env, WinShell, MenuBar } {
+priv fn run_desktop() -> u8 needs { ui.WindowHost, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Env, WinShell, MenuBar } {
     let r = ui.app.Runner.open<ui.app.Main, Msg>()
     defer r.close()
 
@@ -220,7 +221,7 @@ priv fn run_desktop() -> u8 needs { ui.WindowHost, std.sys.Process, std.sys.Fs, 
 
 pub fn main() -> u8 {
     provide { ui.WindowHost } {
-        provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, WinShell, MenuBar } {
+        provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live, WinShell, MenuBar } {
             if std.os.windows() && std.os.args() == ["--check-package"] {
                 let .Ok(path) = resolve_sibling_cli() else { return 3 }
                 if cli_identity(path).is_err() { return 4 }
