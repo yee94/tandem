@@ -1,0 +1,80 @@
+namespace tandem_ui
+
+test "clearing an offline device requires confirmation for a current account peer" {
+    let .Ok(me) = parse_card(SAMPLE_LOCAL_CARD) else { assert false; return }
+    let .Ok(peer) = parse_card(SAMPLE_PEER_CARD) else { assert false; return }
+    let s = AppState { identity: .Some(me.clone()), peers: [peer.clone()], account: .Some("studio"), pending: .None }
+    let cmds = ui.Cmds.new<Msg>()
+    observe_peer(mut s.presence,peer.raw,"offline linux",1)
+    reduce(mut s,.RevokeDevice(me.clone()),mut cmds)
+    assert s.modal is .None
+    reduce(mut s,.RevokeDevice(peer.clone()),mut cmds)
+    assert s.modal is .ConfirmRevoke { .. } && s.pending is .None
+    reduce(mut s,.CloseModal,mut cmds)
+    reduce(mut s,.ConfirmRevokeSubmit,mut cmds)
+    assert s.pending is .None && s.peers.len() == 1
+    reduce(mut s,.RevokeDevice(peer.clone()),mut cmds)
+    reduce(mut s,.ConfirmRevokeSubmit,mut cmds)
+    assert take_pending(mut s) == .Revoke { card: peer.raw.clone() }
+    reduce(mut s,.RevokeDevice(peer.clone()),mut cmds)
+    s.peers = []
+    reduce(mut s,.ConfirmRevokeSubmit,mut cmds)
+    assert s.pending is .None && s.modal is .None
+}
+
+test "authenticated operating system overrides host naming and survives status changes" {
+    let .Ok(me) = parse_card(SAMPLE_LOCAL_CARD) else { assert false; return }
+    let .Ok(peer) = parse_card(SAMPLE_PEER_CARD) else { assert false; return }
+    let s = AppState { identity: .Some(me.clone()), peers: [peer.clone()] }
+    s.presence.model = "Mac mini"
+    assert machine_icon(s,me) is .Mini
+    assert device_icon("unknown-host") is .Generic
+    observe_peer(mut s.presence,peer.raw,"online linux",1)
+    assert machine_icon(s,peer) is .Terminal
+    observe_peer(mut s.presence,peer.raw,"offline",2)
+    assert machine_icon(s,peer) is .Terminal
+    observe_peer(mut s.presence,peer.raw,"online windows",3)
+    assert machine_icon(s,peer) is .Windows
+    observe_peer(mut s.presence,peer.raw,"online macos",4)
+    assert machine_icon(s,peer) is .Mini
+}
+
+test "domain rows and quick access give the device status dot a visible frame" {
+    let .Ok(me) = parse_card(SAMPLE_LOCAL_CARD) else { assert false; return }
+    let .Ok(peer) = parse_card(SAMPLE_PEER_CARD) else { assert false; return }
+    let s = AppState { account: .Some("studio"), nav: .Domains, identity: .Some(me), peers: [peer.clone()] }
+    let scene = ui.Scene.open<Msg>(1280u64,740.0,580.0)
+    let shell = ui.FakeShell {}
+    let _ = scene.step_outline_with(s,mut shell,ui.OutlineText {},draw_app)
+    let root = ui.key("root")
+    let icon = root.child("ws_root").child("ws_main").child("domains").child("scroll").child("body").child("local_domain").child("icon")
+    let .Some(dot) = scene.rect_of(icon.child("corner").child("ring").child("status")) else { assert false; return }
+    let .Some(mark) = scene.rect_of(icon) else { assert false; return }
+    assert dot.w >= 6.0 && dot.w == dot.h && dot.x > mark.x+mark.w/2.0 && dot.y > mark.y+mark.h/2.0
+    s.modal = .Access { card: peer.clone() }
+    observe_peer(mut s.presence,peer.raw,"online",1)
+    scene.invalidate()
+    let _ = scene.step_outline_with(s,mut shell,ui.OutlineText {},draw_app)
+    let tile = root.child("access").child("center").child("content").child("body").child("device").child("icon").child("machine")
+    assert scene.rect_of(tile.child("corner").child("ring").child("status")).is_some()
+}
+
+test "directory membership alone cannot turn the device dot green" {
+    let .Ok(local) = parse_card(SAMPLE_LOCAL_CARD) else { assert false; return }
+    let .Ok(peer) = parse_card(SAMPLE_PEER_CARD) else { assert false; return }
+    let s = AppState { account: .Some("studio"), identity: .Some(local.clone()), peers: [peer.clone()] }
+    s.presence.local = .Online
+    assert availability(s,local) is .Online && availability(s,peer) is .Unknown
+    observe_peer(mut s.presence,peer.raw,"online",1)
+    assert availability(s,peer) is .Online
+    observe_peer(mut s.presence,peer.raw,"offline",2)
+    assert availability(s,peer) is .Offline && s.presence.samples.len() == 1
+    observe_peer(mut s.presence,peer.raw,"",3)
+    assert availability(s,peer) is .Unknown
+    s.remote_desktop = LinkJob { active: true, peer: peer.raw.clone(), status: "远程桌面已连接" }
+    assert availability(s,peer) is .Online
+    s.peers = []
+    assert availability(s,peer) is .Unknown
+    s.account = .None
+    assert availability(s,local) is .Offline
+}

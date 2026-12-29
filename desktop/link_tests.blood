@@ -1,6 +1,22 @@
 namespace tandem_ui
 
-test "quick access copies the domain and opens default HTTP without exposing port settings" {
+test "custom suffix is validated before applying and used in quick access" {
+    let s = AppState { account: .Some("studio"), pending: .None, nav: .Domains }
+    s.domains.zone_input.set("bad.local")
+    update_domain(mut s,.ApplyRoot)
+    assert !s.domains.zone_error.is_empty() && take_pending(mut s) is .None
+    s.domains.zone_input.set("Team.Test")
+    update_domain(mut s,.ApplyRoot)
+    assert take_pending(mut s) == .Domains { args: ["domain","root","team.test"] }
+    s.domains.zone="team.test"
+    finish_discovery(mut s,parse_directory("ready $SAMPLE_PEER_CARD"))
+    let cmds=ui.Cmds.new<Msg>()
+    reduce(mut s,.ConnectDevice(s.peers[0].clone()),mut cmds)
+    reduce(mut s,.Link(.Copy),mut cmds)
+    assert take_pending(mut s) == .CopyDomain { name:"http://studio-mini.team.test/" }
+}
+
+test "quick access copies the HTTP URL and opens it in the default browser" {
     let s = AppState { account: .Some("studio"), pending: .None, service_port: "39872", bind_port: "12000" }
     let cmds = ui.Cmds.new<Msg>()
     finish_discovery(mut s, parse_directory("ready $SAMPLE_PEER_CARD"))
@@ -18,15 +34,15 @@ test "quick access copies the domain and opens default HTTP without exposing por
     let actions = summary.child("actions")
     scene.input_with(mut s,.Activate { id: actions.child("copy") },draw_app,workspace_input)
     let .CopyDomain { name } = take_pending(mut s) else { assert false; return }
-    assert name == "studio-mini.tandem"
+    assert name == "http://studio-mini.tandem/"
     if std.os.macos() {
         let _ = scene.step_outline_with(s,mut shell,ui.OutlineText {},draw_app)
         let .Some(copy) = scene.rect_of(actions.child("copy")) else { assert false; return }
         let .Some(http) = scene.rect_of(actions.child("http")) else { assert false; return }
         assert copy.w > 0.0 && http.w > 0.0 && copy.x+copy.w <= http.x && http.x+http.w <= 740.0
         scene.input_with(mut s,.Activate { id: actions.child("http") },draw_app,workspace_input)
-        let .OpenWeb { url } = take_pending(mut s) else { assert false; return }
-        assert url == "http://studio-mini.tandem/" && s.modal is .None
+        let .OpenBrowser { url } = take_pending(mut s) else { assert false; return }
+        assert url == name && s.modal is .None
     }
 }
 

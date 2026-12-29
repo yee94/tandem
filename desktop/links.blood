@@ -1,5 +1,8 @@
 namespace tandem_ui
 
+@derive(Copy, Eq, Show)
+pub enum ResolutionStatus { Checking, Off, Ready, Partial }
+
 pub enum LinkMsg {
     Copy
     Assign
@@ -13,6 +16,7 @@ pub enum LinkMsg {
 }
 
 pub struct LinkJob {
+    pub system_domains: ResolutionStatus = .Checking
     pub active: bool = false
     pub peer: str = ""
     pub host: str = ""
@@ -62,13 +66,13 @@ priv fn open_service_editor(mut s: AppState, card: PairCard, id: str) {
 priv fn update_link(mut s: AppState, move event: LinkMsg) {
     if s.modal is .Access { card } {
         if s.account.is_none() || !has_account_device(s.peers, card.raw) { return }
-        let domain = "${std.text.lower(card.host)}.tandem"
-        if event is .Copy { s.pending = .CopyDomain { name: domain } }
+        let url = "http://${std.text.lower(card.host)}.${s.domains.zone}/"
+        if event is .Copy { s.pending = .CopyDomain { name: url } }
         else if event is .Assign { open_service_editor(mut s, card.clone(), "") }
         else if event is .EditService(id) { open_service_editor(mut s, card.clone(), id) }
         else if event is .ReloadServices { s.pending = .Domains { args: ["domain", "list"] } }
         else if event is .Web(false) && std.os.macos() {
-            s.pending = .OpenWeb { url: "http://$domain/" }
+            s.pending = .OpenBrowser { url }
             s.modal = .None
         }
         return
@@ -79,7 +83,7 @@ priv fn update_link(mut s: AppState, move event: LinkMsg) {
         .Web(secure) => {
             if std.os.macos() && s.account.is_some() && has_account_device(s.peers, card.raw) && valid_link_port(s.service_port) {
                 let scheme = if secure { "https" } else { "http" }
-                s.pending = .OpenWeb { url: "$scheme://${card.host}.tandem:${s.service_port}/" }
+                s.pending = .OpenWeb { url: "$scheme://${card.host}.${s.domains.zone}:${s.service_port}/" }
             }
         }
         .Service(value) => { if value.len() <= 5 { s.service_port = move value } }
@@ -109,10 +113,13 @@ priv fn link_output(mut job: LinkJob, chunk: str) {
     for i in 0..(lines.len()-1) {
         let line = lines[i].trim()
         if line == "ready" { job.status = "ready" }
+        else if line == "system-ready" || line == "system-partial" || line == "system-off" {
+            job.system_domains = if line == "system-ready" { .Ready } else if line == "system-partial" { .Partial } else { .Off }
+        }
         else if line == "lan" || line == "ipv6" || line == "udp" || line == "relay" { job.route = route_title(line) }
         else if line == "direct" { job.route = route_title("udp") }
         else if line == "screen" || (line.starts_with("local ") && job.args.get_cloned(1) == .Some("desktop")) { job.status = "远程桌面已连接" }
-        else if line == "waiting" && job.args[1] == "access" { job.status = "正在连接 ${job.host}.tandem:${job.args[3]}…" }
+        else if line == "waiting" && job.args[1] == "access" { job.status = "正在连接 ${job.host}:${job.args[3]}…" }
         else if line == "waiting" { job.status = "正在连接桌面…" }
         else if line == "unavailable" { job.status = "本机服务未响应，请检查端口" }
         else if line.starts_with("local ") && valid_link_port(line[6..line.len()]) { job.status = "127.0.0.1:${line[6..line.len()]}" }
@@ -147,6 +154,7 @@ priv fn sync_link(move current: Option<std.sys.IoChild>, mut job: LinkJob, cli: 
         if move result is .Ok(child) { return .Some(move child) }
     }
     job.active = false
+    job.system_domains = .Checking
     job.route = ""
     job.status = if job.status == "远程桌面已连接" { "远程桌面已断开" } else { "连接已结束，请检查对方设备是否在线。" }
     .None
@@ -155,7 +163,7 @@ priv fn sync_link(move current: Option<std.sys.IoChild>, mut job: LinkJob, cli: 
 priv fn link_row(job: LinkJob, t: shadcn.Theme, mut v: ui.View<Msg>) {
     if job.status.is_empty() { return }
     v.row("in", ui.Box { h: .Hug, align: .Center, gap: 8.0 }) { mut v =>
-        shadcn.para(mut v, "state", "访问 ${job.host}  ·  ${job.status}", t, 13.0, ui.FACE_MEDIUM, t.foreground)
+        shadcn.para(mut v, "state", job.status, t, 13.0, ui.FACE_MEDIUM, t.foreground)
         if !job.route.is_empty() { shadcn.badge(mut v, "route", job.route, .Secondary, t) }
         if job.active { shadcn.button(mut v, "stop", "停止", shadcn.ButtonProps { size: .Sm, variant: .Outline }, t, .Link(.Stop)) }
     }
@@ -219,12 +227,12 @@ priv fn draw_access_services(s: AppState, card: PairCard, t: shadcn.Theme, sc: S
 priv fn draw_links(s: AppState, t: shadcn.Theme, sc: SemanticColors, mut v: ui.View<Msg>) {
     shadcn.dialog(mut v, "access", s.modal is .Access { .. }, 448.0, t, .CloseModal) { mut v =>
         if s.modal is .Access { card } {
-            let domain = "${std.text.lower(card.host)}.tandem"
-            let copied = s.domains.copied == domain
+            let domain = "${std.text.lower(card.host)}.${s.domains.zone}"
+            let copied = s.domains.copied == "http://$domain/"
             v.row("device",ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 16.0 }) { mut v =>
                 let tile = v.style(ui.Style { bg: .Some(sc.accent_soft), radius: 16.0, corners: .Rounded })
                 v.row("icon",ui.Box { w: .Fixed { pt: 58.0 }, h: .Fixed { pt: 58.0 }, align: .Center, justify: .Center, style: tile }) { mut v =>
-                    draw_device_illustration(mut v,"machine",card.host,34.0,t.foreground,t.muted_foreground,t.primary)
+                    device_mark(mut v,"machine",s,card,34.0,t)
                 }
                 v.col("summary",ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
                     v.col("heading", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { right: 22.0 } }) { mut v =>
@@ -233,7 +241,7 @@ priv fn draw_links(s: AppState, t: shadcn.Theme, sc: SemanticColors, mut v: ui.V
                         v.describe_heading()
                     }
                     v.row("actions",ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 6.0 }) { mut v =>
-                        shadcn.button(mut v,"copy",if copied { "已复制" } else { "复制域名" },shadcn.ButtonProps { size: .Xs, variant: .Secondary, icon: if copied { "checkmark" } else { "doc.on.doc" } },t,.Link(.Copy))
+                        shadcn.button(mut v,"copy",if copied { "已复制" } else { "复制链接" },shadcn.ButtonProps { size: .Xs, variant: .Secondary, icon: if copied { "checkmark" } else { "doc.on.doc" } },t,.Link(.Copy))
                         if std.os.macos() { shadcn.button(mut v,"http","打开 HTTP",shadcn.ButtonProps { size: .Xs, variant: .Ghost, icon: "globe" },t,.Link(.Web(false))) }
                     }
                 }
@@ -244,7 +252,23 @@ priv fn draw_links(s: AppState, t: shadcn.Theme, sc: SemanticColors, mut v: ui.V
     }
     shadcn.dialog(mut v, "links", s.modal is .Link { .. }, 478.0, t, .CloseModal) { mut v =>
         if s.modal is .Link { card } {
-            shadcn.dialog_header(mut v, "title", "${card.host}.tandem", "", t)
+            shadcn.dialog_header(mut v, "title", "TCP 端口转发", "", t)
+            let height = if s.access.active || s.peers.len() <= 1 { 40.0f32 } else if s.peers.len() == 2 { 80.0f32 } else { 120.0f32 }
+            v.scroll("targets",ui.Box { w: .Fill, h: .Fixed { pt: height } }) { mut v =>
+                v.col("devices",ui.Box { w: .Fill, h: .Hug }) { mut v =>
+                    for peer in s.peers {
+                        let selected = peer.raw == card.raw
+                        if s.access.active && !selected { continue }
+                        let style = v.style(ui.Style { bg: if selected { .Some(sc.accent_soft) } else { .None }, hover_bg: .Some(sc.surface_hover), radius: 10.0, corners: .Rounded, pad: ui.Insets.xy(10.0,0.0) })
+                        v.row(peer.key_hex,ui.Box { h: .Fixed { pt: 40.0 }, align: .Center, gap: 8.0, style }) { mut v =>
+                            if !selected { v.on_click(.ConfigurePorts(peer.clone())); v.describe(0u8,peer.host) }
+                            device_mark(mut v,"icon",s,peer,21.0,t)
+                            shadcn.para(mut v,"name","${peer.host}.${s.domains.zone}",t,14.0,ui.FACE_MEDIUM,t.foreground)
+                            if selected { shadcn.icon(mut v,"selected","checkmark",14.0,t.primary) }
+                        }
+                    }
+                }
+            }
             link_row(s.access, t, mut v)
             v.row("ports", ui.Box { h: .Hug, gap: 8.0 }) { mut v =>
                 shadcn.input(mut v, "port", "服务端口", s.service_port, shadcn.InputProps { placeholder: "服务端口，如 3000" }, t, |move value| Msg.Link(.Service(move value)))

@@ -1,0 +1,41 @@
+namespace routes
+
+pub const DEFAULT_ZONE: str = "tandem"
+
+pub fn valid_dns_name(name: str) -> bool {
+    if name.is_empty() || name.len() > 253 || name.starts_with(".") || name.ends_with(".") || name.contains("..") { return false }
+    for label in name.split(".") {
+        if label.is_empty() || label.len() > 63 || label.starts_with("-") || label.ends_with("-") { return false }
+        for c in label.chars() {
+            if !(c >= 97 && c <= 122 || c >= 48 && c <= 57 || c == 45) { return false }
+        }
+    }
+    true
+}
+
+pub fn zone_name(input: str) -> str {
+    let name = std.text.lower(input.trim())
+    if name.len() > 189 || !valid_dns_name(name) { return "" }
+    let labels = name.split(".")
+    let last = labels[labels.len()-1]
+    if last == "local" || last == "localhost" || last == "arpa" || last == "onion" { return "" }
+    for c in last.chars() { if c >= 97 && c <= 122 { return name } }
+    ""
+}
+
+pub fn qualified(input: str, zone: str) -> str {
+    let name = std.text.lower(input.trim())
+    if !valid_dns_name(name) { return "" }
+    if name.ends_with(".$zone") { return name }
+    if name.contains(".") { return "" }
+    "$name.$zone"
+}
+
+// A service alias forwards one TCP port without terminating HTTP or TLS.
+pub fn alias_ports(target: Target) -> Option<(u16,u16)> {
+    let .Ok(url) = try std.url.parse_view(target.url) else { return .None }
+    if std.text.lower(url.host) != "localhost" && url.host != "127.0.0.1" { return .None }
+    if url.path != "/" || !target.match_path.is_empty() || !target.keep_query { return .None }
+    let incoming = if std.text.lower(url.scheme) == "https" { 443u16 } else { 80u16 }
+    .Some((incoming, url.port ?? incoming))
+}

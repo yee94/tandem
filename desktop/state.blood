@@ -31,6 +31,8 @@ pub enum ActiveModal {
     Access { pub card: PairCard }
     Link { pub card: PairCard }
     DomainDrawer
+    EditRoot
+    PermissionGuide
     RemoveDomain
     JoinHelp
     ClearTraffic
@@ -41,7 +43,9 @@ pub enum ActiveModal {
 
 @derive(Eq, Show)
 pub enum PendingAction {
+    SetupNetwork
     OpenWeb { pub url: str }
+    OpenBrowser { pub url: str }
     CopyAgent
     Revoke { pub card: str }
     CheckUpdate
@@ -80,6 +84,7 @@ pub enum Msg {
     ToggleMenu
     ToggleUdp
     Domain(DomainMsg)
+    AuthorizeDomains
     JoinHelp
     SelfHost
     Trial
@@ -109,6 +114,7 @@ pub enum Msg {
 }
 
 pub struct AppState {
+    pub presence: Presence = Presence {}
     pub remote_desktop: LinkJob = LinkJob {}
     pub access: LinkJob = LinkJob {}
     pub service_port: str = ""
@@ -136,6 +142,7 @@ pub struct AppState {
     pub peers: Vec<PairCard> = []
     pub peers_error: Option<str> = .None
     pub domains: DomainBoard = DomainBoard {}
+    pub system_domains: ResolutionStatus = .Checking
     pub server: ServerSettings = ServerSettings {}
     pub traffic: TrafficBoard = TrafficBoard {}
     pub last_check_card: Option<str> = .None
@@ -192,6 +199,12 @@ pub fn reduce(mut s: AppState, move msg: Msg, mut _cmds: ui.Cmds<Msg>) {
             }
         }
         .Domain(event) => update_domain(mut s, move event)
+        .AuthorizeDomains => {
+            if (std.os.macos() || std.os.windows()) && s.account.is_some() && s.system_domains is .Off {
+                s.notice = .None
+                s.pending = .SetupNetwork
+            }
+        }
         .JoinHelp => { s.modal = .JoinHelp }
         .Trial => {
             s.modal = .None
@@ -218,16 +231,22 @@ pub fn reduce(mut s: AppState, move msg: Msg, mut _cmds: ui.Cmds<Msg>) {
                 s.modal = .Link { card: move card }
             }
         }
-        .RevokeDevice(card) => { s.modal = .ConfirmRevoke { card: move card } }
+        .RevokeDevice(card) => {
+            if s.account.is_some() && !is_local_card(s.identity,card.raw) && has_account_device(s.peers,card.raw) {
+                s.modal = .ConfirmRevoke { card: move card }
+            }
+        }
         .ConfirmRevokeSubmit => {
             if s.modal is .ConfirmRevoke { card } {
-                s.pending = .Revoke { card: card.raw.clone() }
+                if s.account.is_some() && !is_local_card(s.identity,card.raw) && has_account_device(s.peers,card.raw) {
+                    s.pending = .Revoke { card: card.raw.clone() }
+                }
                 s.modal = .None
             }
         }
         .CheckUpdate => { s.pending = .CheckUpdate }
         .RequestPermission(kind) => {
-            if std.os.macos() && s.nav is .Settings && s.account.is_some() && kind < 2 {
+            if std.os.macos() && (s.nav is .Settings || s.modal is .PermissionGuide) && s.account.is_some() && kind < 2 {
                 s.pending = .RequestPermission(kind)
             }
         }
@@ -494,6 +513,7 @@ pub fn execute_refresh(mut s: AppState) needs { std.sys.Process, std.sys.Fs } {
         s.server = ServerSettings {}
         s.nav = .Devices
     }
+    if s.account.is_some() && !(s.nav is .Domains) { load_zone(cli_path,mut s.domains) }
     if s.nav is .Settings { load_settings(mut s) }
     if s.nav is .Domains && s.account.is_some() { execute_domain(mut s, ["domain", "list"]) }
     if first_err is .Some(detail) {
@@ -515,9 +535,27 @@ pub fn execute_cli_action(mut s: AppState, move action: PendingAction) needs { s
             execute_refresh(mut s)
         }
         .Domains { args } => execute_domain(mut s, move args)
+        .SetupNetwork => {
+            let .Some(cli) = s.cli_path else { return }
+            if std.os.windows() {
+                let result=run_cli_action(cli,"系统解析",["network","install"],120000000000)
+                if result.is_err() { s.notice = .Some(Notice { tone: .Warn, title: "系统解析未启用", detail: "请检查管理员授权及系统策略。" }) }
+                return
+            }
+            if !std.os.macos() { return }
+            let .Ok(bin) = try std.path.parent(cli) else { return }
+            let .Ok(contents) = try std.path.parent(bin) else { return }
+            let cmd = std.sys.command("/bin/sh")
+            cmd.args = ["$contents/Resources/network-setup.sh", "install"]
+            cmd.timeout_ns = 120000000000
+            let result: Option<std.sys.Output> = try std.sys.Process.run(cmd)
+            if !(result is .Some(out) && out.status == (.Code { code: 0 })) {
+                s.notice = .Some(Notice { tone: .Warn, title: "系统解析未启用", detail: "请检查管理员授权和应用签名。" })
+            }
+        }
         .LoadSettings => load_settings(mut s)
         .Traffic { clear } => load_traffic(mut s, clear)
-        .OpenWeb { .. } | .Revoke { .. } | .CopyAgent | .OpenDeployment | .OpenTrial | .CheckUpdate | .RequestPermission(_) | .CopyServer | .CopyDomain { .. } | .CopyIdentity { .. } | .PasteIntoLoginField => {
+        .OpenWeb { .. } | .OpenBrowser { .. } | .Revoke { .. } | .CopyAgent | .OpenDeployment | .OpenTrial | .CheckUpdate | .RequestPermission(_) | .CopyServer | .CopyDomain { .. } | .CopyIdentity { .. } | .PasteIntoLoginField => {
             s.busy_label = ""
         }
         .Login { url, pin } => {

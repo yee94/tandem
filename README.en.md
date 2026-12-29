@@ -2,7 +2,7 @@
 
 [中文](README.md) | **English**
 
-**Tandem** is a lightweight Tailscale built with Blood, efficiently connecting machines across different networks into directly reachable nodes (remote desktop, local ports, and services) without changing system networking or interfering with Clash, FlClash, or existing VPNs. Package sizes: macOS **3.09 MiB**, Windows **2.15 MiB**, Linux ARM64 **838 KiB**.
+**Tandem** connects devices across networks for remote desktop and TCP service access. It is written in Blood and preserves the system proxy and default route.
 
 ![Tandem domain assignment board](assets/screenshots/domains-light.png)
 
@@ -41,7 +41,8 @@ Tandem
   Login / Discover --->  HTTPS /account (sealed box)  --->  Relay server
   TCP / Desktop   --->  TDP2 encrypted link          --->  Direct IPv4 TCP > IPv6 TCP > UDP direct > TCP relay
   AI control      --->  ~/.tandem/agent.sock
-  *.tandem        --->  Local SOCKS5 gateway         --->  Peer TCP service
+  dev.tandem      --->  System resolver + loopback  --->  Peer TCP service
+                  --->  Local SOCKS5 gateway         --->  Peer TCP service
 ```
 
 Custom application-layer transport protocol **TDP2** (open source, full spec in [transport/README.md](transport/README.md)):
@@ -50,7 +51,7 @@ Custom application-layer transport protocol **TDP2** (open source, full spec in 
 | --- | --- |
 | Encryption & Binding | 16 B `TDL1` header (AAD) + `XChaCha20-Poly1305` (random 24 B nonce); handshake uses ephemeral `X25519` + mutual `Ed25519` signatures binding account, server key, session scope, and both ephemeral keys |
 | Path Selection | Direct IPv4 TCP first (including routed intranets and VPNs) → IPv6 TCP → optional UDP direct (44 B `TDO2` mapping query, IPv6 supported) → encrypted TCP relay fallback; switches back to direct IPv4 automatically when reachable |
-| Optional TCP-only | Settings toggle **Allow UDP Direct** defaults to on; passing `--no-udp` on any peer or applying [compose.tcp.yaml](relay/compose.tcp.yaml) skips UDP while keeping Direct IPv4 TCP, IPv6 TCP and relay |
+| UDP direct | Linux clients and coordinators require `--udp` to enable UDP. macOS and Windows enable it by default. Use `--no-udp` on any participant to keep only Direct IPv4 TCP, IPv6 TCP and relay |
 | Multiplexing & Window | Up to **64** concurrent TCP streams per session; **128-record** receive window with cumulative ACKs; UDP datagrams ≤ 1,200 B (1,135 B payload), TCP records ≤ 64 KiB (65,471 B payload) |
 | Seamless Fallback | On timeout or drop, unacknowledged ciphertext is resent in order over TCP relay without breaking open local connections |
 | Zero Takeover & Revocation | Leaves TUN / proxy / routes / global DNS / `hosts` untouched; re-verifies membership every 15 s and disconnects revoked devices at revalidation |
@@ -124,7 +125,7 @@ Control-plane request cap: **768 B** (observed 372–458 B up / 138–141 B down
 | macOS auto-updater (system `curl`, no `gh`) | Live |
 | Docker `tandem-relay` & on-demand `tandem-web` | Live |
 | `.tandem` domain board, prefix rewrite & preview | Device domains work, custom paths are preview only |
-| System split DNS / custom HTTP path forwarding | Planned |
+| System resolution / custom HTTP path forwarding | Optional on macOS, Linux (glibc) and Windows. Path rewrites are preview only. |
 
 ---
 
@@ -134,16 +135,20 @@ Control-plane request cap: **768 B** (observed 372–458 B up / 138–141 B down
 
 - **Public trial**: Choose **试用节点** on the login screen, or [create an account](https://tandem.useyuri.top/) (the browser generates the key and submits only the public key and signature). The trial supports registration and discovery only. For device access, use an account on a self-hosted node with TDP2 enabled.
 - **Existing server**: Your admin creates the account once and delivers the full login line over an encrypted channel. Devices auto-discover peers under the same account.
-- **Self-host**: Deploy `ghcr.io/yee94/tandem-relay:latest` (`amd64` / `arm64`) with [Docker Compose](SELF_HOSTING.md#docker-compose-部署). Add `--profile transport up -d relay link` to enable device transport (exposes `8082/TCP` and `8082/UDP`; overlay `compose.tcp.yaml` for TCP-only), or copy the [For AI prompt](SELF_HOSTING.md#for-ai--复制给你的-ai-助手).
+- **Self-host** with [Docker Compose](SELF_HOSTING.md#docker-compose-部署) using `ghcr.io/yee94/tandem-relay:latest` (`amd64` / `arm64`). Add `--profile transport up -d relay link` to publish `8082/TCP`. Overlay [compose.udp.yaml](relay/compose.udp.yaml) to enable UDP and publish `8082/UDP`. You can also copy the [For AI prompt](SELF_HOSTING.md#for-ai--复制给你的-ai-助手).
 - **Web admin**: [Launch `tandem-web` on demand](SELF_HOSTING.md#临时开启-web-管理后台) to create accounts, rotate keys, or revoke devices.
 
 ### 2. Device Links & Port Forwarding
 
 Each device gets `hostname.tandem`. The desktop app starts device access on login. On Linux run `tandem link up`. This grants other devices in your account access to **all TCP services on 127.0.0.1**. Keep service authentication enabled. Upgrade both clients, the directory and the TDP2 coordinator together.
 
-Choose **Devices → Access** to copy the domain or, on Mac, open the default HTTP page. Use **Domains → Port Settings** for custom ports, HTTPS, and local TCP mappings. Leave the local port empty for automatic assignment.
+Choose **Devices → Access** to copy the full HTTP URL or, on Mac, open it in your default browser. A green dot means online, a gray dot means offline, and a hollow dot means unconfirmed. Use **Settings → TCP Port Forwarding** for custom ports, HTTPS, and local TCP mappings. Leave the local port empty for automatic assignment.
 
-For example, if `dev` runs a service at `127.0.0.1:3000`, either use SOCKS5 with proxy-side hostname resolution or create a local mapping. System DNS stays unchanged.
+Enable system resolution in Devices on Windows or in the signed macOS app. On Linux (glibc and systemd) or Windows, you can also run `tandem network install`. Approve installation once, then sign in on the desktop or run `tandem link up` as your regular user. Run `tandem network remove` on Linux or Windows to uninstall the integration.
+
+Open `http://dev.tandem:3000/` in a browser or run `ssh dev.tandem` if the peer runs those services. Tandem resolves assigned names and leaves the default route and global proxy alone. Change the local suffix in Domains or run `tandem domain root team.test` to update device names and existing aliases together.
+
+Without system resolution, use SOCKS5 with proxy-side hostname resolution or create a local mapping.
 
 ```sh
 tandem domain machines
@@ -156,7 +161,7 @@ The mapping is available at `127.0.0.1:13000`. `ready` confirms account membersh
 
 ### 3. Domain Board & AI Control
 
-- **Custom domain preview**: Device names are assigned automatically. Custom rules only preview URLs and do not route traffic. Open **Domains → Assign Domain**, pick a device, and enter a service URL (e.g. `http://127.0.0.1:3456/magpie`). Short names like `magpie` expand to `magpie.tandem` with prefix rewrite and preview:
+- **Optional service aliases**. In **Domains → Assign Domain**, choose a device and enter a short name and a target port to use port 80 on the alias. HTTPS loopback targets use port 443 and the target service provides the certificate. Paths, rewrite rules and non-loopback targets support URL previews only.
   ```sh
   build/tandem domain add Magpie "$OTHER_CARD" http://127.0.0.1:3456/magpie magpie --rewrite /api /v1
   build/tandem domain preview magpie '/api/users?page=1'

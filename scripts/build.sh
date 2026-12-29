@@ -17,6 +17,7 @@ fi
     if [ "$(uname -s)" = Darwin ]; then
         blood build tandem.app.main -o "$root/build/tandem-app-cli"
     fi
+    blood build tandem.network.main -o "$root/build/tandem-network"
     blood build tandem.cgi.main -o "$root/build/authority.cgi"
 )
 (
@@ -24,6 +25,9 @@ fi
     blood build relay.main -o "$root/build/tandem-relay"
     blood build lab.main -o "$root/build/tandem-lab"
 )
+if [ "$(uname -s)" = Linux ]; then
+    sh network/build-linux.sh build
+fi
 if [ "$(uname -s)" = Darwin ]; then
     blood build updater.main -o build/updater
     (

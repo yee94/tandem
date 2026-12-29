@@ -1,0 +1,54 @@
+namespace tandem
+
+test "system resolver accepts complete private names and returns only matching A records" {
+    let records=parse_bindings("dev.team.test\nweb.team.test\t0:22,3430\n1:80")?
+    assert records.hosts.len()==2 && records.endpoints.len()==3
+    assert records.hosts[0].ip!=records.hosts[1].ip
+    assert records.hosts[0].ip>>16==0x7f53
+    let q:Vec<u8>=[0,1,1,0,0,1,0,0,0,0,0,0,3,68,101,118,4,116,101,97,109,4,116,101,115,116,0,0,1,0,1]
+    for i in 0..q.len() { assert (try dns_answer(records,q[0..i])).is_err() }
+    let answer=dns_answer(records,q)?
+    assert answer.len()==47 && answer.byte(7)==1 && std.bytes.load_u32_be(answer,43)==records.hosts[0].ip
+    q[28]=28
+    let empty=dns_answer(records,q)?
+    assert empty.byte(7)==0 && empty.byte(3)==0
+    q[13]=88
+    assert dns_answer(records,q)?.byte(3)==3
+    q[12]=192
+    assert (try dns_answer(records,q)).is_err()
+    for invalid in ["web.local\t0:80", "foo\t0:80", "web.tandem\t0:0", "web.tandem\t0:65536", "web.tandem\t1:80", "web.tandem\t0:80,80"] {
+        assert (try parse_bindings(invalid)).is_err()
+    }
+}
+
+test "only listening TCP loopback and wildcard endpoints are advertised" {
+    let ports=Vec.new<str>()
+    linux_services("  1: 0100007F:0D66 00000000:0000 0A\n2: 00000000:0050 00000000:0000 01\n3: 0200000A:1234 00000000:0000 0A\n4: 00000000000000000000000000000000:0016 00000000:0000 0A",mut ports)
+    assert ports==["3430","22"]
+}
+
+test "native socket handoff preserves the target port, hostname and stream bytes" {
+    if std.os.windows() { return }
+    provide { std.sys.Host, Interfaces } {
+        let (a,b)=std.sys.Unix.pair()?
+        defer std.sys.Net.close_quiet(move a)
+        defer std.sys.Net.close_quiet(move b)
+        let listener=std.sys.Net.listen(.V4 { ip:std.sys.Ipv4Addr { addr:0x7f000001 },port:0 },std.sys.ListenOptions { backlog:4 })?
+        defer std.sys.Net.close_quiet(move listener)
+        let port=std.sys.Net.local_port(listener)?
+        let app=dial(local_port("$port")?)?
+        defer std.sys.Net.close_quiet(move app)
+        transfer_socket(listener,EndpointBinding { name:"dev.team.test",ip:0x7f000001,port },a)?
+        let buf=Vec.filled<u8>(256,0)
+        let raw=Interfaces.take_fd(b.borrow().raw_fd(),mut buf)
+        assert raw>=0
+        let received=std.os.from_raw(raw)
+        defer std.sys.Net.close_quiet(move received)
+        assert std.bytes.load_u16_be(buf,0)==port && std.bytes.eq(buf[3..16],"dev.team.test")
+        let until=std.perf.now_ns()+HELLO_LIMIT
+        write_all(app,"ok",until)?
+        let response=std.bytes.Bytes.with_capacity(2)
+        read_exact(received,mut response,2,until)?
+        assert response.to_str()?=="ok"
+    }
+}

@@ -22,6 +22,9 @@ install -m 644 THIRD_PARTY_NOTICES.txt "$resources/THIRD_PARTY_NOTICES.txt"
 rm -f "$bin/tandem-relay" "$bin/tandem-lab"
 install -m 755 build/tandem-ui "$bin/tandem-ui"
 install -m 755 build/tandem-app-cli "$bin/tandem"
+install -m 755 build/tandem-network "$bin/tandem-network"
+codesign --force -s - -i dev.yee94.tandem.network -o runtime "$bin/tandem-network"
+install -m 755 network/setup.sh "$resources/network-setup.sh"
 for name in tandem-ui tandem; do
     if otool -L "$bin/$name" | grep -q libsodium; then exit 1; fi
     codesign --force -s - -o runtime "$bin/$name"

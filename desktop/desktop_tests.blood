@@ -436,6 +436,56 @@ test "workspace theme button and refresh shortcut work without interrupting a mo
     assert(s.modal is .IdentityDetail)
 }
 
+test "first run explains resolution before requesting administrator access" {
+    if !std.os.macos() && !std.os.windows() { return }
+    let scene = ui.Scene.open<Msg>(1280u64, 740.0, 580.0)
+    let sh = ui.FakeShell {}
+    let body = ui.key("root").child("permission_guide").child("center").child("content").child("body")
+    for key in ["network", "screen", "input"] {
+        if key != "network" && !std.os.macos() { continue }
+        let s = AppState { cli_path: .Some("/tandem"), pending: .None, system_domains: .Off, desktop_permissions: 3 }
+        assert !offer_permission_guide(mut s, false)
+        s.account = .Some("studio")
+        for status in [ResolutionStatus.Checking, ResolutionStatus.Ready, ResolutionStatus.Partial] {
+            s.system_domains = status
+            assert !offer_permission_guide(mut s, false)
+        }
+        if key == "network" { s.system_domains = .Off } else { s.system_domains = .Ready; s.desktop_permissions = if key == "screen" { 2 } else { 1 } }
+        assert offer_permission_guide(mut s, false)
+        assert s.modal is .PermissionGuide && s.pending is .None
+        scene.invalidate()
+        let _ = scene.step_outline_with(s, mut sh, ui.OutlineText {}, draw_app)
+        scene.input_with(mut s, .Activate { id: body.child("permissions").child(key).child("request") }, draw_app, workspace_input)
+        let expected: PendingAction = if key == "network" { .SetupNetwork } else if key == "screen" { .RequestPermission(0) } else { .RequestPermission(1) }
+        assert take_pending(mut s) == expected && s.modal is .PermissionGuide
+        scene.input_with(mut s, .Activate { id: body.child("actions").child("close") }, draw_app, workspace_input)
+        assert s.modal is .None && !offer_permission_guide(mut s, true) && s.pending is .None
+    }
+}
+
+test "home offers authorization only when system resolution reports off" {
+    if !std.os.macos() && !std.os.windows() { return }
+    let s = AppState { account: .Some("studio"), cli_path: .Some("/tandem"), pending: .None }
+    let job = LinkJob {}
+    let scene = ui.Scene.open<Msg>(1280u64, 740.0, 580.0)
+    let sh = ui.FakeShell {}
+    let actions = ui.key("root").child("ws_root").child("ws_main").child("dev_page").child("dev_toolbar").child("actions")
+    for (output, key) in [("ready\n", "checking"), ("system-off\n", "authorize"), ("system-ready\n", "enabled"), ("system-partial\n", "partial")] {
+        link_output(mut job, output)
+        s.system_domains = job.system_domains
+        scene.invalidate()
+        let _ = scene.step_outline_with(s, mut sh, ui.OutlineText {}, draw_app)
+        assert scene.rect_of(actions.child(key)).is_some() == (key != "enabled")
+        if key == "enabled" { assert scene.rect_of(actions.child("device_actions").child("refresh_btn")).is_some() }
+        assert scene.rect_of(actions.child("authorize")).is_some() == (key == "authorize")
+        if key == "authorize" {
+            scene.input_with(mut s, .Activate { id: actions.child(key) }, draw_app, workspace_input)
+            assert take_pending(mut s) is .SetupNetwork
+            finish_discovery(mut s, parse_directory("ready $SAMPLE_PEER_CARD"))
+        }
+    }
+}
+
 test "domain headers align with data and the search field filters and clears at both widths" {
     let page = ui.key("root").child("ws_root").child("ws_main").child("domains")
     let search = page.child("toolbar").child("find").child("search")
@@ -449,6 +499,11 @@ test "domain headers align with data and the search field filters and clears at 
         let sh = ui.FakeShell {}
         let text = ui.OutlineText {}
         let _ = scene.step_outline_with(s, mut sh, text, draw_app)
+        let edit = page.child("toolbar").child("edit_root")
+        let .Some(root) = scene.rect_of(edit) else { assert false; return }
+        let .Some(add) = scene.rect_of(page.child("toolbar").child("add")) else { assert false; return }
+        assert root.h == add.h && root.y == add.y && root.x + root.w < add.x && add.x + add.w <= width
+        assert scene.rect_of(page.child("scroll").child("body").child("zone")).is_none()
         for column in ["service", "domain", "device", "url"] {
             let .Some(header) = scene.rect_of(table.child("headers").child(column)) else { assert false; return }
             let .Some(cell) = scene.rect_of(table.child(id).child(if column == "domain" { "name" } else { column })) else { assert false; return }
@@ -462,6 +517,17 @@ test "domain headers align with data and the search field filters and clears at 
         let _ = scene.step_outline_with(s, mut sh, text, draw_app)
         assert(s.domains.search.value.is_empty())
         assert(scene.rect_of(table.child(id)).is_some())
+        scene.input_with(mut s, .Activate { id: edit }, draw_app, workspace_input)
+        let _ = scene.step_outline_with(s, mut sh, text, draw_app)
+        assert s.modal is .EditRoot && s.domains.zone_input.value == s.domains.zone
+        s.domains.zone_input.set("other.test")
+        let cmds = ui.Cmds.new<Msg>()
+        reduce(mut s, .CloseModal, mut cmds)
+        reduce(mut s, .Domain(.EditRoot), mut cmds)
+        assert s.domains.zone_input.value == s.domains.zone && s.pending is .None
+        reduce(mut s, .CloseModal, mut cmds)
+        scene.invalidate()
+        let _ = scene.step_outline_with(s, mut sh, text, draw_app)
         scene.input_with(mut s, .Activate { id: table.child(id).child("edit") }, draw_app, workspace_input)
         let _ = scene.step_outline_with(s, mut sh, text, draw_app)
         scene.input_with(mut s, .Key { key: .Char { ch: 'r' }, mods: ui.Mods { cmd: true } }, draw_app, workspace_input)

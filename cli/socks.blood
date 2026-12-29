@@ -19,11 +19,11 @@ priv fn socks_request(fd: std.os.Fd, mut b: std.bytes.Bytes) -> str needs { std.
     read_exact(fd, mut b, 5, until)?
     if !std.bytes.eq(b.view_of()[0..4], [5u8,1,0,3]) { socks_reply(fd, 8)?; fail refused() }
     let n = b.byte(4).to_u64()
-    if n == 0 || n > 70 { fail refused() }
+    if n == 0 || n > 253 { fail refused() }
     read_exact(fd, mut b, n+7, until)?
     let host = std.text.from_utf8_slice(b.view_of()[5..5+n]) ?? ""
     let port = b.byte(n+5).to_u64()*256 + b.byte(n+6).to_u64()
-    if !std.text.lower(host).ends_with(".tandem") || port == 0 { socks_reply(fd, 2)?; fail refused() }
+    if !routes.valid_dns_name(std.text.lower(host)) || port == 0 { socks_reply(fd, 2)?; fail refused() }
     std.text.lower(host)
 }
 

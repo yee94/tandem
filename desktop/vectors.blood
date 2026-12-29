@@ -36,6 +36,7 @@ priv fn draw_rounded_box(
 
 @derive(Copy, Eq)
 pub enum DeviceIcon {
+    Generic
     Terminal
     Windows
     Mini
@@ -51,9 +52,37 @@ priv fn device_icon(host: str) -> DeviceIcon {
         if part.starts_with("windows") || part == "win" || part.starts_with("win10") || part.starts_with("win11") { return .Windows }
     }
     if name.contains("mini") || name.contains("nuc") || name.contains("box") { return .Mini }
-    if name.contains("studio") || name.contains("server") || name.contains("tower") { return .Studio }
+    if name.contains("studio") || name.contains("server") || name.contains("tower") || name == "mac pro" { return .Studio }
     if name.contains("imac") || name.contains("display") || name.contains("desktop") { return .Display }
-    .Laptop
+    if name.contains("macbook") || name.contains("darwin") || name.contains("macos") { return .Laptop }
+    .Generic
+}
+
+priv fn local_device_model() -> str needs { std.sys.Process } {
+    if std.os.windows() { return "windows" }
+    if !std.os.macos() { return "linux" }
+    let cmd = std.sys.command("/usr/sbin/system_profiler")
+    cmd.args = ["SPHardwareDataType","-json"]
+    cmd.timeout_ns = 1500000000
+    let .Ok(out) = try std.sys.Process.run_status(cmd) else { return "macos" }
+    for model in ["Mac mini","Mac Studio","iMac","MacBook","Mac Pro"] {
+        if out.stdout.contains(model) { return model.clone() }
+    }
+    "macos"
+}
+
+priv fn machine_icon(s: AppState, card: PairCard) -> DeviceIcon {
+    if is_local_card(s.identity,card.raw) && !s.presence.model.is_empty() { return device_icon(s.presence.model) }
+    for sample in s.presence.samples {
+        if sample.peer != card.raw { continue }
+        if sample.platform == "linux" { return .Terminal }
+        if sample.platform == "windows" { return .Windows }
+        if sample.platform == "macos" {
+            let hint = device_icon(card.host)
+            return if hint is .Mini | .Studio | .Display { hint } else { .Laptop }
+        }
+    }
+    device_icon(card.host)
 }
 
 test "device icons distinguish platform hints and Mac form factors" {
@@ -67,17 +96,35 @@ test "device icons distinguish platform hints and Mac form factors" {
     assert device_icon("darwin") is .Laptop
 }
 
+priv fn device_mark(mut v: ui.View<Msg>, key: str, s: AppState, card: PairCard, size: f32, t: shadcn.Theme) {
+    let state = availability(s,card)
+    let label = match state { .Online => "在线", .Offline => "离线", .Unknown => "状态未知" }
+    let dot = std.num.max<f32>(6.0, size*0.30)
+    let side = size+3.0
+    let color = if state is .Online { ui.Color.from_rgb(if t.dark { 0x39d982u32 } else { 0x14a35cu32 },1.0) } else { t.muted_foreground }
+    v.stack(key,ui.Box { w: .Fixed { pt: side }, h: .Fixed { pt: side } }) { mut v =>
+        draw_device_illustration(mut v, "machine", machine_icon(s,card), size, t.foreground, t.muted_foreground, t.primary)
+        v.row("corner",ui.Box { w: .Fill, h: .Fill, align: .End, justify: .End }) { mut v =>
+            let ring = v.style(ui.Style { bg: .Some(t.background), radius: 20.0, corners: .Rounded })
+            v.row("ring",ui.Box { w: .Fixed { pt: dot+3.0 }, h: .Fixed { pt: dot+3.0 }, align: .Center, justify: .Center, style: ring }) { mut v =>
+                let badge = v.style(ui.Style { bg: if state is .Unknown { .None } else { .Some(color) }, border: .Some(color), border_w: 1.0, radius: 20.0, corners: .Rounded })
+                v.rect("status", ui.Box { w: .Fixed { pt: dot }, h: .Fixed { pt: dot }, style: badge })
+                v.describe(0u8,"${card.host}，$label")
+            }
+        }
+    }
+}
+
 /// 根据主机名中的系统或机型信息绘制设备矢量微插画。
 pub fn draw_device_illustration(
     mut v: ui.View<Msg>,
     key: str,
-    host: str,
+    icon: DeviceIcon,
     size: f32,
     ink: ui.Color,
     muted: ui.Color,
     accent: ui.Color,
 ) {
-    let icon = device_icon(host)
     let scale = size / 24.0
     let sw = std.num.max<f32>(1.4, 1.65 * scale)
     let thin = std.num.max<f32>(1.1, 1.25 * scale)
@@ -87,7 +134,12 @@ pub fn draw_device_illustration(
         let sub = round_stroke(muted, thin)
         let acc = round_stroke(accent, sw)
 
-        if icon is .Terminal {
+        if icon is .Generic {
+            draw_rounded_box(mut c, 3.0, 3.5, 18.0, 7.0, 2.0, scale, st)
+            draw_rounded_box(mut c, 3.0, 13.5, 18.0, 7.0, 2.0, scale, st)
+            c.line(spt(6.5,7.0,scale),spt(8.5,7.0,scale),sub)
+            c.line(spt(6.5,17.0,scale),spt(8.5,17.0,scale),sub)
+        } else if icon is .Terminal {
             draw_rounded_box(mut c, 2.5, 4.0, 19.0, 16.0, 2.5, scale, st)
             c.line(spt(7.0, 9.0, scale), spt(10.0, 12.0, scale), acc)
             c.line(spt(10.0, 12.0, scale), spt(7.0, 15.0, scale), acc)

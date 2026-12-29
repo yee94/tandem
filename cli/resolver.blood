@@ -1,0 +1,86 @@
+namespace tandem
+
+priv const NETWORK_SOCKET: str = "/var/run/dev.yee94.tandem.sock"
+priv const NETWORK_LIMIT: u64 = 524288
+
+priv struct HostRecord { name: str, ip: u32 }
+priv struct EndpointBinding { name: str, ip: u32, port: u16 }
+priv struct Resolution { names: str = "", hosts: Vec<HostRecord> = [], endpoints: Vec<EndpointBinding> = [] }
+
+priv fn parse_bindings(text: str) -> Resolution fails { std.sys.IoError } {
+    let parts = text.split("\t")
+    if parts.len()!=2 { fail refused() }
+    let records = Resolution { names: parts[0].clone() }
+    let seen = Set.new<str>()
+    let ips = Set.new<u32>()
+    for name in parts[0].lines() {
+        if !name.contains(".") || !routes.valid_dns_name(name) || !seen.insert(name.clone()) || records.hosts.len()>=512 { fail refused() }
+        let labels = name.split(".")
+        if routes.zone_name(labels[labels.len()-1]).is_empty() { fail refused() }
+        let hash = 2166136261u64
+        for i in 0..name.len() { hash = ((hash ^ name.byte(i).to_u64()) * 16777619) & 4294967295 }
+        let slot = hash%65534
+        while !ips.insert(slot.to_u32()) { slot = (slot+1)%65534 }
+        let ip = 0x7f530001u32 + slot.to_u32()
+        records.hosts.push(HostRecord { name: name.clone(), ip })
+    }
+    let rows = parts[1].lines()
+    if rows.len()!=records.hosts.len() || rows.is_empty() { fail refused() }
+    for i in 0..rows.len() {
+        let row = rows[i]
+        let prefix = "$i:"
+        if !row.starts_with(prefix) { fail refused() }
+        if row.len()==prefix.len() { continue }
+        let ports = row[prefix.len()..row.len()].clone()
+        if !valid_ports(ports) { fail refused() }
+        let host = records.hosts[i]
+        for value in ports.split(",") {
+            let port = local_port(value)?.port()
+            if records.endpoints.len()>=4096 { fail refused() }
+            records.endpoints.push(EndpointBinding { name:host.name.clone(), ip:host.ip, port })
+        }
+    }
+    move records
+}
+
+// One IN question. Unknown names get NXDOMAIN; IPv6 and other types get NODATA.
+priv fn dns_answer(records: Resolution, data: [u8]) -> std.bytes.Bytes fails { std.sys.IoError } {
+    if data.len<17 || data.len>1024 || (data[2]&248)!=0 || std.bytes.load_u16_be(data,4)!=1 || std.bytes.load_u32_be(data,6)!=0 { fail refused() }
+    let p=12u64
+    let labels=Vec.new<str>()
+    while p<data.len && data[p]!=0 {
+        let n=data[p].to_u64()
+        p+=1
+        if n>63 || p+n>data.len || p+n>266 { fail refused() }
+        let label=std.text.from_utf8_slice(data[p..p+n]) ?? ""
+        if !valid_host(label) { fail refused() }
+        labels.push(std.text.lower(label))
+        p+=n
+    }
+    if labels.is_empty() || p+5>data.len || std.bytes.load_u16_be(data,p+3)!=1 { fail refused() }
+    let name=std.text.join(labels,".")
+    let ip=0u32
+    for host in records.hosts { if name==host.name { ip=host.ip; break } }
+    let answer=ip!=0 && std.bytes.load_u16_be(data,p+1)==1
+    let response=std.bytes.Bytes.with_capacity(p+21)
+    response.push_bytes(data[0..2])
+    response.push_bytes([132u8 | (data[2]&1),if ip==0 { 3u8 } else { 0u8 }])
+    response.push_u16_be(1)
+    response.push_u16_be(if answer { 1u16 } else { 0u16 })
+    response.push_u32_be(0)
+    response.push_bytes(data[12..p+5])
+    if answer {
+        response.push_bytes([192u8,12,0,1,0,1,0,0,0,2,0,4])
+        response.push_u32_be(ip)
+    }
+    move response
+}
+
+priv fn answer_local_dns(fd: std.os.Fd, records: Resolution) needs { std.sys.Net } fails { std.sys.IoError } {
+    let buf=std.bytes.Bytes.with_capacity(1024)
+    let src=std.sys.Net.recv_from(fd,mut buf,1024)?
+    let .V4 { ip, .. } = src.addr else { return }
+    if ip.addr>>24!=127 { return }
+    let .Ok(response)=try dns_answer(records,buf) else { return }
+    let _=std.sys.Net.send_to(fd,src.addr,response)?
+}

@@ -25,6 +25,9 @@ pub struct DomainDraft {
 }
 
 pub struct DomainBoard {
+    pub zone: str = routes.DEFAULT_ZONE
+    pub zone_input: ui.TextField = ui.TextField {}
+    pub zone_error: str = ""
     pub remote_only: bool = false
     pub rows: Vec<DomainRow> = []
     pub search: ui.TextField = ui.TextField {}
@@ -35,6 +38,9 @@ pub struct DomainBoard {
 }
 
 pub enum DomainMsg {
+    EditRoot
+    Root(ui.FieldChange)
+    ApplyRoot
     New
     Edit(u64)
     Select(PairCard)
@@ -56,10 +62,11 @@ pub enum DomainMsg {
     Remove
 }
 
-priv fn domain_name(input: str) -> str {
-    let name = std.text.lower(input.trim())
-    if name.is_empty() || name.contains(".") { return name }
-    "$name.tandem"
+priv fn load_zone(path: str, mut board: DomainBoard) needs { std.sys.Process } {
+    if run_cli_action(path, "根域名", ["domain", "root"], CLI_TIMEOUT_NS) is .Ok(text) {
+        let zone = routes.zone_name(text)
+        if !zone.is_empty() { board.zone = move zone }
+    }
 }
 
 priv fn draft_target(d: DomainDraft) -> routes.Target {
@@ -80,8 +87,9 @@ priv fn domain_issue(board: DomainBoard) -> str {
     let target = draft_target(d)
     if !target.url.is_empty() && routes.address(target.url).is_none() { return "请填写 HTTP 或 HTTPS 地址，不含凭据、查询参数或片段。" }
     if !target.valid_rule() { return "请填写匹配路径。前缀以 / 开头，除根路径外不以 / 结尾。" }
-    let name = domain_name(d.name.value)
-    if name.is_empty() { return "" }
+    if d.name.value.trim().is_empty() { return "" }
+    let name = routes.qualified(d.name.value, board.zone)
+    if name.is_empty() { return "请填写短名称或以 .${board.zone} 结尾的子域名。" }
     if !valid_domain_text(name) { return "请输入域名，不含协议、端口或路径。" }
     for row in board.rows {
         if row.name == name && row.id != d.id { return "这个域名已分配给「${row.service}」。" }
@@ -122,6 +130,17 @@ priv fn update_domain(mut s: AppState, move event: DomainMsg) {
     s.domains.draft.problem = ""
     s.domains.copied = ""
     match move event {
+        .EditRoot => {
+            s.domains.zone_input.set(s.domains.zone)
+            s.domains.zone_error = ""
+            s.modal = .EditRoot
+        }
+        .Root(c) => { let _ = s.domains.zone_input.apply_change(c); s.domains.zone_error = "" }
+        .ApplyRoot => {
+            let zone = routes.zone_name(s.domains.zone_input.value)
+            if zone.is_empty() { s.domains.zone_error = "根域名无效"; return }
+            if zone != s.domains.zone { s.pending = .Domains { args: ["domain", "root", zone] } }
+        }
         .New => {
             s.domains.draft = DomainDraft { device: s.identity.clone() }
             s.modal = .DomainDrawer
@@ -172,7 +191,7 @@ priv fn update_domain(mut s: AppState, move event: DomainMsg) {
             args.push(target.raw.clone())
             let route = draft_target(d)
             args.push(route.url.clone())
-            args.push(domain_name(d.name.value))
+            args.push(routes.qualified(d.name.value,s.domains.zone))
             if !route.match_path.is_empty() {
                 args.push("--rewrite")
                 args.push(route.match_path.clone())
@@ -225,6 +244,7 @@ priv fn remote_services(rows: Vec<DomainRow>, peers: [PairCard]) -> Vec<DomainRo
 priv fn execute_domain(mut s: AppState, move args: Vec<str>) needs { std.sys.Process } {
     let .Some(path) = s.cli_path else { return }
     let action = args[1].clone()
+    if action == "list" { load_zone(path, mut s.domains) }
     let result: std.Result<Vec<DomainRow>, str> = match run_cli_action(path, "域名分配", move args, CLI_TIMEOUT_NS) {
         .Ok(text) => parse_domains(text)
         .Err(.NonZero { detail, .. }) => .Err(detail.clone())
@@ -232,14 +252,17 @@ priv fn execute_domain(mut s: AppState, move args: Vec<str>) needs { std.sys.Pro
     }
     match move result {
         .Err(problem) => {
+            if action == "root" { s.domains.zone_error = move problem; return }
             if action == "list" {
-                s.domains = DomainBoard { remote_only: s.domains.remote_only, problem: move problem }
+                s.domains.problem = move problem
+                s.domains.rows = []
             } else {
                 s.domains.draft.problem = move problem
                 s.modal = .DomainDrawer
             }
         }
         .Ok(rows) => {
+            if action == "root" { load_zone(path, mut s.domains); s.domains.zone_error = "" }
             if s.domains.remote_only {
                 s.domains.rows = remote_services(rows, s.peers)
             } else { s.domains.rows = move rows }
@@ -249,7 +272,7 @@ priv fn execute_domain(mut s: AppState, move args: Vec<str>) needs { std.sys.Pro
                 s.modal = .None
                 if action != "remove" {
                     s.domains.search.set("")
-                    let saved = domain_name(s.domains.draft.name.value)
+                    let saved = routes.qualified(s.domains.draft.name.value,s.domains.zone)
                     for i in 0..s.domains.rows.len() {
                         if s.domains.rows[i].name == saved { s.domains.page = i / DOMAINS_PER_PAGE }
                     }

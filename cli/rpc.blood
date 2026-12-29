@@ -47,7 +47,7 @@ priv struct RpcDomain {
 }
 
 @derive(std.Json)
-priv struct DeviceList { local: str, peers: Vec<str>, devices: Vec<DiscoveredDevice> }
+priv struct DeviceList { root_domain: str, local: str, peers: Vec<str>, devices: Vec<DiscoveredDevice> }
 
 @derive(std.Json)
 priv struct DiscoveredDevice { card: str, domain: str, state: str }
@@ -63,7 +63,7 @@ priv struct RpcInfo {
         "domain.edit {id,service,card,name,url,match_path?,replace_path?,keep_query?}",
         "domain.preview {name,path}", "domain.remove {id}",
     ]
-    hint: str = "device.list 返回 devices[].domain，设备访问直接使用该域名和 TCP 端口。ready 只表示同账号授权。forwarding=false 指自定义域名仅支持预览。编辑时保留原 id、card 和未修改的字段。keep_query 是布尔值，默认 true。"
+    hint: str = "device.list 返回 devices[].domain，设备访问直接使用该域名和 TCP 端口。ready 只表示同账号授权。简单回环服务别名按端口转发，路径重写仅预览。编辑时保留原 id、card 和未修改的字段。keep_query 是布尔值，默认 true。"
 }
 
 priv struct RpcAction {
@@ -149,13 +149,14 @@ priv fn rpc_execute(session: RpcSession, action: RpcAction) -> std.Result<str, s
     if action.op == "discover" {
         let raw = authorize(root, mine, sk, "discover", "-")?
         let devices = Vec.new<DiscoveredDevice>()
+        let zone = domain_config(root)?.zone
         let entries = account_cards(raw)?
         for line in raw.lines() {
             let parts = line.split(" ")
             if parts.len() != 2 || !valid_card(parts[1]) { fail refused() }
-            devices.push(DiscoveredDevice { domain: machine_domain(parts[1]), card: parts[1].clone(), state: parts[0].clone() })
+            devices.push(DiscoveredDevice { domain: machine_domain(parts[1],zone), card: parts[1].clone(), state: parts[0].clone() })
         }
-        return .Ok(std.json.encode(DeviceList { local: mine, peers: entries, devices: move devices }))
+        return .Ok(std.json.encode(DeviceList { root_domain: zone, local: mine, peers: entries, devices: move devices }))
     }
     if action.op == "domain" {
         let text = match domain_result(action.domain, root, mine, sk)? {

@@ -7,7 +7,7 @@ void tandem_open_web(const uint8_t *bytes, uint64_t length) {
     @autoreleasepool {
         NSString *address = [[NSString alloc] initWithBytes:bytes length:length encoding:NSUTF8StringEncoding];
         NSURL *url = [NSURL URLWithString:address];
-        if (![url.host.lowercaseString hasSuffix:@".tandem"]) return;
+        if (!url.host.length || ![@[@"http", @"https"] containsObject:url.scheme] || url.user || url.password) return;
         const char *port = getenv("TANDEM_SOCKS_PORT");
         nw_endpoint_t endpoint = nw_endpoint_create_host("127.0.0.1", port ?: "17890");
         nw_proxy_config_t proxy = nw_proxy_config_create_socksv5(endpoint);

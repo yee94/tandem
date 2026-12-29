@@ -3,11 +3,13 @@ import contextlib
 import http.server
 import os
 import pathlib
+import platform
 import socket
 import socketserver
 import subprocess
 import tempfile
 import threading
+import time
 
 build = pathlib.Path(__file__).resolve().parents[1] / 'build'
 
@@ -17,7 +19,7 @@ class Authority(http.server.BaseHTTPRequestHandler):
 
     def do_POST(self):
         size = self.headers['Content-Length']
-        reply = subprocess.check_output([build / 'authority.cgi'], input=self.rfile.read(int(size)),
+        reply = subprocess.check_output([build / ('authority.exe' if os.name == 'nt' else 'authority.cgi')], input=self.rfile.read(int(size)),
                                         env=dict(env, REQUEST_METHOD='POST', CONTENT_LENGTH=size))
         if self.drop_reply:
             self.send_error(503)
@@ -61,8 +63,8 @@ def free_port():
 
 
 def run(host, *args, data=None, job=False):
-    options = dict(env=dict(env, HOME=str(base / host), TANDEM_HOSTNAME=host), stdout=subprocess.PIPE)
-    cmd = [build / 'tandem', *args]
+    options = dict(env=dict(env, HOME=str(base / host), LOCALAPPDATA=str(base / host), TANDEM_HOSTNAME=host), stdout=subprocess.PIPE)
+    cmd = [build / os.environ.get('TANDEM_TEST_CLI', 'tandem'), *args]
     if not job:
         return subprocess.run(cmd, input=data, check=True, timeout=10, **options).stdout.decode().strip()
     child = subprocess.Popen(cmd, stdin=subprocess.PIPE, **options)
@@ -71,7 +73,7 @@ def run(host, *args, data=None, job=False):
     return child
 
 
-def connect(name, port, status=0):
+def connect(name, port, status=0, destination=None):
     sock = stack.enter_context(socket.create_connection(('127.0.0.1', proxy), 8))
     stream = stack.enter_context(sock.makefile('rb'))
     sock.sendall(bytes([5, 1, 0]))
@@ -79,7 +81,7 @@ def connect(name, port, status=0):
     sock.sendall(bytes([5, 1, 0, 3, len(name)]) + name.encode() + port.to_bytes(2, 'big'))
     assert stream.read(10)[:2] == bytes([5, status])
     if not status:
-        assert stream.readline() == f'{port}\n'.encode()
+        assert stream.readline() == f'{destination or port}\n'.encode()
     return sock, stream
 
 
@@ -89,7 +91,7 @@ with contextlib.ExitStack() as stack:
         (base / name).mkdir()
     endpoint = f'127.0.0.1:{free_port()}'
     env = dict(os.environ, TANDEM_SERVER_DIR=str(base / 'registry'), TANDEM_LINK_ADDR=endpoint,
-               NO_PROXY='*', no_proxy='*')
+               NO_PROXY='*', no_proxy='*', TANDEM_SYSTEM_DOMAINS='0')
     account = listen(Authority)
     ports = [listen(Echo), listen(Echo)]
     run('admin', 'server', 'init')
@@ -98,6 +100,20 @@ with contextlib.ExitStack() as stack:
     for name in ('Alice', 'Bob'):
         run(name, 'login', data=line)
     bob = run('Bob', 'identity')
+    # This device never starts link up. Revocation must work while it is offline.
+    (base / 'Offline').mkdir()
+    run('Offline', 'login', data=line)
+    offline = run('Offline', 'identity')
+    assert offline in run('Alice', 'discover')
+    run('Alice', 'revoke', offline, data=line)
+    assert offline not in run('Alice', 'discover')
+    for args, data in [(('status', bob), None), (('login',), line)]:
+        try:
+            run('Offline', *args, data=data)
+        except subprocess.CalledProcessError:
+            continue
+        raise AssertionError('revoked device regained account access')
+    assert run('Alice', 'discover') == 'ready ' + bob
     Authority.drop_reply = True
     try:
         run('Bob', 'logout')
@@ -115,14 +131,56 @@ with contextlib.ExitStack() as stack:
     assert 'bob.tandem ' + bob in run('Alice', 'domain', 'machines').splitlines()
     run('admin', 'link', 'serve', endpoint, job=True)
     env["TANDEM_SOCKS_PORT"] = str(free_port())
+    assert run('Alice', 'link', 'presence', bob, '--no-udp') == 'offline'
     run('Bob', 'link', 'up', '--attached', '--no-udp', job=True)
+    system_test = env.get('TANDEM_SYSTEM_TEST') == '1'
     proxy = free_port()
+    if system_test:
+        env['TANDEM_SYSTEM_DOMAINS'] = '1'
     env['TANDEM_SOCKS_PORT'] = str(proxy)
     client = run('Alice', 'link', 'up', '--attached', job=True)
-    assert client.stdout.readline() == b'ready\n'
+    assert client.stdout.readline().strip() == b'ready'
+    expected_platform = {'Darwin': 'macos', 'Linux': 'linux', 'Windows': 'windows'}[platform.system()]
+    assert run('Alice', 'link', 'presence', bob, '--no-udp') == 'online ' + expected_platform
     connect('other.tandem', ports[0], 2)
     connect('bob.tandem', free_port(), 5)
     streams = [connect('BOB.TANDEM', port) for port in ports]
+    assert run('Alice', 'domain', 'root') == 'tandem'
+    connect('web.tandem', 80, 2)
+    run('Alice', 'domain', 'add', 'Test', bob, str(ports[0]), 'web')
+    connect('web.tandem', 81, 2)
+    connect('web.tandem', 80, destination=ports[0])
+    def direct(name, port, expected):
+        until = time.monotonic() + 24
+        while True:
+            try:
+                with socket.create_connection((name, port), timeout=7) as conn:
+                    address = conn.getpeername()[0]
+                    assert address.startswith('127.83.')
+                    with conn.makefile('rb') as stream:
+                        assert stream.readline() == f'{expected}\n'.encode()
+                        conn.sendall(b'from-terminal')
+                        assert stream.read(13) == b'from-terminal'
+                print('Direct TCP passed', name, port, flush=True)
+                return address
+            except OSError:
+                if time.monotonic() > until:
+                    raise
+                time.sleep(.4)
+    if system_test:
+        old_device = direct('bob.tandem', ports[0], ports[0])
+        old_alias = direct('web.tandem', 80, ports[0])
+        http = listen(Page)
+        url = f'http://bob.tandem:{http}/'
+        until = time.monotonic() + 24
+        while True:
+            page = subprocess.run(['curl', '-qfs', '--noproxy', '*', '--max-time', '10', url], stdout=subprocess.PIPE)
+            if page.returncode == 0:
+                assert b'Tandem HTTP fixture' in page.stdout
+                break
+            if time.monotonic() >= until:
+                raise AssertionError('New HTTP port was not reachable')
+            time.sleep(.5)
     mapping = run('Alice', 'link', 'access', 'bob.tandem', str(ports[0]), job=True)
     route = None
     for line in mapping.stdout:
@@ -142,8 +200,25 @@ with contextlib.ExitStack() as stack:
         sock.sendall(data)
         assert stream.read(len(data)) == data
     if env.get('TANDEM_WEB_TEST'):
-        url = f'http://bob.tandem:{listen(Page)}/'
+        if not system_test:
+            url = f'http://bob.tandem:{listen(Page)}/'
         subprocess.run([build / 'web-test', url], env=env, check=True, timeout=20)
+        print('WebKit page title verified', url, flush=True)
+    run('Alice', 'domain', 'root', 'team.test')
+    assert run('Alice', 'domain', 'root') == 'team.test'
+    assert 'web.team.test' in run('Alice', 'domain', 'list')
+    assert 'bob.team.test ' + bob in run('Alice', 'domain', 'machines').splitlines()
+    connect('bob.tandem', ports[0], 2)
+    connect('web.tandem', 80, 2)
+    streams = [connect('bob.team.test', ports[0]), connect('web.team.test', 80, destination=ports[0])]
+    assert run('Bob', 'domain', 'root') == 'tandem'
+    if system_test:
+        assert direct('bob.team.test', ports[1], ports[1]) != old_device
+        assert direct('web.team.test', 80, ports[0]) != old_alias
+        for old in [(old_device, ports[0]), (old_alias, 80)]:
+            with socket.socket() as stale:
+                stale.settimeout(2)
+                assert stale.connect_ex(old) != 0, f'Old endpoint still listening: {old}'
     run('admin', 'server', 'remove', 'lab', bob)
     assert not run('Alice', 'discover')
     for sock, stream in streams:

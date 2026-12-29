@@ -30,6 +30,8 @@ jobs:
           "$root/bin" >> $env:GITHUB_PATH
       - run: ./scripts/windows.ps1
         shell: pwsh
+      - run: ./scripts/test-windows-network.ps1
+        shell: pwsh
       - uses: actions/upload-artifact@v4
         with:
           name: Tandem-Windows-x64
@@ -57,6 +59,21 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libsodium-dev clang
       - run: sh scripts/test.sh
+      - name: Test system resolution and package the Linux client
+        if: runner.os == 'Linux'
+        run: |
+          sudo sh scripts/test-linux-network.sh
+          BLOOD_CPU=x86-64 blood build tandem.app.main -o build/tandem
+          cd build
+          tar -czf Tandem-linux-x86_64.tar.gz tandem tandem-network libnss_tandem.so.2 network-setup.sh
+          sha256sum Tandem-linux-x86_64.tar.gz >Tandem-linux-x86_64.tar.gz.sha256
+      - uses: actions/upload-artifact@v4
+        if: runner.os == 'Linux'
+        with:
+          name: Tandem-linux-x86_64
+          path: build/Tandem-linux-x86_64.tar.gz*
+          if-no-files-found: error
+          retention-days: 14
       - uses: actions/upload-artifact@v4
         if: runner.os == 'macOS'
         with:

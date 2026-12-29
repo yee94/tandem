@@ -18,34 +18,40 @@ priv fn link_dial(root: str, mut server: std.sys.SocketAddr) -> std.os.Fd from {
     fail refused()
 }
 
-priv fn link_command(raw: Vec<str>) -> u8 needs { Interfaces, Screen, Windows, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Dns, Sodium } fails { std.sys.IoError } {
+priv fn link_command(raw: Vec<str>) -> u8 needs { Interfaces, Screen, Windows, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Unix, std.sys.Dns, Sodium } fails { std.sys.IoError } {
     let args = Vec.new<str>()
     let attached = false
-    let udp_enabled = true
+    let udp_enabled = !std.os.linux()
+    if raw.contains("--udp") && raw.contains("--no-udp") { return error("--udp 和 --no-udp 不能同时使用。") }
     for arg in raw {
-        if arg == "--no-udp" { udp_enabled = false }
+        if arg == "--udp" { udp_enabled = true }
+        else if arg == "--no-udp" { udp_enabled = false }
         else if arg == "--attached" { attached = true }
-        else if arg.starts_with("--") { return error("未知选项。使用 --no-udp 关闭 UDP。") }
+        else if arg.starts_with("--") { return error("未知选项。使用 --udp 开启 UDP，--no-udp 关闭 UDP。") }
         else { args.push(arg.clone()) }
     }
     if args.len()==3 && args[1]=="serve" && !attached { return serve_links(endpoint(args[2])?,udp_enabled)? }
     if args.len()==2 && args[1]=="up" { return host_devices(attached,udp_enabled)? }
+    let catalog = args.len()==3 && args[1]=="services"
+    let presence = args.len()==3 && args[1]=="presence"
     let direct_desktop = args.len()==3 && args[1]=="desktop"
     if direct_desktop { args.push(if std.os.windows() { "3389" } else { "5900" }) }
-    if args.len()==3 && args[1]=="host" { args.push("") }
+    if catalog || presence || (args.len()==3 && args[1]=="host") { args.push("") }
     let count = args.len()
     if count < 4 || count > 5 { fail refused() }
     let screen = if direct_desktop && std.os.macos() { screen_role("view") } else { screen_role(args[1]) }
-    let machine = direct_desktop || args[1] == "host" || args[1] == "access" || args[1] == "socks"
+    let machine = catalog || presence || direct_desktop || args[1] == "host" || args[1] == "access" || args[1] == "socks"
     if screen != 0 {
         if !std.os.macos() || count != 4 || args[3] != "5900" { fail refused() }
     } else if !machine && !(args[1]=="share" || args[1]=="connect" || args[1]=="desktop") { fail refused() }
     let sk = Vec.filled<u8>(64, 0)
     defer Sodium.clear(mut sk)
     let s = session_for(client_root()?,args[2],if screen != 0 { screen == 4 } else { args[1]!="share" && args[1]!="host" },mut sk)?
+    if args[1] == "socks" { s.zone = domain_config(s.root)?.zone }
     s.screen = screen
     let any: std.sys.SocketAddr = .V4 { ip: std.sys.Ipv4Addr { addr: 0x7f000001 }, port: 0 }
-    let service = if args[1] == "host" || (args[1] == "socks" && args[3] == "0") { any } else { local_port(args[3])? }
+    s.catalog = catalog
+    let service = if catalog || presence || args[1] == "host" || (args[1] == "socks" && args[3] == "0") { any } else { local_port(args[3])? }
     s.service = if machine { "host-v1" } else { args[3].clone() }
     if args[1] == "access" || (direct_desktop && screen == 0) { s.target_port = service.port() }
     s.auto = true
@@ -58,7 +64,7 @@ priv fn link_command(raw: Vec<str>) -> u8 needs { Interfaces, Screen, Windows, s
     let fd = link_dial(s.root, mut server)?
     defer std.sys.Net.close_quiet(move fd)
     join_bridge(fd,s,sk)?
-    std.sys.Stdio.write_out("waiting\n")?
+    if !presence { std.sys.Stdio.write_out("waiting\n")? }
     if attached && !std.os.windows() {
         let poll = std.sys.Poll.open()?
         defer { std.sys.Poll.close(mut poll) ?? () }
@@ -71,7 +77,15 @@ priv fn link_command(raw: Vec<str>) -> u8 needs { Interfaces, Screen, Windows, s
         for event in events { if event.token.raw == 2 { return 0 } }
     }
     let signal = std.bytes.Bytes.with_capacity(1)
-    read_exact(fd,mut signal,1,std.perf.now_ns()+if s.sending { 8000000000u64 } else { 300000000000u64 })?
+    let waiting = std.perf.now_ns()
+    read_exact(fd,mut signal,1,waiting+if s.sending { 8000000000u64 } else { 300000000000u64 }) catch {
+        std.sys.IoError { .. } => {
+            // An unmatched request expires at the coordinator. Earlier failures
+            // are inconclusive, as are authentication or directory failures.
+            if presence && std.perf.now_ns() >= waiting+HELLO_LIMIT { return print_line(presence_line(s,"offline",""))? }
+            fail refused()
+        }
+    }
     if signal.byte(0) == 50 { s.udp_enabled = false }
     else if signal.byte(0) != 49 || !udp_enabled { fail refused() }
     let rx = Vec.filled<u8>(32,0)
@@ -81,6 +95,11 @@ priv fn link_command(raw: Vec<str>) -> u8 needs { Interfaces, Screen, Windows, s
     defer Sodium.clear(mut l.tx)
     defer Sodium.clear(mut l.rx)
     defer Sodium.clear(mut l.plain)
+    if presence {
+        let platform = peer_platform(fd,mut l) ?? ""
+        return print_line(presence_line(s,"online",platform))?
+    }
+    if s.catalog { return port_updates(fd,s,sk,mut l,attached)? }
     l.dual = server is .V6 { .. }
     if s.sending && s.screen == 0 {
         let listener = std.sys.Net.listen(bind, std.sys.ListenOptions { backlog: 64 })?

@@ -1,7 +1,7 @@
 namespace tandem
 
-priv fn machine_domain(card: str) -> str {
-    "${std.text.lower(card[69..card.len()])}.tandem"
+priv fn machine_domain(card: str, zone: str) -> str {
+    "${std.text.lower(card[69..card.len()])}.$zone"
 }
 
 priv fn account_cards(raw: str) -> Vec<str> fails { std.sys.IoError } {
@@ -14,10 +14,10 @@ priv fn account_cards(raw: str) -> Vec<str> fails { std.sys.IoError } {
     move cards
 }
 
-priv fn resolve_machine(raw: str, name: str) -> str fails { std.sys.IoError } {
+priv fn resolve_machine(raw: str, name: str, zone: str) -> str fails { std.sys.IoError } {
     let domain = std.text.lower(name)
     for card in account_cards(raw)? {
-        if machine_domain(card) == domain { return card.clone() }
+        if machine_domain(card, zone) == domain { return card.clone() }
     }
     fail refused()
 }

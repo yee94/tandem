@@ -1,0 +1,205 @@
+namespace tandem
+
+// The Windows policy task only registers names. All sockets stay with the signed-in user.
+priv fn publish_windows(mut helper: Vec<std.os.Fd>, mut listeners: Vec<std.os.Fd>, mut active: Vec<EndpointBinding>, mut records: Resolution, text: str) -> u8 needs { Interfaces,std.sys.Net } fails { std.sys.IoError } {
+    if text.is_empty() || text.len()>NETWORK_LIMIT { return 0 }
+    let next=parse_bindings(text)?
+    if helper.len_linear()==0 {
+        let dns=udp_socket(.V4 { ip:std.sys.Ipv4Addr { addr:0x7f540001 },port:53 })?
+        helper.push_linear(move dns)
+    }
+    let complete=update_listeners(mut listeners,mut active,next)?
+    records=move next
+    let state=Interfaces.policy(records.names,1)
+    if state!=1 { return if state==3 { 3u8 } else { 0u8 } }
+    if complete { 1 } else { 2 }
+}
+
+// The helper transfers accepted sockets to the user session. It has no account keys.
+priv fn publish_names(mut helper: Vec<std.os.Fd>, names: str) -> u8 needs { Interfaces, std.sys.Net, std.sys.Poll, std.sys.Unix } fails { std.sys.IoError } {
+    if std.os.windows() || names.is_empty() || names.len()>NETWORK_LIMIT { return 0 }
+    let until = std.perf.now_ns()+3000000000
+    if helper.len_linear()==0 {
+        let control=std.sys.Unix.connect(NETWORK_SOCKET)?
+        errdefer std.sys.Net.close_quiet(move control)
+        if std.sys.Unix.peer(control)?.uid()!=0 { fail refused() }
+        std.sys.Net.set_nonblocking(control,true)?
+        wait_socket(control,.Readable,until)?
+        let marker=Vec.filled<u8>(1,0)
+        let raw=Interfaces.take_fd(control.borrow().raw_fd(),mut marker)
+        if raw<0 { fail refused() }
+        helper.push_linear(move control)
+        helper.push_linear(std.os.from_raw(raw))
+    }
+    let control=helper.view_linear()[0]
+    let request=std.bytes.Bytes.with_capacity(names.len()+4)
+    request.push_u32_le(names.len().to_u32())
+    request.push_str(names)
+    write_all(control,request,until)?
+    let reply=std.bytes.Bytes.with_capacity(1)
+    read_exact(control,mut reply,1,until)?
+    reply.byte(0)
+}
+
+priv fn read_bindings(control: std.os.Fd) -> str needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    let data=std.bytes.Bytes.with_capacity(4096)
+    let until=std.perf.now_ns()+2000000000
+    read_exact(control,mut data,4,until)?
+    let size=std.bytes.load_u32_le(data,0).to_u64()
+    if size==0 || size>NETWORK_LIMIT { fail refused() }
+    read_exact(control,mut data,size+4,until)?
+    data.to_str_range(4,size+4) catch { _ => fail refused() }
+}
+
+priv fn update_listeners(mut fds: Vec<std.os.Fd>, mut active: Vec<EndpointBinding>, next: Resolution) -> bool needs { std.sys.Net } fails { std.sys.IoError } {
+    let desired=Set.new<str>()
+    let existing=Set.new<u64>()
+    for item in next.endpoints { let _=desired.insert("${item.name}:${item.ip}:${item.port}") }
+    let i=active.len()
+    while i>0 {
+        i-=1
+        let id=active[i].ip.to_u64()*65536+active[i].port.to_u64()
+        if desired.contains("${active[i].name}:${active[i].ip}:${active[i].port}") { let _=existing.insert(id); continue }
+        close_at(mut fds,i)
+        let _=active.swap_remove(i) catch { _ => fail refused() }
+    }
+    for item in next.endpoints {
+        if existing.contains(item.ip.to_u64()*65536+item.port.to_u64()) { continue }
+        let addr: std.sys.SocketAddr = .V4 { ip:std.sys.Ipv4Addr { addr:item.ip }, port:item.port }
+        let result: std.Result<std.os.Fd,std.sys.IoError> = try std.sys.Net.listen(addr,std.sys.ListenOptions { backlog:64, reuse_addr:!std.os.windows() })
+        if move result is .Ok(fd) {
+            fds.push_linear(move fd)
+            active.push(item.clone())
+        }
+    }
+    active.len()==next.endpoints.len()
+}
+
+priv fn set_target(mut target: Vec<u8>, endpoint: EndpointBinding) {
+    target[0]=(endpoint.port.to_u64()/256).to_u8()
+    target[1]=(endpoint.port.to_u64()%256).to_u8()
+    target[2]=endpoint.name.len().to_u8()
+    for i in 0..endpoint.name.len() { target[3+i]=endpoint.name.byte(i) }
+}
+
+priv fn transfer_socket(listener: std.os.Fd, endpoint: EndpointBinding, channel: std.os.Fd) needs { Interfaces,std.sys.Net } fails { std.sys.IoError } {
+    let fd=std.sys.Net.accept_nonblocking(listener)?
+    defer std.sys.Net.close_quiet(move fd)
+    let target=Vec.filled<u8>(256,0)
+    set_target(mut target,endpoint)
+    if Interfaces.send_fd(channel.borrow().raw_fd(),fd.borrow().raw_fd(),target)!=1 { fail refused() }
+}
+
+priv fn release_addresses(owned: Vec<u32>) needs { Interfaces } {
+    let _=Interfaces.dns("",0)
+    if std.os.macos() { for ip in owned { let _=Interfaces.loopback(ip,0) } }
+}
+
+priv fn register_names(records: Resolution, port: u16) -> bool needs { Interfaces } {
+    if std.os.macos() { return Interfaces.dns(records.names,port)==1 }
+    // Fixed-size entries for the glibc NSS reader, published as one snapshot.
+    let data=Vec.filled<u8>(records.hosts.len()*256,0)
+    for i in 0..records.hosts.len() {
+        let host=records.hosts[i]
+        data[i*256]=(host.ip.to_u64()/256%256).to_u8()
+        data[i*256+1]=(host.ip.to_u64()%256).to_u8()
+        for j in 0..host.name.len() { data[i*256+2+j]=host.name.byte(j) }
+    }
+    Interfaces.dns(data,0)==1
+}
+
+priv fn network_session(control: std.os.Fd) needs { Interfaces,std.sys.Net,std.sys.Unix,std.sys.Poll } fails { std.sys.IoError } {
+    std.sys.Net.set_nonblocking(control,true)?
+    let (channel, pass)=std.sys.Unix.pair()?
+    defer std.sys.Net.close_quiet(move channel)
+    let sent=Interfaces.send_fd(control.borrow().raw_fd(),pass.borrow().raw_fd(),"F")
+    std.sys.Net.close_quiet(move pass)
+    if sent!=1 { fail refused() }
+    let dns=Vec.new_linear<std.os.Fd>()
+    defer Vec.drain_with<std.os.Fd>(move dns, |move f: std.os.Fd| { std.sys.Net.close_quiet(move f) })
+    let dns_port=0u16
+    if std.os.macos() {
+        dns.push_linear(udp_socket(.V4 { ip:std.sys.Ipv4Addr { addr:0x7f000001 }, port:0 })?)
+        dns_port=std.sys.Net.local_port(dns.view_linear()[0])?
+    }
+    let owned=Vec.new<u32>()
+    defer release_addresses(owned)
+    let fds=Vec.new_linear<std.os.Fd>()
+    defer Vec.drain_with<std.os.Fd>(move fds, |move f: std.os.Fd| { std.sys.Net.close_quiet(move f) })
+    let active=Vec.new<EndpointBinding>()
+    let records=Resolution {}
+    let last=""
+    let events=Vec.new<std.sys.PollEvent>()
+    let read=std.sys.Interest.of(.Readable)
+    while Interfaces.stopping()==0 {
+        let poll=std.sys.Poll.open()?
+        defer { std.sys.Poll.close(mut poll) ?? () }
+        watch(mut poll,control,0,read)?
+        if std.os.macos() { watch(mut poll,dns.view_linear()[0],1,read)? }
+        for i in 0..active.len() { watch(mut poll,fds.view_linear()[i],i+2,read)? }
+        events.clear()
+        let _=std.sys.Poll.wait(mut poll,mut events,.Some(1000000000))?
+        for event in events {
+            let token=event.token.raw
+            if token==1 { answer_local_dns(dns.view_linear()[0],records)?; continue }
+            if token>=2 { transfer_socket(fds.view_linear()[token-2],active[token-2],channel)?; continue }
+            let text=read_bindings(control)?
+            let complete=true
+            if text!=last {
+                let next=parse_bindings(text)?
+                let changed=next.names!=records.names
+                if std.os.macos() && changed {
+                    let need=Vec.new<u32>()
+                    for item in next.hosts {
+                        need.push(item.ip)
+                        if owned.contains(item.ip) { continue }
+                        if Interfaces.loopback(item.ip,1)!=1 { fail refused() }
+                        owned.push(item.ip)
+                    }
+                    let i=owned.len()
+                    while i>0 {
+                        i-=1
+                        if need.contains(owned[i]) { continue }
+                        if Interfaces.loopback(owned[i],0)!=1 { fail refused() }
+                        let _=owned.swap_remove(i) catch { _ => fail refused() }
+                    }
+                }
+                complete=update_listeners(mut fds,mut active,next)?
+                if changed && !register_names(next,dns_port) { fail refused() }
+                records=move next
+                last=if complete { text.clone() } else { "" }
+            }
+            write_all(control,if complete { [1u8] } else { [2u8] },std.perf.now_ns()+HELLO_LIMIT)?
+            break
+        }
+    }
+}
+
+pub fn serve_network(args: Vec<str>) -> u8 needs { Interfaces,std.sys.Net,std.sys.Unix,std.sys.Poll,std.sys.Fs } fails { std.sys.IoError } {
+    if std.os.windows() || std.os.current_euid()!=.Some(0) || args.len()!=1 { return 1 }
+    let uid=std.num.parse_u64(args[0]) ?? 0
+    if uid==0 || uid>4294967294 { return 1 }
+    if std.sys.Fs.exists(NETWORK_SOCKET)? { std.sys.Fs.remove(NETWORK_SOCKET)? }
+    let server=std.sys.Unix.listen_with_mode(NETWORK_SOCKET,4,384)?
+    defer { std.sys.Fs.remove(NETWORK_SOCKET) ?? () }
+    defer std.sys.Net.close_quiet(move server)
+    if Interfaces.setup(uid.to_u32())!=1 { return 1 }
+    let poll=std.sys.Poll.open()?
+    defer { std.sys.Poll.close(mut poll) ?? () }
+    watch(mut poll,server,1,std.sys.Interest.of(.Readable))?
+    let events=Vec.new<std.sys.PollEvent>()
+    while Interfaces.stopping()==0 {
+        events.clear()
+        if std.sys.Poll.wait(mut poll,mut events,.Some(1000000000))?==0 { continue }
+        let control=std.sys.Unix.accept(server)?
+        defer std.sys.Net.close_quiet(move control)
+        if Interfaces.trusted(control.borrow().raw_fd(),uid.to_u32())==1 { network_session(control) ?? () }
+    }
+    0
+}
+
+namespace tandem.network
+
+pub fn main() -> u8 {
+    provide { std.sys.Host,tandem.Interfaces } { tandem.serve_network(std.os.args()) ?? 1 }
+}

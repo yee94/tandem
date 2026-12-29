@@ -1,0 +1,102 @@
+namespace tandem_ui
+
+@derive(Copy, Eq)
+priv enum Availability { Unknown, Online, Offline }
+
+priv struct Observation {
+    peer: str
+    state: Availability
+    platform: str
+    at: u64
+}
+
+pub struct Presence {
+    model: str = ""
+    local: Availability = .Unknown
+    samples: Vec<Observation> = []
+    probing: str = ""
+    started: u64 = 0
+    next_check: u64 = 0
+}
+
+priv fn availability(s: AppState, card: PairCard) -> Availability {
+    if s.account.is_none() { return .Offline }
+    if is_local_card(s.identity,card.raw) { return s.presence.local }
+    if !has_account_device(s.peers,card.raw) { return .Unknown }
+    if s.remote_desktop.active && s.remote_desktop.peer == card.raw && s.remote_desktop.status == "远程桌面已连接" { return .Online }
+    for sample in s.presence.samples {
+        if sample.peer == card.raw { return sample.state }
+    }
+    .Unknown
+}
+
+priv fn observe_peer(mut p: Presence, peer: str, reply: str, now: u64) {
+    let fields = reply.split(" ")
+    let platform = fields.get_cloned(1) ?? ""
+    if platform.is_empty() {
+        for previous in p.samples { if previous.peer == peer { platform = previous.platform.clone(); break } }
+    }
+    let state: Availability = match fields.get_cloned(0) ?? "" {
+        "online" => .Online
+        "offline" => .Offline
+        _ => .Unknown
+    }
+    p.samples = p.samples.filter { sample => sample.peer != peer }
+    p.samples.push(Observation { peer: peer.clone(), state, platform, at: now })
+    p.probing = ""
+}
+
+// At most one short-lived handshake at a time. Never infer presence from
+// directory membership, an assigned alias or a local listening port.
+priv fn sync_presence(move current: Option<std.sys.IoChild>, mut s: AppState, local: bool, mut changed: bool) -> Option<std.sys.IoChild> from {} needs { std.sys.Process } {
+    let now = std.perf.now_ns()
+    let status: Availability = if local { .Online } else if s.account.is_none() { .Offline } else { .Unknown }
+    if status != s.presence.local { s.presence.local = status; changed = true }
+    if current.is_none() && now < s.presence.next_check { return move current }
+    s.presence.next_check = now+2_000_000_000
+    let count = s.presence.samples.len()
+    s.presence.samples = s.presence.samples.filter { item => now < item.at+90_000_000_000 && has_account_device(s.peers,item.peer) }
+    if count != s.presence.samples.len() { changed = true }
+    if move current is .Some(child) {
+        let peer = s.presence.probing.clone()
+        let result = ""
+        if s.account.is_none() || !has_account_device(s.peers,peer) || now >= s.presence.started+20_000_000_000 {
+            child.abort()
+        } else if (child.try_wait() ?? .Some(.Unknown)).is_none() {
+            return .Some(move child)
+        } else {
+            let out: Option<std.sys.Output> = try child.close()
+            if out is .Some(done) && done.status == (.Code { code: 0 }) { result = done.stdout.trim().clone() }
+        }
+        observe_peer(mut s.presence,peer,result,now)
+        changed = true
+    }
+    if s.account.is_none() || !(s.nav is .Devices | .Domains | .Settings) { return .None }
+    let .Some(path) = s.cli_path else { return .None }
+    let selected = ""
+    let oldest = now
+    for i in 0..s.peers.len() {
+        if s.nav is .Devices && i/10 != s.device_page { continue }
+        let peer = s.peers[i].raw
+        if s.remote_desktop.active && s.remote_desktop.peer == peer { continue }
+        let last: u64 = 0
+        for item in s.presence.samples { if item.peer == peer { last = item.at; break } }
+        if last == 0 || (last < oldest && now >= last+45_000_000_000) {
+            selected = peer.clone()
+            oldest = last
+            if last == 0 { break }
+        }
+    }
+    if selected.is_empty() { return .None }
+    let cmd = std.sys.command(path)
+    cmd.args = ["link","presence",selected.clone(),"--no-udp"]
+    let opts = std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .Null, own_group: true, reset_sigpipe: true }
+    let spawned: std.Result<std.sys.IoChild,std.sys.IoError> = try std.sys.spawn_io(cmd,opts)
+    if move spawned is .Ok(child) {
+        s.presence.probing = selected.clone()
+        s.presence.started = now
+        return .Some(move child)
+    }
+    observe_peer(mut s.presence,selected,"",now)
+    .None
+}

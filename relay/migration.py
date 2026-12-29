@@ -58,8 +58,8 @@ def cli(device, *args, data=None):
 
 def job(device, *args):
     log = stack.enter_context((base / (device + args[-1])).open('w+'))
-    if tcp_only == args[0]:
-        args = (*args, '--no-udp')
+    if tcp_only != args[0]:
+        args = (*args, '--udp')
     p = command(device, 'link', *args, stdout=log)
     stack.callback(p.wait, 3)
     stack.callback(p.kill)

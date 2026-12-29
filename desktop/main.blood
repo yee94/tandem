@@ -27,6 +27,7 @@ priv fn window_spec(theme: ui.tokens.Theme) -> ui.app.WindowSpec {
         kind: .Standard {
             initial_size: ui.Size { w: INITIAL_W, h: INITIAL_H }
             min: .Some(ui.Size { w: MIN_W, h: MIN_H })
+            close: if std.os.macos() { .Hide } else { .Close }
         }
         theme
         capacity: SCENE_CAPACITY
@@ -35,8 +36,10 @@ priv fn window_spec(theme: ui.tokens.Theme) -> ui.app.WindowSpec {
 
 priv fn declare_window(s: AppState, mut sh: ui.app.Shell<ui.app.Main, Msg>) {
     sh.window_with(ui.app.MAIN, WINDOW_TITLE, window_spec(s.theme))
+    if s.account.is_some() { sh.every("presence", std.time.Duration { ns: if s.presence.probing.is_empty() { 3000000000 } else { 400000000 } }, .Noop) }
     if s.remote_desktop.active || s.access.active { sh.every("link_io", std.time.Duration { ns: 250000000 }, .Noop) }
     if std.os.macos() && (s.menu_enabled || s.nav is .Settings) { sh.every("menu", std.time.Duration { ns: 1_000_000_000 }, .Noop) }
+    if s.account.is_some() && s.nav is .Devices { sh.every("system_domains", std.time.Duration { ns: 1_000_000_000 }, .Noop) }
     if s.account.is_some() && (s.nav is .Devices || s.nav is .Domains) && s.modal is .None {
         sh.every("discovery", std.time.Duration { ns: 15_000_000_000 }, .ScanDevices)
         if s.scanning { sh.every("discovery_io", std.time.Duration { ns: 100_000_000 }, .Noop) }
@@ -81,13 +84,14 @@ priv fn flush_pending(
     match move action {
         .OpenDeployment => { open_page(mut s, DEPLOYMENT_URL); true }
         .OpenTrial => { open_page(mut s, TRIAL_URL); true }
+        .OpenBrowser { url } => { open_page(mut s, url); true }
         .Revoke { card } => {
             let line = ""
             let _ = r.with_window(ui.app.MAIN) { mut w => line = (w.clipboard_read() ?? "").trim() }
             if private_action(s.cli_path ?? "", ["revoke", card], line).is_ok() {
                 execute_refresh(mut s)
-                s.notice = .Some(Notice { tone: .Ok, title: "设备已移除", detail: "该设备的访问权限已撤销。" })
-            } else { s.notice = .Some(Notice { tone: .Warn, title: "未能移除设备", detail: "请先复制当前账号的完整登录信息。" }) }
+                s.notice = .Some(Notice { tone: .Ok, title: "设备已清退", detail: "该设备的访问权限已撤销。" })
+            } else { s.notice = .Some(Notice { tone: .Warn, title: "未能清退设备", detail: "请检查网络，并确认已复制当前账号的完整登录信息。" }) }
             true
         }
         .None => false
@@ -120,7 +124,7 @@ priv fn flush_pending(
             let ok = false
             let _ = r.with_window(ui.app.MAIN) { mut w => ok = w.clipboard_write(name) }
             s.domains.copied = if ok { name.clone() } else { "" }
-            if !ok { s.notice = .Some(Notice { tone: .Warn, title: "无法复制域名", detail: "请稍后重试。" }) }
+            if !ok { s.notice = .Some(Notice { tone: .Warn, title: "无法复制地址", detail: "请稍后重试。" }) }
             true
         }
         .CopyIdentity { card } => {
@@ -146,10 +150,22 @@ priv fn flush_pending(
     }
 }
 
-priv fn udp_marker() -> Option<str> needs { std.sys.Env } {
+priv fn desktop_marker(name: str) -> Option<str> needs { std.sys.Env } {
     let .Some(home) = std.sys.Env.var(if std.os.windows() { "LOCALAPPDATA" } else { "HOME" }) else { return .None }
     if !std.path.is_abs(home) { return .None }
-    .Some(std.path.join(home, ".tandem/desktop-no-udp"))
+    .Some(std.path.join(home, ".tandem/$name"))
+}
+
+priv fn permissions_missing(s: AppState) -> bool {
+    s.system_domains is .Off || (std.os.macos() && s.desktop_permissions != 3)
+}
+
+priv fn offer_permission_guide(mut s: AppState, seen: bool) -> bool {
+    if s.modal is .PermissionGuide && s.account.is_none() { s.modal = .None }
+    if seen || !(std.os.macos() || std.os.windows()) || s.account.is_none() || s.cli_path.is_none() { return false }
+    if s.system_domains is .Checking || !permissions_missing(s) || !(s.nav is .Devices) || !(s.modal is .None) { return false }
+    s.modal = .PermissionGuide
+    true
 }
 
 priv fn run_desktop() -> u8 needs { ui.WindowHost, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Env, WinShell, MenuBar, DesktopPermissions } {
@@ -157,7 +173,9 @@ priv fn run_desktop() -> u8 needs { ui.WindowHost, std.sys.Process, std.sys.Fs, 
     defer r.close()
 
     let state = AppState.initial()
-    let marker = udp_marker()
+    let marker = desktop_marker("desktop-no-udp")
+    let guide_marker = desktop_marker("desktop-permission-guide")
+    let guide_seen = if guide_marker is .Some(path) { std.sys.Fs.exists(path) ?? false } else { false }
     if marker is .Some(path) { state.udp_enabled = !(std.sys.Fs.exists(path) ?? true) }
     let udp_enabled = state.udp_enabled
     if std.os.macos() { state.menu_enabled = MenuBar.enabled() != 0 }
@@ -167,6 +185,8 @@ priv fn run_desktop() -> u8 needs { ui.WindowHost, std.sys.Process, std.sys.Fs, 
     // 启动前先同步拉取一次本机设备标识、账号状态与本地同账号清单，确保首帧即展示真实状态或明确错误。
     let initial_action = take_pending(mut state)
     execute_cli_action(mut state, move initial_action)
+    let model = local_device_model()
+    state.presence.model = model.clone()
 
     // 首次显示前绑定窗口材质与 SVG 纹理，避免等下一次输入才绘出插画。
     declare_window(state, mut r.sh)
@@ -183,6 +203,7 @@ priv fn run_desktop() -> u8 needs { ui.WindowHost, std.sys.Process, std.sys.Fs, 
     let remote_desktop: Option<std.sys.IoChild> = .None
     let access: Option<std.sys.IoChild> = .None
     let hosts: Option<std.sys.IoChild> = .None
+    let probe: Option<std.sys.IoChild> = .None
     let hosting = LinkJob {}
     let permission_check: u64 = 0
     let scan_buffer = std.bytes.Bytes.with_capacity(4096)
@@ -218,9 +239,10 @@ priv fn run_desktop() -> u8 needs { ui.WindowHost, std.sys.Process, std.sys.Fs, 
         }
         let changed = flush_pending(mut r, mut state)
         if logging_out && state.account.is_none() {
+            if move probe.take() is .Some(child) { child.abort() }
             if move scan.take() is .Some(child) { child.abort() }
         }
-        if std.os.macos() && state.nav is .Settings && state.account.is_some() {
+        if std.os.macos() && state.account.is_some() && (state.nav is .Settings || state.modal is .PermissionGuide || (!guide_seen && state.nav is .Devices)) {
             let now = std.perf.now_ns()
             if permission_check == 0 || now - permission_check >= 950000000 {
                 permission_check = now
@@ -228,6 +250,7 @@ priv fn run_desktop() -> u8 needs { ui.WindowHost, std.sys.Process, std.sys.Fs, 
                 if status != state.desktop_permissions { state.desktop_permissions = status; changed = true }
             }
         } else { permission_check = 0 }
+        if state.presence.model.is_empty() { state.presence.model = model.clone() }
         if state.udp_enabled != udp_enabled {
             let saved = if marker is .Some(path) {
                 if state.udp_enabled { (try std.sys.Fs.remove(path)).is_ok() }
@@ -254,6 +277,12 @@ priv fn run_desktop() -> u8 needs { ui.WindowHost, std.sys.Process, std.sys.Fs, 
             hosting.args = move host_args
             hosts = sync_link(move hosts, mut hosting, cli)
         }
+        if hosting.system_domains != state.system_domains { state.system_domains = hosting.system_domains; changed = true }
+        if offer_permission_guide(mut state, guide_seen) {
+            guide_seen = true
+            if guide_marker is .Some(path) { let _ = try std.sys.write_text(path, "seen") }
+            changed = true
+        }
         let opening = state.remote_desktop.active && state.remote_desktop.status != "远程桌面已连接"
         remote_desktop = sync_link(move remote_desktop, mut state.remote_desktop, cli)
         if opening && !state.remote_desktop.active {
@@ -276,6 +305,7 @@ priv fn run_desktop() -> u8 needs { ui.WindowHost, std.sys.Process, std.sys.Fs, 
         }
         let scanning = state.scanning
         scan = scan_devices(move scan, mut scan_buffer, mut state)
+        probe = sync_presence(move probe,mut state,hosting.active && hosting.status == "ready",mut changed)
         let requested = state.agent_enabled
         agent = sync_agent(move agent, mut state)
         if changed || scanning != state.scanning || requested != was_enabled || state.agent_enabled != was_enabled {
@@ -284,6 +314,7 @@ priv fn run_desktop() -> u8 needs { ui.WindowHost, std.sys.Process, std.sys.Fs, 
         }
     }
     if move scan is .Some(child) { child.abort() }
+    if move probe is .Some(child) { child.abort() }
     stop_link(move remote_desktop)
     stop_link(move access)
     stop_link(move hosts)

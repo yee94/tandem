@@ -71,12 +71,25 @@ priv fn client_root() -> str needs { std.sys.Env } fails { std.sys.IoError } {
 
 priv fn run(args: Vec<str>, lab: bool) -> u8 needs { Windows, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Env, std.sys.Clock, Sodium } fails { std.sys.IoError } {
     let op = args.get_cloned(0) ?? "help"
+    if op=="network" && !std.os.macos() {
+        if args.len()!=2 || (args[1]!="install" && args[1]!="remove") { return error("tandem network install | remove") }
+        let .Ok(bin)=try std.path.parent(std.sys.Process.self_path()?) else { fail refused() }
+        let cmd=std.sys.command(if std.os.windows() { system_program("WindowsPowerShell\\v1.0\\powershell.exe")? } else { "/bin/sh" })
+        cmd.args=if std.os.windows() {
+            ["-NoProfile","-NonInteractive","-ExecutionPolicy","RemoteSigned","-File",std.path.join(bin,"network-setup.ps1"),"-Action",args[1].clone()]
+        } else { [std.path.join(bin,"network-setup.sh"),args[1].clone()] }
+        cmd.timeout_ns=120000000000
+        let .Ok(output)=try std.sys.Process.run_status(cmd) else { return error("无法启动系统解析配置程序。") }
+        if output.status!=(.Code { code:0 }) { return error(output.stderr) }
+        return print_line(if args[1]=="install" { "系统解析已安装。" } else { "系统解析已移除。" })?
+    }
     if op == "help" || op == "--help" {
+        if !std.os.macos() { let _=print_line("系统解析  network install | network remove")? }
         let extras = if lab { " | demo | bench-account CARD" } else { "" }
         let _ = print_line("设备访问  link up | link access HOST.tandem PORT [LOCAL] | link socks HOST.tandem LOCAL")?
         let _ = print_line("自动加密通道  link share CARD PORT | link connect CARD PORT [LOCAL] | link desktop CARD PORT | link serve IP:PORT")?
         if std.os.macos() { let _ = print_line("连接远程桌面  link desktop HOST.tandem")? }
-        let _ = print_line("link 优先级  内网直连 > IPv6 直连 > UDP 直连 > 中继。任一端加 --no-udp 仅跳过 UDP。")?
+        let _ = print_line("link 优先级  内网直连 > IPv6 直连 > UDP 直连 > 中继。Linux 默认关闭 UDP，使用 --udp 开启，--no-udp 关闭。")?
         let _ = print_line("加密传输  send CARD IP:PORT[,IP:PORT] [RELAY] | receive CARD IP:PORT [RELAY] | server bridge IP:PORT")?
         let _ = print_line("单连接端口转发  connect CARD IP:PORT[,IP:PORT] [LOCAL:]SERVICE [RELAY] | share CARD IP:PORT SERVICE [RELAY]")?
         return print_line("Tandem  •  identity | login [URL PIN] | settings | traffic [clear] | whoami | logout | discover | list | check CARD | revoke CARD | desktop CARD | status CARD$extras\nlogin 和 revoke 从标准输入读取完整账号登录信息。\n${domain_help()}\nAI 操作  tandem rpc serve | rpc call METHOD [JSON]\n管理端  tandem server init [HTTPS_URL] | create ACCOUNT URL | rotate ACCOUNT URL | list | add ACCOUNT CARD | remove ACCOUNT CARD")?

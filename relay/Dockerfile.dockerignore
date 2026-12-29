@@ -6,6 +6,10 @@
 !cli/*.blood
 !cli/windows.c
 !cli/ipv6.c
+!cli/linux.c
+!cli/rights.h
+!cli/services.c
+!cli/system.m
 !routes/
 !routes/*.blood
 !relay/httpd.conf

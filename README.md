@@ -2,7 +2,7 @@
 
 **中文** | [English](README.en.md)
 
-**Tandem** 是基于 Blood 的轻量 Tailscale，将不同网络下的机器高效地连成可直接访问的节点（远程桌面、端口与服务），不改动系统网络，不影响现有的 Clash、FlClash 或 VPN。安装包：macOS **3.09 MiB**、Windows **2.15 MiB**、Linux ARM64 **838 KiB**。
+**Tandem** 是用 Blood 编写的跨网络设备互联工具，支持远程桌面和 TCP 服务访问，保留现有的系统代理和默认路由。
 
 ![Tandem 域名分配看板](assets/screenshots/domains-light.png)
 
@@ -41,7 +41,8 @@ Tandem
   Login / Discover --->  HTTPS /account (sealed box)  --->  Relay server
   TCP / Desktop   --->  TDP2 encrypted link          --->  Direct IPv4 TCP > IPv6 TCP > UDP direct > TCP relay
   AI control      --->  ~/.tandem/agent.sock
-  *.tandem        --->  Local SOCKS5 gateway         --->  Peer TCP service
+  dev.tandem      --->  System resolver + loopback  --->  Peer TCP service
+                  --->  Local SOCKS5 gateway         --->  Peer TCP service
 ```
 
 自研应用层传输协议 **TDP2**（源码公开，细节见 [transport/README.md](transport/README.md)）：
@@ -50,7 +51,7 @@ Tandem
 | --- | --- |
 | 加密与绑定 | `TDL1` 记录头（16 B，作 AAD）+ `XChaCha20-Poly1305`（随机 24 B nonce）；握手用临时 `X25519` + `Ed25519` 双向签名绑定账号、服务器公钥、会话范围与双方临时密钥 |
 | 自动选路 | 内网直连（IPv4 TCP，支持企业内网和 VPN）→ IPv6 TCP 直连 → 可选 UDP 直连（`TDO2` 44 B 映射查询，支持 IPv6）→ 回退加密 TCP 中继；内网恢复后自动切回 |
-| 可选纯 TCP | 桌面端「设置 → 允许 UDP 直连」默认开启；任一端传 `--no-udp` 或使用 [compose.tcp.yaml](relay/compose.tcp.yaml) 即可跳过 UDP，保留内网直连、IPv6 直连与中继 |
+| UDP 直连 | Linux 客户端和协调服务默认关闭，追加 `--udp` 开启。macOS 和 Windows 默认开启。任一端使用 `--no-udp` 即可跳过 UDP，保留内网直连、IPv6 直连与中继 |
 | 复用与窗口 | 单会话最多 **64 条**并发 TCP 流；**128 条**接收窗口与累计 ACK；UDP 数据报 ≤ 1,200 B（载荷 1,135 B），TCP 记录 ≤ 64 KiB（载荷 65,471 B） |
 | 切路不断连 | 确认超时或链路中断时，按原序把未确认密文重发到 TCP 中继，保留已有本机连接 |
 | 访问与撤销 | 不碰 TUN / 代理 / 路由 / 全局 DNS / `hosts`；每 15 s 复核账号归属，撤销后在复核时断开 |
@@ -124,7 +125,7 @@ Tandem
 | macOS 自动更新（系统 `curl`，无需 `gh`） | 已上线 |
 | Docker `tandem-relay` & 按需开启 `tandem-web` | 已上线 |
 | `.tandem` 域名看板、前缀重写与预览 | 设备域名可访问，自定义路径仅预览 |
-| 系统分域 DNS / 自定义服务路径转发 | 规划中 |
+| 系统名称解析 / 自定义服务路径转发 | macOS、Linux（glibc）、Windows 可启用系统解析，路径重写仅支持预览 |
 
 ---
 
@@ -134,16 +135,20 @@ Tandem
 
 - **试用节点**：在登录页点「试用节点」，或直接[申请个人账号](https://tandem.useyuri.top/)（浏览器生成密钥，只提交公钥与签名）。该节点仅支持开户和设备发现。跨机访问需要在支持 TDP2 的自部署节点开户。
 - **已有服务器**：管理员开户一次，把完整登录信息通过加密渠道交付；设备登录后自动发现同账号设备。
-- **自己部署**：用 [Docker Compose](SELF_HOSTING.md#docker-compose-部署) 部署 `ghcr.io/yee94/tandem-relay:latest`（`amd64` / `arm64`），启用设备间传输加 `--profile transport up -d relay link`（发布 `8082/TCP` 与 `8082/UDP`，纯 TCP 模式叠加 `compose.tcp.yaml`）；也可用 [For AI 部署指令](SELF_HOSTING.md#for-ai--复制给你的-ai-助手)。
+- 用 [Docker Compose](SELF_HOSTING.md#docker-compose-部署) 自行部署 `ghcr.io/yee94/tandem-relay:latest`（`amd64` / `arm64`），启用设备间传输加 `--profile transport up -d relay link`。默认发布 `8082/TCP`，叠加 [compose.udp.yaml](relay/compose.udp.yaml) 开启 UDP 并发布 `8082/UDP`。也可用 [For AI 部署指令](SELF_HOSTING.md#for-ai--复制给你的-ai-助手)。
 - **Web 后台**：按需[临时开启 `tandem-web`](SELF_HOSTING.md#临时开启-web-管理后台)创建账号、重置密钥或撤销设备。
 
 ### 2. 设备间连接与端口转发
 
 同账号设备自动获得 `主机名.tandem`。桌面端登录后自动运行设备访问服务，Linux CLI 运行 `tandem link up`。同账号的其他设备可访问本机 `127.0.0.1` 上所有 TCP 服务，请保留服务自身的登录验证。需要新版客户端、账号服务和 TDP2 协调服务。
 
-在「设备 → 访问」复制域名，Mac 还可直接打开默认 HTTP 页面。自定义端口、HTTPS 和本地 TCP 映射在「域名分配 → 端口配置」中设置。本地访问端口留空时自动分配。
+在「设备 → 访问」复制完整的 HTTP 链接，Mac 还可用默认浏览器打开该链接。设备图标右下角的绿点表示在线，灰点表示离线，空心点表示状态尚未确认。自定义端口、HTTPS 和本地 TCP 映射在「设置 → TCP 端口转发」中设置。本地访问端口留空时自动分配。
 
-例如，设备 `dev` 上的服务监听 `127.0.0.1:3000`。外部应用可以让本机 SOCKS5 代理解析设备域名，或使用本地端口映射。系统 DNS 保持原样。
+在签名版 macOS 或 Windows 客户端的「设备」页点击「授权系统解析」。Linux（glibc + systemd）和 Windows 也可以运行 `tandem network install`。首次安装需要管理员授权，日常使用普通账号运行 `tandem link up` 或登录桌面端即可。
+
+用普通浏览器打开 `http://dev.tandem:3000/`，或在终端运行 `ssh dev.tandem`，前提是对端已开启对应服务。Tandem 只解析已分配的完整域名，不更改默认路由或全局代理。根域名可在本机修改，也可运行 `tandem domain root team.test`，设备和已有别名一起改用新后缀。
+
+未启用系统解析时，可使用 SOCKS5 或本地端口映射。
 
 ```sh
 tandem domain machines
@@ -156,7 +161,7 @@ tandem link access dev.tandem 3000 13000
 
 ### 3. 域名看板与 AI 操作
 
-- **自定义域名预览**：设备域名自动分配，访问已有服务无需新增配置。自定义规则仅预览 URL，不接管实际请求。在「域名分配 → 分配域名」选择设备并填服务地址（如 `http://127.0.0.1:3456/magpie`），短名 `magpie` 自动补全为 `magpie.tandem`，支持前缀重写与路径预览：
+- **服务别名**。在「域名分配 → 分配域名」选择设备，填写短名和端口即可用别名的 80 端口访问服务。HTTPS 回环地址使用 443，证书由目标服务提供。别名由用户创建。带路径、重写规则或非回环地址的配置仅支持预览。
   ```sh
   build/tandem domain add Magpie "$OTHER_CARD" http://127.0.0.1:3456/magpie magpie --rewrite /api /v1
   build/tandem domain preview magpie '/api/users?page=1'

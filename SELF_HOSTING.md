@@ -123,20 +123,20 @@ docker compose exec -T relay tandem server init
 
 ### 自动连接
 
-使用包含 `tandem link` 的同版客户端和镜像。管理员在 Compose 目录运行 `docker compose --profile transport up -d relay link`。这会额外发布 **8082/TCP 和 8082/UDP**。客户端默认连接账号域名的这两个端口，需允许两种协议到达服务器。传输端口直接使用 [TDP2](transport/README.md)，不要转给 HTTP 反向代理。服务端可用 `tandem link serve '[::]:8082'` 监听双栈，使用 IPv6 时还需确保容器网络与端口发布支持 IPv6。客户端可用 `TANDEM_LINK_ADDR` 指定其他 `IP:端口`。备份前停止 `link`，保留原账号卷。
+使用包含 `tandem link` 的同版客户端和镜像。管理员在 Compose 目录运行 `docker compose --profile transport up -d relay link`。默认只为协调服务发布 **8082/TCP**。客户端默认连接账号域名的 8082 端口。传输端口直接使用 [TDP2](transport/README.md)，不要转给 HTTP 反向代理。服务端可用 `tandem link serve '[::]:8082'` 监听双栈，使用 IPv6 时还需确保容器网络与端口发布支持 IPv6。客户端可用 `TANDEM_LINK_ADDR` 指定其他 `IP:端口`。备份前停止 `link`，保留原账号卷。
 
 **内网直连 → IPv6 直连 → UDP 直连 → 中继**。前两条路径均使用 TCP。共享端会在本机 IPv4 单播和可路由 IPv6 地址上监听临时端口，包括可能从公网访问的网卡，经过会话密钥验证后才传输业务数据。IPv6 直连需要两端 IPv6 可达且共享端防火墙允许该连接，协调服务可以只用 IPv4。内网恢复后自动切回。所有路径都需要先通过协调服务匹配设备。
 
-桌面端在「设置 → 允许 UDP 直连」中切换，默认开启，保存后对新连接生效。`link up`、`link access`、`link socks` 和 `link serve` 均可追加 `--no-udp`。三方任一端关闭即可跳过 UDP 映射查询和打洞，保留内网直连、IPv6 直连和中继。关闭功能需要同版协调服务和客户端。
+Linux 客户端和协调服务默认关闭 UDP。需要 UDP 直连时，在每个 Linux 端的 `tandem link` 命令后追加 `--udp`。macOS 和 Windows 默认开启，桌面端可在「设置 → 允许 UDP 直连」中切换。任一端关闭或传入 `--no-udp`，整条连接都会跳过 UDP 映射查询和打洞，保留内网直连、IPv6 直连和中继。
 
 ```sh
-# Linux 协调服务，仅监听 TCP
-tandem link serve 0.0.0.0:8082 --no-udp
-# 也可以只在客户端关闭
-tandem link up --no-udp
+# Linux 协调服务开启 UDP
+tandem link serve 0.0.0.0:8082 --udp
+# Linux 客户端开启 UDP
+tandem link up --udp
 ```
 
-使用 Compose 时，将 [compose.tcp.yaml](relay/compose.tcp.yaml) 放在 `compose.yaml` 旁，执行 `docker compose -f compose.yaml -f compose.tcp.yaml --profile transport up -d relay link`。该覆盖文件同时移除 UDP 端口发布。恢复默认时只使用 `compose.yaml` 重新启动服务。
+使用 Compose 开启 UDP 时，将 [compose.udp.yaml](relay/compose.udp.yaml) 放在 `compose.yaml` 旁，执行 `docker compose -f compose.yaml -f compose.udp.yaml --profile transport up -d relay link`，并放行 `8082/UDP`。恢复默认时只使用 `compose.yaml` 重新启动服务。
 
 ### 设备域名与访问
 
@@ -144,9 +144,19 @@ tandem link up --no-udp
 
 **授权范围**　桌面应用运行并登录时，或 CLI 运行 `tandem link up` 时，同账号设备可以访问本机 `127.0.0.1` 上的全部 TCP 端口，包括开发服务器和管理端口。仅将可信设备加入账号，给敏感服务保留独立认证。macOS 的内置桌面控制另需系统录屏与辅助功能权限。退出应用或停止 `link up` 可停止设备服务。活动 TDP2 会话每 15 秒复核一次设备归属，核验失败即断开。
 
-在「设备 → 访问」复制设备域名，Mac 还可打开默认 HTTP 页面。访问自定义端口、打开 HTTPS 或建立 TCP 映射时，进入「域名分配 → 端口配置」。已建立的映射可在「管理端口」中停止。
+在「设备 → 访问」复制完整的 HTTP 链接，Mac 还可用默认浏览器打开该链接。访问自定义端口、打开 HTTPS 或建立 TCP 映射时，进入「设置 → TCP 端口转发」。已建立的映射可在「管理转发」中停止。
 
-外部应用直接使用设备域名时，须让 SOCKS5 代理解析域名。不支持 SOCKS5 的应用可连接本地映射端口。入口只监听 `127.0.0.1`，默认端口为 `17890`，可通过 `TANDEM_SOCKS_PORT` 调整。本机其他进程也可使用该入口。系统 DNS 与全局代理保持不变。UDP 只用于加密传输路径。
+只在需要按域名访问其他设备的一端启用系统解析。客户端通过加密通道同步监听端口，在 `127.83.0.0/16` 的独立回环地址上转发 TCP。安装时需要管理员授权，平时用普通账号运行。只选用自己控制的后缀，避免与已有内网域名重名。其他本机用户也能访问这些回环端口，请保留服务自身认证。
+
+| 平台 | 启用方法和范围 |
+| --- | --- |
+| macOS | 在签名应用的「设备」页点击「授权系统解析」。辅助服务临时注册完整域名。 |
+| Linux | 在 glibc + systemd 主机解压完整客户端包，安装 `libsodium` 和 `curl`，用登录用户运行 `./tandem network install`，再运行 `./tandem link up`。安装器通过 sudo 在 `/etc/nsswitch.conf` 的 `hosts` 行加入 `tandem`，由 `tandem-network.service` 发布当前设备记录。仅使用 glibc 系统解析的应用可见，`dig` 和自带 DNS 的应用会绕过 NSS。 |
+| Windows | 在「设备」页点击「授权系统解析」，或运行 `tandem.exe network install`。管理员授权安装 `dev.yee94.tandem.network` 计划任务。仅给已分配的完整域名添加 NRPT 规则，DNS 在 `127.84.0.1:53/UDP` 监听。要求该端口可用，且系统策略允许本地 NRPT 和安装脚本。 |
+
+Linux 和 Windows 每台主机仅配置一个发布用户。关闭客户端后临时名称失效。要卸载系统集成，先退出客户端，再运行 `tandem network remove`。这两端均保留原有 `hosts` 内容、全局代理、默认路由和防火墙规则。若应用强制使用外部代理或自带 DNS，需让它对所选后缀使用系统解析并直连。
+
+未启用系统解析时，可使用 SOCKS5 或本地映射。入口只监听 `127.0.0.1`，默认端口为 `17890`，本机其他进程也能使用。通过 `TANDEM_SOCKS_PORT` 调整端口时，设置 `TANDEM_SYSTEM_DOMAINS=1` 可继续启用系统解析。
 
 ```sh
 # 两端分别查询域名和完整标识。以下假设目标设备名为 dev
@@ -168,9 +178,9 @@ tandem link access dev.tandem 3000 13000
 | --- | --- |
 | 看不到目标域名 | 两端运行 `tandem whoami` 和 `tandem settings`，核对账号、服务器地址与公钥。公共试用节点和自部署节点各有独立目录。 |
 | `ready` 但连接超时 | 确认目标应用或 `link up` 正在运行，双方能到达同一协调服务的 TCP 端口。单独部署 HTTPS 账号服务无法建立通道。 |
-| 提示找不到主机 | 确认使用 `socks5h`，避免 `NO_PROXY` 绕过本机入口。系统 DNS 不解析设备域名。 |
+| 提示找不到主机 | 用 `tandem domain machines` 核对本机后缀和设备名。检查系统解析状态，或使用 `socks5h` 让本机入口解析。 |
 | 连接被拒绝 | 先在目标设备验证 `127.0.0.1:3000`，再检查访问端 SOCKS5 端口或本地映射。仅监听其他地址的服务不在此访问范围内。 |
-| 自定义别名无法访问 | `tandem domain list` 查看自定义规则，`tandem domain preview` 预览目标 URL。实际访问使用 `tandem domain machines` 中的设备域名。 |
+| 自定义别名无法访问 | 用 `tandem domain list` 检查规则。仅回环 HTTP 和 HTTPS 根路径支持 TCP 转发，分别访问别名的 80 和 443 端口。路径重写仅供预览。 |
 
 ### 手动指定地址的单连接模式
 

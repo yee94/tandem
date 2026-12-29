@@ -23,6 +23,8 @@ try {
     $bundle = New-Item "$stage/Tandem" -ItemType Directory
     blood build tandem.app.main -o "$bundle/tandem.exe"
     blood build tandem_ui.main -o "$bundle/tandem-ui.exe"
+    Copy-Item network/setup-windows.ps1 "$bundle/network-setup.ps1"
+    & "$bundle/network-setup.ps1" -Action validate
     Copy-Item assets/svg "$bundle/svg" -Recurse
     Copy-Item THIRD_PARTY_NOTICES.txt $bundle.FullName
     $name = 'Tandem-Windows-x64.zip'

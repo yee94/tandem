@@ -1,6 +1,26 @@
 namespace tandem
 
-priv struct HostWorker { card: str, connected: bool = false, log: str = "" }
+priv struct HostWorker { card: str, connected: bool = false, log: str = "", catalog: bool = false, ports: str = "" }
+
+priv fn bindings(config: DomainConfig, mine: str, cards: Vec<str>, workers: Vec<HostWorker>) -> str needs { Interfaces, std.sys.Process } {
+    let names = system_names(config,mine,cards)
+    if names.is_empty() { return "" }
+    let entries = names.lines()
+    let rows = Vec.new<str>()
+    for i in 0..entries.len() {
+        let ports = ""
+        if i==0 { ports = local_services() ?? "" }
+        else if i<=cards.len() {
+            for worker in workers {
+                if worker.catalog && worker.card == cards[i-1] { ports = worker.ports.clone(); break }
+            }
+        } else if lookup_route(config,mine,cards,entries[i],80).is_some() { ports="80" }
+        else { ports="443" }
+        rows.push("$i:$ports")
+    }
+    let endpoints = std.text.join(rows,"\n")
+    "$names\t$endpoints"
+}
 
 priv fn stop_host_child(move child: std.sys.IoChild) needs { std.sys.Process } {
     child.close_stdin()
@@ -9,7 +29,7 @@ priv fn stop_host_child(move child: std.sys.IoChild) needs { std.sys.Process } {
     } else { child.abort() }
 }
 
-priv fn active_devices(root: str) -> Vec<str> needs { Windows, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, Sodium } fails { std.sys.IoError } {
+priv fn active_devices(root: str, mut mine: str) -> Vec<str> needs { Windows, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, Sodium } fails { std.sys.IoError } {
     let lock = lock_store(root)?
     defer std.sys.Fs.close_quiet(move lock)
     let seed = read_seed(root)?
@@ -18,14 +38,16 @@ priv fn active_devices(root: str) -> Vec<str> needs { Windows, std.sys.Fs, std.s
     let sk = Vec.filled<u8>(64, 0)
     defer Sodium.clear(mut sk)
     if Sodium.derive(mut pk, mut sk, seed) != 0 { fail refused() }
-    account_cards(authorize(root, local_card(pk)?, sk, "discover", "-")?)?
+    mine = local_card(pk)?
+    account_cards(authorize(root, mine, sk, "discover", "-")?)?
 }
 
-priv fn host_devices(attached: bool, udp_enabled: bool) -> u8 needs { Windows, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Poll, std.sys.Net, std.sys.Stdio, Sodium } fails { std.sys.IoError } {
+priv fn host_devices(attached: bool, udp_enabled: bool) -> u8 needs { Interfaces, Windows, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Poll, std.sys.Net, std.sys.Unix, std.sys.Stdio, Sodium } fails { std.sys.IoError } {
     let root = client_root()?
     let cli = std.sys.Process.self_path()?
     let login = std.sys.Fs.stat("$root/login")?
     let port = std.sys.Env.var("TANDEM_SOCKS_PORT") ?? "17890"
+    let publish = (std.sys.Env.var("TANDEM_SYSTEM_DOMAINS") ?? (if port=="17890" { "1" } else { "0" })) == "1"
     let listener = std.sys.Net.listen(local_port(port)?, std.sys.ListenOptions { backlog: 64 })?
     defer std.sys.Net.close_quiet(move listener)
     let workers = Vec.new_linear<std.sys.IoChild>()
@@ -39,29 +61,50 @@ priv fn host_devices(attached: bool, udp_enabled: bool) -> u8 needs { Windows, s
     let children = Vec.new_linear<std.sys.IoChild>()
     defer Vec.drain_with<std.sys.IoChild>(move children, |move child: std.sys.IoChild| { stop_host_child(move child) })
     let running = Vec.new<HostWorker>()
+    let mine = ""
     let cards = Vec.new<str>()
     let scan: u64 = 0
     let check: u64 = 0
+    let published: Option<u8> = .None
+    let helper = Vec.new_linear<std.os.Fd>()
+    defer Vec.drain_with<std.os.Fd>(move helper, |move f: std.os.Fd| { std.sys.Net.close_quiet(move f) })
+    let listeners = Vec.new_linear<std.os.Fd>()
+    defer Vec.drain_with<std.os.Fd>(move listeners, |move f: std.os.Fd| { std.sys.Net.close_quiet(move f) })
+    let active_bindings=Vec.new<EndpointBinding>()
+    let records=Resolution {}
+    defer { if std.os.windows() && helper.len_linear()>0 { let _=Interfaces.policy("",-1) } }
     loop {
         if std.perf.now_ns() >= check {
             if check == 0 { std.sys.Stdio.write_out("ready\n")? }
             check = std.perf.now_ns()+2000000000
             if std.sys.Fs.stat("$root/login")? != login { return 0 }
             if std.perf.now_ns() >= scan {
-                cards = active_devices(root) ?? []
+                mine = ""
+                cards = active_devices(root, mut mine) catch { std.sys.IoError { .. } => { mine = ""; [] } }
                 scan = std.perf.now_ns()+15000000000
             }
+            let system = publish && (if std.os.windows() { Interfaces.policy("",0)==1 } else { std.sys.Fs.exists(NETWORK_SOCKET) ?? false })
             let i = running.len()
             while i > 0 {
                 i -= 1
                 let result: std.Result<std.sys.IoChild,std.NotFound> = try children.swap_remove(i)
                 let .Ok(child) = move result else { fail refused() }
                 let worker = running.swap_remove(i) catch { _ => { child.abort(); fail refused() } }
-                if cards.contains(worker.card) && (child.try_wait() ?? .Some(.Unknown)).is_none() {
-                    let chunk = std.bytes.Bytes.with_capacity(256)
-                    if (child.read_stdout_within(mut chunk, 0) ?? 0) > 0 && !worker.connected {
+                if (!worker.catalog || system) && cards.contains(worker.card) && (child.try_wait() ?? .Some(.Unknown)).is_none() {
+                    let chunk = std.bytes.Bytes.with_capacity(8192)
+                    if (child.read_stdout_within(mut chunk, 0) ?? 0) > 0 && (!worker.connected || worker.catalog) {
                         worker.log.push(chunk.to_str() ?? "")
-                        worker.connected = worker.log.contains("connected\n") || worker.log.contains("screen\n")
+                        if worker.catalog {
+                            let lines = worker.log.split("\n")
+                            for j in 0..(lines.len()-1) {
+                                let line = lines[j]
+                                if !line.starts_with("ports ") { continue }
+                                let advertised=line[6..line.len()].clone()
+                                if valid_ports(advertised) { worker.ports = move advertised }
+                            }
+                            worker.log=lines[lines.len()-1].clone()
+                            if worker.log.len()>6200 { worker.log="" }
+                        } else { worker.connected = worker.log.contains("connected\n") || worker.log.contains("screen\n") }
                     }
                     children.push_linear(move child)
                     running.push(move worker)
@@ -69,21 +112,44 @@ priv fn host_devices(attached: bool, udp_enabled: bool) -> u8 needs { Windows, s
             }
             for card in cards {
                 let waiting = false
+                let subscribed = false
                 let active = 0u64
                 for worker in running {
                     if worker.card != card { continue }
+                    if worker.catalog { subscribed=true; continue }
                     if worker.connected { active += 1 } else { waiting = true }
                 }
-                if waiting || active >= 4 { continue }
+                let subscribe = system && !subscribed && (waiting || active>=4)
+                if !subscribe && (waiting || active >= 4) { continue }
                 let cmd = std.sys.command(cli)
-                cmd.args = ["link", "host", card.clone(), "--attached"]
-                if !udp_enabled { cmd.args.push("--no-udp") }
+                cmd.args = ["link", if subscribe { "services" } else { "host" }, card.clone(), "--attached"]
+                cmd.args.push(if udp_enabled && !subscribe { "--udp" } else { "--no-udp" })
                 let opts = std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Null, own_group: false, reset_sigpipe: true }
                 let result: std.Result<std.sys.IoChild,std.sys.IoError> = try std.sys.spawn_io(cmd, opts)
                 if move result is .Ok(child) {
                     children.push_linear(move child)
-                    running.push(HostWorker { card: card.clone() })
+                    running.push(HostWorker { card: card.clone(), catalog: subscribe })
                 }
+            }
+            let status = if system {
+                let text=bindings(domain_config(root)?,mine,cards,running)
+                if std.os.windows() {
+                    publish_windows(mut helper,mut listeners,mut active_bindings,mut records,text) ?? 0u8
+                } else { publish_names(mut helper,text) ?? 0u8 }
+            } else { 0u8 }
+            if status == 0 && helper.len_linear()>0 {
+                if std.os.windows() {
+                    let _=Interfaces.policy("",-1)
+                    while listeners.len_linear()>0 { close_at(mut listeners,0) }
+                    active_bindings.clear()
+                    records=Resolution {}
+                }
+                while helper.len_linear()>0 { close_at(mut helper,0) }
+            }
+            let visible=if status==3 { 0u8 } else { status }
+            if published != .Some(visible) {
+                published = .Some(visible)
+                std.sys.Stdio.write_out(if visible == 1 { "system-ready\n" } else if visible == 2 { "system-partial\n" } else { "system-off\n" })?
             }
         }
         let poll = std.sys.Poll.open()?
@@ -91,25 +157,47 @@ priv fn host_devices(attached: bool, udp_enabled: bool) -> u8 needs { Windows, s
         let read = std.sys.Interest.of(.Readable)
         if attached && !std.os.windows() { std.sys.Poll.register(mut poll, 0, std.sys.Token { raw: 1 }, read)? }
         if ended.len() < 512 { watch(mut poll, listener, 2, read)? }
+        if helper.len_linear()==2 && ended.len()<512 { watch(mut poll,helper.view_linear()[1],1000,read)? }
+        if std.os.windows() && helper.len_linear()==1 {
+            watch(mut poll,helper.view_linear()[0],1001,read)?
+            if ended.len()<512 {
+                for i in 0..active_bindings.len() { watch(mut poll,listeners.view_linear()[i],i+1002,read)? }
+            }
+        }
         for j in 0..ended.len() { if !ended[j] { watch(mut poll, sockets.view_linear()[j], j+3, read)? } }
         events.clear()
         let _ = std.sys.Poll.wait(mut poll, mut events, .Some(2000000000))?
         for event in events {
             if event.token.raw == 1 { return 0 }
-            if event.token.raw == 2 {
+            if event.token.raw==1001 { answer_local_dns(helper.view_linear()[0],records) ?? (); continue }
+            if event.token.raw == 2 || event.token.raw >= 1000 {
+                if ended.len()>=512 { continue }
+                let config = domain_config(root)?
                 let k = outlets.len()
                 while k > 0 {
                     k -= 1
                     let result: std.Result<std.sys.IoChild,std.NotFound> = try workers.swap_remove(k)
                     let .Ok(child) = move result else { fail refused() }
                     let item = outlets.swap_remove(k) catch { _ => { child.abort(); fail refused() } }
-                    if cards.contains(item.card) && (child.try_wait() ?? .Some(.Unknown)).is_none() {
+                    if config.zone == item.zone && cards.contains(item.card) && (child.try_wait() ?? .Some(.Unknown)).is_none() {
                         workers.push_linear(move child)
                         outlets.push(move item)
                     } else { child.abort() }
                 }
-                let app = std.sys.Net.accept_nonblocking(listener)?
-                let attempt: std.Result<std.os.Fd,std.sys.IoError> = try dispatch_socks(app, cards, cli, udp_enabled, mut workers, mut outlets)
+                let target=Vec.filled<u8>(256,0)
+                let app = if event.token.raw==2 { std.sys.Net.accept_nonblocking(listener)? } else if std.os.windows() {
+                    let index=event.token.raw-1002
+                    set_target(mut target,active_bindings[index])
+                    std.sys.Net.accept_nonblocking(listeners.view_linear()[index])?
+                } else {
+                    let raw=Interfaces.take_fd(helper.view_linear()[1].borrow().raw_fd(),mut target)
+                    if raw<0 {
+                        while helper.len_linear()>0 { close_at(mut helper,0) }
+                        continue
+                    }
+                    std.os.from_raw(raw)
+                }
+                let attempt: std.Result<std.os.Fd,std.sys.IoError> = try dispatch_socks(app, target, config, mine, cards, cli, udp_enabled, mut workers, mut outlets)
                 if move attempt is .Ok(fd) {
                     sockets.push_linear(move app)
                     sockets.push_linear(move fd)

@@ -10,10 +10,12 @@ pub const PROBE: u8 = 6
 pub const ECHO: u8 = 7
 pub const ADDRESSES: u8 = 8
 pub const BEAT: u8 = 9
+pub const PLATFORM: u8 = 15
 pub const LAN: u8 = 10
 pub const LAN_HELLO: u8 = 11
 pub const LAN_REPLY: u8 = 12
 pub const LAN_CONFIRM: u8 = 13
+pub const PORTS: u8 = 14
 pub const HEADER: u64 = 9
 pub const UDP_BODY: u64 = 1200 - 56 - HEADER
 pub const TCP_BODY: u64 = 65536 - 56 - HEADER
@@ -38,6 +40,8 @@ pub fn valid(b: [u8]) -> bool {
     if kind == OPEN && n == 2 { return id != 0 && (b[9] != 0 || b[10] != 0) }
     if kind >= OPEN && kind <= RESET { return id != 0 && n == 0 }
     if id != 0 { return false }
+    if kind == PLATFORM { return n == 0 || (n == 1 && b[9] >= 1 && b[9] <= 3) }
+    if kind == PORTS { return n <= 6143 }
     if kind == PROBE || kind == ECHO { return n == 16 }
     if kind == ADDRESSES || kind == LAN { return n > 0 && n <= 512 }
     if kind == LAN_HELLO || kind == LAN_CONFIRM { return n == 16 }

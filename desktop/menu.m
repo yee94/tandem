@@ -11,7 +11,7 @@ static BOOL clicked;
     clicked = YES;
     [NSApp activate];
     for (NSWindow *window in NSApp.windows) {
-        if (window.canBecomeMainWindow) {
+        if ([window.title isEqualToString:@"Tandem"]) {
             if (window.miniaturized) [window deminiaturize:nil];
             [window makeKeyAndOrderFront:nil];
             break;

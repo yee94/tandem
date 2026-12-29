@@ -52,6 +52,8 @@ priv struct PeerSession {
     pin: str
     account: str
     sending: bool
+    zone: str = routes.DEFAULT_ZONE
+    catalog: bool = false
     service: str = ""
     target_port: u16 = 0
     auto: bool = false
@@ -70,7 +72,7 @@ priv fn session_for(root: str, target: str, sending: bool, mut sk: [u8]) -> Peer
     let pk = Vec.filled<u8>(32, 0)
     if Sodium.derive(mut pk, mut sk, seed) != 0 { fail refused() }
     let mine = local_card(pk)?
-    let peer = if valid_card(target) { target.clone() } else { resolve_machine(authorize(root, mine, sk, "discover", "-")?, target)? }
+    let peer = if valid_card(target) { target.clone() } else { resolve_machine(authorize(root, mine, sk, "discover", "-")?, target, domain_config(root)?.zone)? }
     if check_code(mine, peer).is_none() { fail refused() }
     PeerSession { root: root.clone(), mine, peer: peer.clone(), pin: server.pin, account: server.expected, sending }
 }
@@ -227,15 +229,17 @@ priv fn handshake(fd: std.os.Fd, mut s: PeerSession, sk: [u8], mut rx: [u8], mut
     if Sodium.ephemeral(mut pk, mut secret) != 0 { fail refused() }
     let peer_key = s.peer[4..68]
     let local = std.enc.hex_str(pk)
-    let request = if s.service == "host-v1" && s.screen == screen_role("view") { "$local|screen-v1" } else { local.clone() }
+    let request = if s.catalog { "$local|ports-v1" } else if s.service == "host-v1" && s.screen == screen_role("view") { "$local|screen-v1" } else { local.clone() }
     send_box(fd, peer_key, request)?
     let hello = receive_box(fd, sk)?
-    select_screen(mut s, hello)?
+    if hello.len() == 2 && hello[1] == "ports-v1" && s.auto && !s.sending && s.service == "host-v1" && s.screen == 0 {
+        s.catalog = true
+    } else { select_screen(mut s, hello)? }
     let remote = std.enc.hex_decode_vec(hello[0]) ?? []
     if remote.len() != 32 || std.enc.hex_str(remote) != hello[0] { fail refused() }
     let pair = if s.sending { "${s.mine}|${s.peer}|$local|${hello[0]}" } else { "${s.peer}|${s.mine}|${hello[0]}|$local" }
     let protocol = if !s.auto { "Tandem/stream/v1" } else if s.udp_enabled { "Tandem/TDP2" } else { "Tandem/TDP2/tcp" }
-    let scope = if s.screen != 0 { "screen-v1" } else { s.service.clone() }
+    let scope = if s.catalog { "ports-v1" } else if s.screen != 0 { "screen-v1" } else { s.service.clone() }
     let context = "$protocol|${s.pin}|${s.account}|$scope|$pair"
     let proof = signed(sk, context)?
     send_box(fd, peer_key, proof[(context.len()+1)..proof.len()].clone())?

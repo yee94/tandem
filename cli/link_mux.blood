@@ -206,6 +206,11 @@ priv fn multiplex(fd: std.os.Fd, server: std.sys.SocketAddr, listener: std.os.Fd
                     if result.is_err() { fallback(mut l,fd)?; continue }
                     .None
                 } else if token == 1 { receive_packet(mut l, fd, udp, false, mut buf)? } else { receive_packet(mut l, fd, udp, true, mut buf) ?? .None }
+                if token == 1 && l.plain[4] == transport.PLATFORM {
+                    if s.sending || s.service != "host-v1" || s.screen != 0 { fail refused() }
+                    control(mut l,fd,transport.PLATFORM,[local_platform()])?
+                    continue
+                }
                 let lan_ack = token == 70 && l.plain[4] <= transport.RESET
                 loop {
                     let .Some(item) = l.window.take() else { break }
@@ -232,7 +237,7 @@ priv fn multiplex(fd: std.os.Fd, server: std.sys.SocketAddr, listener: std.os.Fd
                 if s.service == "host-v1" {
                     let port = s.target_port.to_u64()
                     if negotiating {
-                        let .Ok(request) = try socks_port(app, machine_domain(s.peer)) else {
+                        let .Ok(request) = try socks_port(app, machine_domain(s.peer,s.zone)) else {
                             std.sys.Net.close_quiet(move app)
                             continue
                         }

@@ -1,6 +1,15 @@
 namespace tandem
 
 pub extern service Interfaces {
+    fn ports(mut bytes: [u8]) -> u64 = "tandem_service_ports"
+    fn policy(names: [u8], operation: i32) -> i32 = "td_windows_policy"
+    fn send_fd(control: i32, fd: i32, data: [u8]) -> i32 = "td_send_fd"
+    fn take_fd(control: i32, mut data: [u8]) -> i32 = "td_take_fd"
+    fn dns(names: [u8], port: u16) -> i32 = "td_dns"
+    fn loopback(ip: u32, add: i32) -> i32 = "td_loopback"
+    fn trusted(fd: i32, uid: u32) -> i32 = "td_trusted"
+    fn setup(uid: u32) -> i32 = "td_setup"
+    fn stopping() -> i32 = "td_stopping"
     fn ipv6(mut bytes: [u8]) -> u64 = "tandem_ipv6"
 }
 
