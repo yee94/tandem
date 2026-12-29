@@ -95,6 +95,43 @@ void tandem_controls_sync(int32_t next, int32_t state, float x, float y, float w
 
 #import "navigation.h"
 
+@interface TandemSearchField : NSSearchField
+@property(nonatomic) NSRect searchSlot;
+@end
+
+@implementation TandemSearchField
+- (void)layoutFocused:(BOOL)focused animated:(BOOL)animated {
+    NSRect frame = self.searchSlot;
+    if (!focused && !self.stringValue.length) {
+        CGFloat inset = MIN(52, MAX(0, frame.size.width - 160));
+        frame.origin.x += inset;
+        frame.size.width -= inset;
+    }
+    if (NSEqualRects(frame, self.frame)) return;
+    if (!animated || NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion) {
+        self.frame = frame;
+        return;
+    }
+    [NSAnimationContext runAnimationGroup:^(NSAnimationContext *context) {
+        context.duration = 0.18;
+        [[self animator] setFrame:frame];
+    } completionHandler:nil];
+}
+- (BOOL)becomeFirstResponder {
+    BOOL accepted = [super becomeFirstResponder];
+    if (accepted) [self layoutFocused:YES animated:YES];
+    return accepted;
+}
+- (void)mouseDown:(NSEvent *)event {
+    [super mouseDown:event];
+    [self layoutFocused:self.currentEditor != nil animated:YES];
+}
+- (void)textDidEndEditing:(NSNotification *)note {
+    [super textDidEndEditing:note];
+    [self layoutFocused:self.currentEditor != nil animated:YES];
+}
+@end
+
 @interface TandemControl : NSView <NSTextFieldDelegate>
 @property(nonatomic,strong) NSControl *control;
 @property(nonatomic,copy) NSString *spec;
@@ -151,13 +188,13 @@ static NSMutableArray<NSArray *> *actions;
         } else if (toggle) _control = [NSSwitch new];
         else if (check) self.control = [NSButton checkboxWithTitle:label target:self action:@selector(send:)];
         else if (field) {
-            NSTextField *input = secure ? [NSSecureTextField new] : search ? [NSSearchField new] : [NSTextField textFieldWithString:@""];
+            NSTextField *input = secure ? [NSSecureTextField new] : search ? [TandemSearchField new] : [NSTextField textFieldWithString:@""];
             input.delegate = self;
             input.bezelStyle = NSTextFieldRoundedBezel;
             input.usesSingleLineMode = YES;
             input.controlSize = NSControlSizeLarge;
             if (@available(macOS 26.1, *)) {
-                input.controlSize = NSControlSizeExtraLarge;
+                if (!search) input.controlSize = NSControlSizeExtraLarge;
                 [input setValue:@(NSControlBorderShapeCapsule) forKey:@"borderShape"];
             }
             input.font = [NSFont systemFontOfSize:14];
@@ -275,7 +312,13 @@ void tandem_widget(uint64_t key, const uint8_t *bytes, uint64_t len, const uint8
     }
     CGFloat h = MIN(height, c.intrinsicContentSize.height);
     if (h <= 0 || [c isKindOfClass:TandemNavigation.class] || [w.spec hasPrefix:@"icon\n"]) h = height;
-    c.frame = NSMakeRect(x-NSMinX(clip), y-NSMinY(clip)+round((height-h)/2), width,h);
+    NSRect frame = NSMakeRect(x-NSMinX(clip), y-NSMinY(clip)+round((height-h)/2), width,h);
+    if ([c isKindOfClass:TandemSearchField.class]) {
+        TandemSearchField *search = (id)c;
+        BOOL resized = !NSEqualRects(search.searchSlot, frame);
+        search.searchSlot = frame;
+        if (resized || !search.currentEditor) [search layoutFocused:search.currentEditor != nil animated:NO];
+    } else c.frame = frame;
     if ([c isKindOfClass:TandemNavigation.class]) [(TandemNavigation *)c fitViewport:NSMakeSize(width,height)];
 }
 

@@ -9,6 +9,7 @@
 #include <sys/ioctl.h>
 #include <sys/un.h>
 #include <unistd.h>
+#include "proxy_exceptions.h"
 
 static volatile sig_atomic_t stopping;
 static void stop(int signo) { (void)signo; stopping=1; }

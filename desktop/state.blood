@@ -120,6 +120,9 @@ pub enum Msg {
     Trial
     CopyServer
     FilterTraffic(str)
+    SearchTraffic(ui.FieldChange)
+    ClearTrafficSearch
+    FollowTraffic
     TrafficPage(u64)
     LoadTraffic
     ClearTraffic
@@ -181,6 +184,7 @@ pub struct AppState {
     pub peers_error: Option<str> = .None
     pub domains: DomainBoard = DomainBoard {}
     pub system_domains: ResolutionStatus = .Checking
+    pub proxy_conflict: bool = false
     pub server: ServerSettings = ServerSettings {}
     pub traffic: TrafficBoard = TrafficBoard {}
     pub last_check_card: Option<str> = .None
@@ -238,7 +242,7 @@ pub fn reduce(mut s: AppState, move msg: Msg, mut _cmds: ui.Cmds<Msg>) {
         }
         .Domain(event) => update_domain(mut s, move event)
         .AuthorizeDomains => {
-            if (std.os.macos() || std.os.windows()) && s.account.is_some() && s.system_domains is .Off {
+            if (std.os.macos() || std.os.windows()) && s.account.is_some() && (s.system_domains is .Off || (std.os.macos() && s.proxy_conflict)) {
                 s.notice = .None
                 s.pending = .SetupNetwork
             }
@@ -288,9 +292,16 @@ pub fn reduce(mut s: AppState, move msg: Msg, mut _cmds: ui.Cmds<Msg>) {
             }
         }
         .CopyServer => { if !s.server.saved.is_empty() { s.pending = .CopyServer } }
-        .FilterTraffic(route) => { s.traffic.filter = move route; s.traffic.page = 0 }
-        .TrafficPage(n) => { if n < traffic_pages(s.traffic) { s.traffic.page = n } }
-        .LoadTraffic => { if s.nav is .Traffic { s.loading = .Some(.Traffic) } }
+        .FilterTraffic(route) => { s.traffic.filter = move route; traffic_page(mut s.traffic, 0) }
+        .SearchTraffic(change) => {
+            let before = s.traffic.search.value.clone()
+            let _ = s.traffic.search.apply_change(change)
+            if before != s.traffic.search.value { traffic_page(mut s.traffic, 0) }
+        }
+        .ClearTrafficSearch => { s.traffic.search.set(""); traffic_page(mut s.traffic, 0) }
+        .FollowTraffic => traffic_page(mut s.traffic, 0)
+        .TrafficPage(n) => { if n < traffic_pages(traffic_matches(s).len()) { traffic_page(mut s.traffic, n) } }
+        .LoadTraffic => { if s.nav is .Traffic && s.account.is_some() && s.loading.is_none() && s.modal is .None { s.loading = .Some(.Traffic) } }
         .ClearTraffic => { s.modal = .ClearTraffic }
         .ConfirmClearTraffic => {
             if s.modal is .ClearTraffic {

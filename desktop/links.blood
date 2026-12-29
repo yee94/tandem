@@ -23,6 +23,7 @@ pub enum LinkPhase {
 
 pub struct LinkJob {
     pub system_domains: ResolutionStatus = .Checking
+    pub proxy_conflict: bool = false
     pub active: bool = false
     pub peer: str = ""
     pub host: str = ""
@@ -79,6 +80,7 @@ priv fn link_output(mut job: LinkJob, chunk: str) {
     for i in 0..(lines.len()-1) {
         let line = lines[i].trim()
         if line == "ready" { job.phase = .Ready }
+        else if line == "proxy-conflict" || line == "proxy-clear" { job.proxy_conflict = line == "proxy-conflict" }
         else if line == "system-ready" || line == "system-partial" || line == "system-off" {
             job.system_domains = if line == "system-ready" { .Ready } else if line == "system-partial" { .Partial } else { .Off }
         }
@@ -120,6 +122,7 @@ priv fn sync_link(move current: Option<std.sys.IoChild>, mut job: LinkJob, cli: 
     }
     job.active = false
     job.system_domains = .Checking
+    job.proxy_conflict = false
     job.route_key = ""
     job.phase = .Idle
     .None

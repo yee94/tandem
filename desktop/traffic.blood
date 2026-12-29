@@ -18,6 +18,11 @@ pub struct TrafficItem {
 pub struct TrafficBoard {
     pub rows: Vec<TrafficItem> = []
     pub filter: str = "all"
+    pub search: ui.TextField = ui.TextField {}
+    pub scrolled: bool = false
+    pub scroll_id: u64 = 0
+    pub latest: Option<Vec<TrafficItem>> = .None
+    pub loaded: bool = false
     pub page: u64 = 0
     pub problem: str = ""
 }
@@ -112,11 +117,61 @@ priv fn parse_traffic(text: str) -> Option<Vec<TrafficItem>> needs { std.sys.Clo
     .Some(move rows)
 }
 
-priv fn traffic_matches(b: TrafficBoard) -> Vec<TrafficItem> {
-    b.rows.filter { r => b.filter == "all" || b.filter == r.route || (b.filter == "failed" && !r.ok) }
+priv fn traffic_matches(s: AppState) -> Vec<TrafficItem> {
+    let b = s.traffic
+    let cat = i18n.catalog(s.locale)
+    let tr = cat.traffic
+    let query = std.text.lower(b.search.value.trim())
+    b.rows.filter { r =>
+        if b.filter != "all" && b.filter != r.route && !(b.filter == "failed" && !r.ok) { return false }
+        if query.is_empty() { return true }
+        let outcome = if r.ok { tr.result_ok } else { tr.result_failed }
+        let addr = traffic_address(r, s.locale)
+        let fields = "${r.local_time} ${traffic_kind(r.kind_key, s.locale)} ${route_title(r.route, s.locale)} ${r.route} $outcome ${r.machine} $addr"
+        if std.text.lower(fields).contains(query) { return true }
+        if traffic_device(s, r.machine) is .Some(card) {
+            return std.text.lower(card.host).contains(query) || (is_local_card(s.identity, card.raw) && std.text.lower(cat.common.local_device).contains(query))
+        }
+        false
+    }
 }
 
-priv fn traffic_pages(b: TrafficBoard) -> u64 { (traffic_matches(b).len() + TRAFFIC_PAGE - 1) / TRAFFIC_PAGE }
+priv fn traffic_pages(count: u64) -> u64 { (count + TRAFFIC_PAGE - 1) / TRAFFIC_PAGE }
+
+priv fn traffic_locked(b: TrafficBoard) -> bool { b.scrolled || b.page != 0 }
+
+priv fn traffic_scroll_key(b: TrafficBoard) -> str {
+    if b.scroll_id == 0 { "scroll" } else { "scroll-${b.scroll_id}" }
+}
+
+priv fn resume_traffic(mut b: TrafficBoard) {
+    if !traffic_locked(b) && move b.latest.take() is .Some(rows) { b.rows = move rows }
+}
+
+priv fn traffic_page(mut b: TrafficBoard, page: u64) {
+    if b.scrolled || b.page != page { b.scroll_id += 1 }
+    b.scrolled = false
+    b.page = page
+    resume_traffic(mut b)
+}
+
+priv fn sync_traffic_scroll(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: AppState) -> bool {
+    if !(s.nav is .Traffic) || s.account.is_none() || !(s.modal is .None) { return false }
+    let .Some(ix) = r.find_slot(ui.app.MAIN) else { return false }
+    let .Some(slot) = r.take_slot(ix) else { return false }
+    defer r.restore_slot(ix, move slot)
+    update_traffic_scroll(slot.session.scene, mut s.traffic)
+}
+
+priv fn update_traffic_scroll(scene: ui.Scene<Msg>, mut b: TrafficBoard) -> bool {
+    let key = ui.key("root").child("ws_root").child("ws_main").child("traffic").child(traffic_scroll_key(b))
+    if scene.rect_of(key).is_none() { return false }
+    let scrolled = scene.scroll_of(key) > 0.0
+    if scrolled == b.scrolled { return false }
+    b.scrolled = scrolled
+    resume_traffic(mut b)
+    true
+}
 
 priv fn load_traffic(mut s: AppState, clear: bool) needs { std.sys.Process, std.sys.Clock, std.sys.Env } {
     let .Some(path) = s.cli_path else { return }
@@ -129,10 +184,18 @@ priv fn apply_traffic(mut s: AppState, move result: std.Result<str, CliError>, c
     let tr = i18n.catalog(s.locale).traffic
     match move result {
         .Ok(text) => {
-            let .Some(rows) = parse_traffic(text) else { s.traffic = TrafficBoard { problem: tr.err_format }; return }
-            s.traffic = TrafficBoard { rows: move rows, filter: if clear { "all" } else { s.traffic.filter.clone() } }
+            let .Some(rows) = parse_traffic(text) else { s.traffic.problem = tr.err_format; return }
+            if clear { s.traffic = TrafficBoard {} }
+            s.traffic.loaded = true
+            s.traffic.problem = ""
+            if traffic_locked(s.traffic) { s.traffic.latest = .Some(move rows) }
+            else { s.traffic.rows = move rows }
         }
-        .Err(_) => s.traffic = TrafficBoard { problem: tr.err_read_or_clear }
+        .Err(_) => {
+            if clear {
+                s.notice = .Some(Notice { tone: .Warn, title: tr.clear_failed_title, detail: tr.clear_failed_detail })
+            } else { s.traffic.problem = tr.err_read }
+        }
     }
 }
 
@@ -159,7 +222,7 @@ priv fn draw_traffic(s: AppState, t: shadcn.Theme, sc: SemanticColors, mut v: ui
     let cat = i18n.catalog(s.locale)
     let tr = cat.traffic
     let b = s.traffic
-    let rows = traffic_matches(b)
+    let rows = traffic_matches(s)
     let compact = v.width() < 916.0
     let pad: f32 = if compact { 16.0 } else { 26.0 }
     let up: u64 = 0
@@ -173,12 +236,19 @@ priv fn draw_traffic(s: AppState, t: shadcn.Theme, sc: SemanticColors, mut v: ui
     })
     v.col("traffic", ui.Box { w: .Fill, h: .Fill, style: page_st }) { mut v =>
         v.row("toolbar", ui.Box { h: .Fixed { pt: 72.0 }, align: .Center, gap: 10.0, pad: ui.Insets { top: 6.0 } }) { mut v =>
-            shadcn.para(mut v, "title", tr.title, t, 23.0, ui.FACE_SEMIBOLD, t.foreground)
+            shadcn.text(mut v, "title", tr.title, t, 23.0, ui.FACE_SEMIBOLD, t.foreground)
+            v.col("find", ui.Box { w: .Fill, h: .Hug, align: .End }) { mut v =>
+                toolbar_search(mut v, b.search, cat.domains.search_placeholder, cat.domains.clear_search, if compact { 160.0 } else { 220.0 }, t, sc, .ClearTrafficSearch, |move c| Msg.SearchTraffic(move c))
+            }
             shadcn.button(mut v, "clear", tr.clear_log_button, shadcn.ButtonProps { variant: .Ghost, icon: "trash", disabled: b.rows.is_empty() && b.problem.is_empty() }, t, .ClearTraffic)
-            shadcn.button(mut v, "refresh", cat.common.refresh, shadcn.ButtonProps { variant: .Secondary, icon: "arrow.clockwise" }, t, .LoadTraffic)
+            if traffic_locked(b) {
+                shadcn.button(mut v, "latest", tr.back_to_latest, shadcn.ButtonProps { icon: "arrow.up" }, t, .FollowTraffic)
+            } else {
+                shadcn.button(mut v, "refresh", cat.common.refresh, shadcn.ButtonProps { variant: .Secondary, icon: "arrow.clockwise" }, t, .LoadTraffic)
+            }
         }
         if s.native_controls { v.spacer("native", .Fill, .Fixed { pt: 44.0 }) }
-        v.scroll("scroll", ui.Box.fill()) { mut v =>
+        v.scroll(traffic_scroll_key(b), ui.Box.fill()) { mut v =>
             v.col("body", ui.Box { h: .Hug, gap: 14.0, pad: ui.Insets.xy(0.0, 12.0) }) { mut v =>
                 if !s.native_controls {
                     v.row("routes", ui.Box { w: .Hug, h: .Hug, gap: if compact { 4.0 } else { 8.0 }, align: .Center }) { mut v =>
@@ -193,7 +263,9 @@ priv fn draw_traffic(s: AppState, t: shadcn.Theme, sc: SemanticColors, mut v: ui
                 })
                 v.col("table", ui.Box { h: .Hug, style: panel }) { mut v =>
                     v.row("usage", ui.Box { h: .Fixed { pt: 44.0 }, align: .Center, gap: 8.0, pad: ui.Insets.xy(6.0, 0.0) }) { mut v =>
-                        shadcn.para(mut v, "count", i18n.fmt1(tr.count_records, "count", "${rows.len()}"), t, 14.5, ui.FACE_SEMIBOLD, t.foreground)
+                        let stale = !b.problem.is_empty() && !rows.is_empty()
+                        let count = if stale { i18n.fmt1(tr.count_records_stale, "count", "${rows.len()}") } else { i18n.fmt1(tr.count_records, "count", "${rows.len()}") }
+                        shadcn.para(mut v, "count", count, t, 14.5, ui.FACE_SEMIBOLD, if stale { sc.warn } else { t.foreground })
                         shadcn.icon(mut v, "upload", "arrow.up", 13.5, t.primary)
                         let up_st = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_MONO), color: .Some(t.foreground) })
                         shadcn.line(mut v, "up", transfer_size(up), ui.Font.sized(13.0, ui.FACE_MONO), up_st)
@@ -203,7 +275,7 @@ priv fn draw_traffic(s: AppState, t: shadcn.Theme, sc: SemanticColors, mut v: ui
                     }
                     shadcn.separator(mut v, "usage_rule", t)
                     if rows.is_empty() {
-                        let msg = if s.loading.is_some() { tr.loading } else if !b.problem.is_empty() { b.problem.clone() } else if b.filter == "all" { tr.empty_all } else { i18n.fmt1(tr.empty_filtered, "route", route_title(b.filter, s.locale)) }
+                        let msg = if !b.problem.is_empty() { b.problem.clone() } else if !b.loaded && s.loading.is_some() { tr.loading } else if !b.search.value.trim().is_empty() { tr.empty_search } else if b.filter == "all" { tr.empty_all } else { i18n.fmt1(tr.empty_filtered, "route", route_title(b.filter, s.locale)) }
                         v.row("empty", ui.Box { h: .Fixed { pt: 104.0 }, align: .Center, justify: .Center }) { mut v =>
                             shadcn.text(mut v, "message", msg, t, 13.5, ui.FACE_MEDIUM, t.muted_foreground)
                         }
@@ -220,7 +292,7 @@ priv fn draw_traffic(s: AppState, t: shadcn.Theme, sc: SemanticColors, mut v: ui
                 }
                 v.row("footer", ui.Box { h: .Hug, gap: 8.0, align: .Center, pad: ui.Insets.xy(6.0, 0.0) }) { mut v =>
                     shadcn.para(mut v, "scope", tr.retention_scope, t, 12.0, ui.FACE_REGULAR, t.muted_foreground)
-                    let pages = traffic_pages(b)
+                    let pages = traffic_pages(rows.len())
                     if pages > 1 {
                         let prev = if b.page > 0 { b.page - 1 } else { 0u64 }
                         shadcn.button(mut v, "prev", cat.common.prev_page, shadcn.ButtonProps { variant: .Ghost, size: .IconXs, icon: "chevron.left", disabled: b.page == 0 }, t, .TrafficPage(prev))

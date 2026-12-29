@@ -7,6 +7,35 @@ priv fn needs_domain_unlock(problem: str) -> bool {
     false
 }
 
+priv fn toolbar_search(mut v: ui.View<Msg>, field: ui.TextField, placeholder: str, clear_label: str, max_w: f32, t: shadcn.Theme, sc: SemanticColors, clear: Msg, send: |move ui.FieldChange| -> Msg) {
+    if t.appkit {
+        v.row("search", ui.Box { w: .Fill, max_w, h: .Fixed { pt: 36.0 } }) { mut v =>
+            shadcn.native_control(mut v, "query", "search", "", placeholder, false, .Fill, 36.0, send(ui.FieldChange { operation: .Select, selection: field.selection }))
+        }
+        return
+    }
+    let search = v.style(ui.Style {
+        focus_for: v.scope_id().child("search").child("query")
+        pad: ui.Insets { left: 13.0, right: 8.0 }
+        ..control_style(sc.input_fill)
+    })
+    v.row("search", ui.Box { w: .Fill, max_w, h: .Fixed { pt: 36.0 }, align: .Center, gap: 7.0, style: search }) { mut v =>
+        shadcn.icon(mut v, "glass", "magnifyingglass", 14.0, t.muted_foreground)
+        let font = t.font(13.0, ui.FACE_REGULAR)
+        let text = v.style(ui.Style {
+            font
+            bg: .Some(ui.Color.clear())
+            pad: ui.Insets.all(0.0)
+            color: .Some(if field.value.is_empty() { t.muted_foreground } else { t.foreground })
+            caret_ink: .Some(t.primary)
+        })
+        v.text_field("query", placeholder, field, ui.FieldSpec { w: .Fill, h: .Fixed { pt: 32.0 }, font: .Some(font), style: text }, send)
+        if !field.value.is_empty() {
+            shadcn.button(mut v, "clear", clear_label, shadcn.ButtonProps { size: .IconXs, variant: .Ghost, icon: "xmark.circle.fill" }, t, clear.clone())
+        }
+    }
+}
+
 priv fn draw_domains(s: AppState, t: shadcn.Theme, sc: SemanticColors, mut v: ui.View<Msg>) {
     let cat = i18n.catalog(s.locale)
     let dom = cat.domains
@@ -27,32 +56,8 @@ priv fn draw_domains(s: AppState, t: shadcn.Theme, sc: SemanticColors, mut v: ui
         v.row("toolbar", ui.Box { h: .Fixed { pt: 72.0 }, align: .Center, gap: if compact { 8.0 } else { 12.0 }, pad: ui.Insets { top: 6.0 } }) { mut v =>
             shadcn.text(mut v, "title", if b.remote_only { dom.remote_services_title } else { dom.title }, t, 23.0, ui.FACE_SEMIBOLD, t.foreground)
             v.col("find", ui.Box { w: .Fill, h: .Hug, align: .End }) { mut v =>
-                if t.appkit && !b.rows.is_empty() {
-                    v.row("search", ui.Box { w: .Fill, max_w: search_max_w, h: .Fixed { pt: 36.0 } }) { mut v =>
-                        shadcn.native_control(mut v, "query", "search", "", dom.search_placeholder, false, .Fill, 36.0, .Domain(.Search(ui.FieldChange { operation: .Select, selection: b.search.selection })))
-                    }
-                } else if !b.rows.is_empty() {
-                    let search = v.style(ui.Style {
-                        focus_for: v.scope_id().child("search").child("query")
-                        pad: ui.Insets { left: 13.0, right: 8.0 }
-                        ..control_style(sc.input_fill)
-                    })
-                    v.row("search", ui.Box { w: .Fill, max_w: search_max_w, h: .Fixed { pt: 36.0 }, align: .Center, gap: 7.0, style: search }) { mut v =>
-                        shadcn.icon(mut v, "glass", "magnifyingglass", 14.0, t.muted_foreground)
-                        let font = t.font(13.0, ui.FACE_REGULAR)
-                        let text = v.style(ui.Style {
-                            font
-                            bg: .Some(ui.Color.clear())
-                            pad: ui.Insets.all(0.0)
-                            color: .Some(if b.search.value.is_empty() { t.muted_foreground } else { t.foreground })
-                            caret_ink: .Some(t.primary)
-                        })
-                        v.text_field("query", dom.search_placeholder, b.search,
-                            ui.FieldSpec { w: .Fill, h: .Fixed { pt: 32.0 }, font: .Some(font), style: text }, |move c| Msg.Domain(.Search(move c)))
-                        if !b.search.value.is_empty() {
-                            shadcn.button(mut v, "clear", dom.clear_search, shadcn.ButtonProps { size: .IconXs, variant: .Ghost, icon: "xmark.circle.fill" }, t, .Domain(.ClearSearch))
-                        }
-                    }
+                if !b.rows.is_empty() {
+                    toolbar_search(mut v, b.search, dom.search_placeholder, dom.clear_search, search_max_w, t, sc, .Domain(.ClearSearch), |move c| Msg.Domain(.Search(move c)))
                 }
             }
             if b.remote_only {

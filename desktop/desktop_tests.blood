@@ -512,6 +512,26 @@ test "home offers authorization only when system resolution reports off" {
     }
 }
 
+test "a proxy conflict is repairable independently of port conflicts" {
+    if !std.os.macos() { return }
+    let job=LinkJob {}
+    link_output(mut job,"system-partial\nproxy-con")
+    assert !job.proxy_conflict
+    link_output(mut job,"flict\n")
+    assert job.proxy_conflict && job.system_domains is .Partial
+    let s=AppState { account:.Some("studio"), cli_path:.Some("/tandem"), system_domains:job.system_domains, proxy_conflict:job.proxy_conflict, pending:.None }
+    let scene=ui.Scene.open<Msg>(1280u64,740.0,580.0)
+    let sh=ui.FakeShell {}
+    let _=scene.step_outline_with(s,mut sh,ui.OutlineText {},draw_app)
+    let heading=ui.key("root").child("ws_root").child("ws_main").child("dev_page").child("dev_toolbar").child("dev_tb_l")
+    assert scene.rect_of(heading.child("partial")).is_some()
+    assert scene.rect_of(heading.child("repair_proxy")).is_some()
+    scene.input_with(mut s,.Activate { id:heading.child("repair_proxy") },draw_app,workspace_input)
+    assert take_pending(mut s) is .SetupNetwork
+    link_output(mut job,"proxy-clear\n")
+    assert !job.proxy_conflict && job.system_domains is .Partial
+}
+
 test "domain headers align with data and the search field filters and clears at both widths" {
     let page = ui.key("root").child("ws_root").child("ws_main").child("domains")
     let search = page.child("toolbar").child("find").child("search")

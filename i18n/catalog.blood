@@ -112,6 +112,7 @@ pub struct DeviceStrings {
     pub checking_system_dns: str
     pub system_dns_partial: str
     pub authorize_system_dns: str
+    pub repair_proxy_conflict: str
     pub system_dns_not_enabled_title: str
     pub system_dns_win_detail: str
     pub system_dns_mac_detail: str
@@ -272,8 +273,11 @@ pub struct TrafficStrings {
     pub addr_relay: str
     pub addr_ip: str
     pub count_records: str
+    pub count_records_stale: str
+    pub back_to_latest: str
     pub loading: str
     pub empty_all: str
+    pub empty_search: str
     pub empty_filtered: str
     pub retention_scope: str
     pub col_time: str
@@ -286,6 +290,9 @@ pub struct TrafficStrings {
     pub result_ok: str
     pub result_failed: str
     pub err_format: str
+    pub err_read: str
+    pub clear_failed_title: str
+    pub clear_failed_detail: str
     pub err_read_or_clear: str
 }
 

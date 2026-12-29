@@ -50,7 +50,7 @@ priv fn collect_single_line_fields(move c: Catalog) -> Vec<str> {
         // devices
         c.devices.title, c.devices.refresh_button, c.devices.scanning, c.devices.empty_prompt,
         c.devices.peers_discovery_error, c.devices.checking_system_dns, c.devices.system_dns_partial,
-        c.devices.authorize_system_dns, c.devices.system_dns_not_enabled_title,
+        c.devices.authorize_system_dns, c.devices.repair_proxy_conflict, c.devices.system_dns_not_enabled_title,
         c.devices.system_dns_win_detail, c.devices.system_dns_mac_detail, c.devices.check_code_pill,
         c.devices.access_button, c.devices.connect_desktop, c.devices.disconnect_desktop,
         c.devices.cancel_connect, c.devices.revoke_offline, c.devices.remove_from_account,
@@ -108,10 +108,12 @@ priv fn collect_single_line_fields(move c: Catalog) -> Vec<str> {
         c.traffic.kind_pair, c.traffic.kind_forget, c.traffic.kind_desktop, c.traffic.kind_leave,
         c.traffic.kind_status, c.traffic.kind_transfer, c.traffic.kind_unknown,
         c.traffic.addr_to_local, c.traffic.addr_direct, c.traffic.addr_relay, c.traffic.addr_ip,
-        c.traffic.count_records, c.traffic.loading, c.traffic.empty_all, c.traffic.empty_filtered,
+        c.traffic.count_records, c.traffic.count_records_stale, c.traffic.back_to_latest,
+        c.traffic.loading, c.traffic.empty_all, c.traffic.empty_search, c.traffic.empty_filtered,
         c.traffic.retention_scope, c.traffic.col_time, c.traffic.col_kind, c.traffic.col_route,
         c.traffic.col_bytes, c.traffic.col_elapsed, c.traffic.col_speed, c.traffic.col_result,
         c.traffic.result_ok, c.traffic.result_failed, c.traffic.err_format,
+        c.traffic.err_read, c.traffic.clear_failed_title, c.traffic.clear_failed_detail,
         c.traffic.err_read_or_clear,
         // identity
         c.identity.title, c.identity.public_card_heading, c.identity.public_card_modal_title,
@@ -389,6 +391,7 @@ test "all 5 catalogs are 100% complete, placeholder-consistent, layout-safe, and
         assert c.domains.err_domain_taken.contains("{service}")
 
         assert c.traffic.count_records.contains("{count}")
+        assert c.traffic.count_records_stale.contains("{count}")
         assert c.traffic.empty_filtered.contains("{route}")
 
         assert c.settings.language_system_with_detected.contains("{name}")

@@ -7,7 +7,7 @@ Package {
         symbols: ["td_screen_open", "td_screen_pump", "td_screen_take", "td_screen_apply", "td_screen_resize", "td_screen_close",
             "sodium_init", "randombytes_buf", "sodium_memzero", "crypto_sign_seed_keypair", "crypto_sign_detached", "crypto_sign_verify_detached", "crypto_core_ed25519_is_valid_point", "crypto_generichash", "crypto_sign_ed25519_pk_to_curve25519", "crypto_sign_ed25519_sk_to_curve25519", "crypto_box_seal", "crypto_box_seal_open", "tandem_private_dir", "tandem_private_file", "GetSystemDirectoryW",
             "tandem_ipv6", "tandem_service_ports", "crypto_kx_keypair", "crypto_kx_client_session_keys", "crypto_kx_server_session_keys",
-            "td_dns", "td_loopback", "td_trusted", "td_send_fd", "td_take_fd", "td_stopping", "td_setup", "td_windows_policy",
+            "td_dns", "td_proxy_sync", "td_proxy_conflict", "td_loopback", "td_trusted", "td_send_fd", "td_take_fd", "td_stopping", "td_setup", "td_windows_policy",
             "crypto_aead_xchacha20poly1305_ietf_encrypt", "crypto_aead_xchacha20poly1305_ietf_decrypt"]
         windows: Link { c_sources: ["windows.c", "ipv6.c", "services.c"], libs: ["libsodium", "advapi32", "bcrypt", "iphlpapi", "ws2_32"], lib_dirs: ["native"] }
         macos: Link { c_sources: ["ipv6.c", "system.m"], frameworks: ["Foundation", "SystemConfiguration", "Security"], libs: ["sodium", "screen"], lib_dirs: ["native"] }

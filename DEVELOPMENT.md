@@ -19,7 +19,7 @@
 
 桌面端登录后启动 `tandem link up --attached`。无桌面环境使用 `tandem link up`。`cli/host.blood` 维护同账号目录和连接进程，`cli/gateway.blood` 根据 SOCKS5 请求选择设备，`cli/link_mux.blood` 在同一条加密通道中按流选择端口。详见 [TDP2](transport/README.md#设备域名与端口)。
 
-默认入口是 `127.0.0.1:17890`。Mac 的设备访问链接使用默认浏览器打开。桌面应用不会修改系统代理、路由、全局 DNS 或 `hosts`。`domain.preview` 仅验证自定义 URL 重写。设备域名转发独立于 RPC 开关和自定义规则。
+默认入口是 `127.0.0.1:17890`。Mac 的设备访问链接使用默认浏览器打开。macOS 网络助手按系统解析的实际发布名单维护本机手动代理的 `ExceptionsList`，在同一笔系统配置事务中记录新增条目，断开和重启时清理。`scripts/proxy-test.m` 使用隔离配置验证合并与撤销。路由、全局 DNS、`hosts` 和第三方代理配置文件保持不变。`domain.preview` 仅验证自定义 URL 重写。设备域名转发独立于 RPC 开关和自定义规则。
 
 `sh scripts/test.sh` 包含 `python3 relay/access.py`。测试使用临时账号和不同主机名，检查跨端口访问、错误主机、未监听端口、并行映射以及撤销后断开活动流。macOS 图形会话还可用独立的 WebKit 测试程序验证代理访问。
 

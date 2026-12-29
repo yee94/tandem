@@ -54,6 +54,9 @@ priv fn window_spec(theme: ui.tokens.Theme) -> ui.app.WindowSpec {
 priv fn declare_window(s: AppState, mut sh: ui.app.Shell<ui.app.Main, Msg>) {
     sh.window_with(ui.app.MAIN, WINDOW_TITLE, window_spec(s.theme))
     if s.loading.is_some() { sh.every("tab_io", std.time.Duration { ns: 32_000_000 }, .Noop) }
+    if s.account.is_some() && s.nav is .Traffic && s.modal is .None {
+        sh.every("traffic", std.time.Duration { ns: 1_000_000_000 }, .LoadTraffic)
+    }
     if s.account.is_some() { sh.every("presence", std.time.Duration { ns: if s.presence.probing.is_empty() { 3000000000 } else { 400000000 } }, .Noop) }
     if s.remote_desktop.active { sh.every("link_io", std.time.Duration { ns: 250000000 }, .Noop) }
     if std.os.macos() && (s.menu_enabled || s.nav is .Settings) { sh.every("menu", std.time.Duration { ns: 1_000_000_000 }, .Noop) }
@@ -418,7 +421,8 @@ priv fn run_desktop() -> u8 needs { ui.WindowHost, std.sys.Process, std.sys.Fs, 
             state.loading = .None
         }
         let starting = state.loading.is_some() && tab_load.child.is_none()
-        let changed = tick_tab(mut tab_load, mut state) || starting
+        let scroll_changed = sync_traffic_scroll(mut r, mut state)
+        let changed = tick_tab(mut tab_load, mut state) || starting || scroll_changed
         if flush_pending(mut r, mut state) { changed = true }
         if logging_out && state.account.is_none() {
             if move probe.take() is .Some(child) { child.abort() }
@@ -461,6 +465,7 @@ priv fn run_desktop() -> u8 needs { ui.WindowHost, std.sys.Process, std.sys.Fs, 
             hosts = sync_link(move hosts, mut hosting, cli, state.locale)
         }
         if hosting.system_domains != state.system_domains { state.system_domains = hosting.system_domains; changed = true }
+        if hosting.proxy_conflict != state.proxy_conflict { state.proxy_conflict = hosting.proxy_conflict; changed = true }
         if offer_permission_guide(mut state, guide_seen) {
             guide_seen = true
             if guide_marker is .Some(path) { let _ = try std.sys.write_text(path, "seen") }
