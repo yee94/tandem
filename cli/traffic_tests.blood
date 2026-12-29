@@ -1,0 +1,29 @@
+namespace tandem
+
+test "curl metrics distinguish loopback, explicit proxy and verified direct transport" {
+    let sample = transfer_metrics("370|138|127.0.0.1|0|end")
+    assert sample.up == 370 && sample.down == 138 && sample.route == "loopback"
+    assert transfer_metrics("1|2|127.0.0.1|1|end").route == "proxy"
+    assert transfer_metrics("1|2|169.254.1.2|0|end").route == "lan"
+    assert transfer_metrics("1|2|192.0.2.1|0|end").route == "direct"
+    assert transfer_metrics("1|2|192.0.2.1||end").route == "unknown"
+    assert transfer_metrics("0|0||0|end").route == "unknown"
+    assert transfer_metrics("garbage").route == "unknown"
+}
+
+test "traffic is bounded, metadata only, and consent checks are not relay sessions" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("tdlog")?
+        defer tmp.close_quiet()
+        let root = tmp.path()
+        let sample = transfer_metrics("452|141|192.0.2.1|0|end")
+        for i in 0..130u64 { record_transfer(root, "relay:private-account", 1800000000000000000, sample, i, i != 129)? }
+        let rows = traffic_rows(root)?
+        assert rows.len() == 128
+        assert rows[0] == "1800000000 status direct 452 141 129 failed"
+        assert rows[127] == "1800000000 status direct 452 141 2 ok"
+        assert secure_file(std.sys.Fs.stat("$root/traffic")?)
+        logout(root)?
+        assert traffic_rows(root)?.is_empty()
+    }
+}

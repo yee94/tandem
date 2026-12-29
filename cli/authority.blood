@@ -32,7 +32,9 @@ priv fn admin(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.
     let lock = lock_store(root)?
     defer { std.sys.Fs.close(move lock) ?? () }
     let cmd = args.get_cloned(1) ?? ""
-    if cmd == "init" && args.len() == 2 {
+    if cmd == "init" && (args.len() == 2 || args.len() == 3) {
+        let url = args.get_cloned(2) ?? ""
+        if args.len() == 3 && (!url.starts_with("https://") || !valid_url(url)) { return error("请填写账号服务的完整 HTTPS 地址。") }
         let seed = read_seed(root)?
         defer Sodium.clear(mut seed)
         let pk = Vec.filled<u8>(32, 0)
@@ -40,12 +42,13 @@ priv fn admin(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.
         defer Sodium.clear(mut sk)
         if Sodium.derive(mut pk, mut sk, seed) != 0 { fail refused() }
         if !std.sys.Fs.exists("$root/accounts")? { std.sys.write_text("$root/accounts", "")? }
-        return print_line(std.enc.hex_str(pk))?
+        let pin = std.enc.hex_str(pk)
+        return print_line(if url.is_empty() { pin } else { "$url $pin" })?
     }
     let rows = registry(root)?
     if cmd == "list" && args.len() == 2 { return print_line(std.text.join(rows, "\n"))? }
     if args.len() != 4 || !valid_account(args[2]) || !valid_card(args[3]) || !valid_key(args[3][4..68]) {
-        return error("用法：tandem server init | list | add ACCOUNT CARD | remove ACCOUNT CARD")
+        return error("用法：tandem server init [HTTPS_URL] | list | add ACCOUNT CARD | remove ACCOUNT CARD")
     }
     let row = "${args[2]} ${args[3]}"
     if cmd == "add" {

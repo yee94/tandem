@@ -426,6 +426,10 @@ priv fn draw_logged_out_screen(s: AppState, t: shadcn.Theme, sc: SemanticColors,
                             }
                         }
                     }
+                    v.row("login_help", ui.Box { h: .Hug, justify: .Center, align: .Center, gap: 12.0 }) { mut v =>
+                        help_link(mut v, "how", "如何获取登录信息", t, .JoinHelp)
+                        help_link(mut v, "host", "自己部署", t, .SelfHost)
+                    }
                 }
 
                 // 3. 单行极简本机配对卡条（无横线、无外框、无嵌套卡片）
@@ -525,6 +529,7 @@ priv fn draw_workspace_sidebar(s: AppState, t: shadcn.Theme, mut v: ui.View<Msg>
                     mut v, "nav_domains", "globe", "域名分配", "",
                     s.nav is .Domains, true, t, .SelectNav { tab: .Domains },
                 )
+                shadcn.sidebar_menu_button(mut v, "nav_traffic", "waveform.path.ecg", "流量", "", s.nav is .Traffic, true, t, .SelectNav { tab: .Traffic })
                 shadcn.sidebar_menu_button(
                     mut v,
                     "nav_identity",
@@ -536,6 +541,7 @@ priv fn draw_workspace_sidebar(s: AppState, t: shadcn.Theme, mut v: ui.View<Msg>
                     t,
                     .SelectNav { tab: .Identity },
                 )
+                shadcn.sidebar_menu_button(mut v, "nav_settings", "gearshape", "设置", "", s.nav is .Settings, true, t, .SelectNav { tab: .Settings })
             }
         }
     }
@@ -830,6 +836,8 @@ priv fn draw_logged_in_workspace(s: AppState, t: shadcn.Theme, sc: SemanticColor
             match s.nav {
                 .Devices => draw_devices_view(s, t, sc, mut v)
                 .Domains => draw_domains(s, t, sc, mut v)
+                .Traffic => draw_traffic(s, t, sc, mut v)
+                .Settings => draw_settings(s, t, sc, mut v)
                 .Identity => draw_identity_view(s, t, sc, mut v)
             }
         }
@@ -995,6 +1003,11 @@ priv fn draw_pair_drawer(s: AppState, t: shadcn.Theme, sc: SemanticColors, mut v
 priv fn draw_modals(s: AppState, t: shadcn.Theme, sc: SemanticColors, mut v: ui.View<Msg>) {
     draw_pair_drawer(s, t, sc, mut v)
     if s.account.is_some() { draw_domain_editor(s, t, sc, mut v) }
+    draw_server_modals(s, t, sc, mut v)
+    shadcn.alert_dialog(mut v, "clear_traffic", s.modal is .ClearTraffic, t, .CloseModal) { mut v =>
+        shadcn.dialog_header(mut v, "title", "清空流量日志？", "只会删除本机记录，已有配对和域名配置不受影响。", t)
+        shadcn.alert_dialog_footer(mut v, "actions", "取消", "清空", true, t, .CloseModal, .ConfirmClearTraffic)
+    }
 
     // 确认信任并配对
     let pair_open = s.modal is .ConfirmPair { .. }
@@ -1083,7 +1096,7 @@ priv fn draw_modals(s: AppState, t: shadcn.Theme, sc: SemanticColors, mut v: ui.
     // 确认退出登录
     let logout_open = s.modal is .ConfirmLogout
     shadcn.alert_dialog(mut v, "logout_confirm_dialog", logout_open, t, .CloseModal) { mut v =>
-        shadcn.dialog_header(mut v, "logout_hdr", "退出当前账号？", "将清空本机登录信息、配对清单和域名配置。", t)
+        shadcn.dialog_header(mut v, "logout_hdr", "退出当前账号？", "将清空本机登录信息、配对清单、域名配置和流量日志。", t)
         shadcn.dialog_footer(mut v, "logout_actions") { mut v =>
             shadcn.button(mut v, "cancel_logout", "取消", shadcn.ButtonProps { variant: .Ghost }, t, .CloseModal)
             shadcn.button(mut v, "submit_logout", "退出登录", shadcn.ButtonProps { variant: .Destructive }, t, .ConfirmLogoutSubmit)
@@ -1150,6 +1163,8 @@ pub fn draw_app(s: AppState, mut v: ui.View<Msg>) {
     v.stack("root", ui.Box { w: .Fill, h: .Fill, style: root_st }) { mut v =>
         if s.account.is_some() {
             draw_logged_in_workspace(s, t, sc, mut v)
+        } else if s.modal is .JoinHelp {
+            draw_logged_out_topbar(t, mut v)
         } else {
             draw_logged_out_screen(s, t, sc, mut v)
         }

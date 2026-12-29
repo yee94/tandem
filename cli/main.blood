@@ -36,22 +36,38 @@ priv fn run(args: Vec<str>, lab: bool) -> u8 needs { std.sys.Fs, std.sys.Stdio, 
     let op = args.get_cloned(0) ?? "help"
     if op == "help" || op == "--help" {
         let extras = if lab { " | demo | bench-account CARD" } else { "" }
-        return print_line("Tandem 0.1  •  identity | login URL PIN | whoami | logout | list | inbox | check CARD | pair CARD | forget CARD | desktop CARD | status CARD$extras\n${domain_help()}\n管理端  tandem server init | list | add ACCOUNT CARD | remove ACCOUNT CARD")?
+        return print_line("Tandem 0.1  •  identity | login URL PIN | settings | traffic [clear] | whoami | logout | list | inbox | check CARD | pair CARD | forget CARD | desktop CARD | status CARD$extras\n${domain_help()}\n管理端  tandem server init [HTTPS_URL] | list | add ACCOUNT CARD | remove ACCOUNT CARD")?
     }
     if op == "server" { return admin(args)? }
     if lab && op == "demo" && args.len() == 1 { return run_demo()? }
-    let simple = op == "identity" || op == "list" || op == "logout" || op == "whoami" || op == "inbox"
+    let simple = op == "identity" || op == "list" || op == "logout" || op == "whoami" || op == "inbox" || op == "settings" || op == "traffic"
     if !simple && op != "domain" && op != "pair" && op != "check" && op != "forget" && op != "desktop" && op != "login" && op != "status" && !(lab && op == "bench-account") { return error("未知命令，运行 tandem help。") }
     let card = args.get_cloned(1) ?? ""
     if op == "login" {
         if args.len() != 3 || !valid_url(args[1]) || !valid_key(args[2]) { return error("服务器地址或公钥无效。") }
+    } else if op == "traffic" {
+        if args.len() != 1 && !(args.len() == 2 && card == "clear") { return error("用法  tandem traffic [clear]") }
     } else if op != "domain" && ((simple && args.len() != 1) || (!simple && (args.len() != 2 || !valid_card(card)))) { return error("参数或配对卡无效。") }
     let .Some(home) = std.sys.Env.var("HOME") else { return error("无法定位用户目录。") }
     if !home.starts_with("/") { return error("用户目录无效。") }
     let root = std.path.join(home, ".tandem")
     let lock = lock_store(root)?
     defer { std.sys.Fs.close(move lock) ?? () }
-    if op == "logout" { logout(root)?; return print_line("已退出并清空本机配对。")? }
+    if op == "logout" { logout(root)?; return print_line("已退出并清空本机配对、域名与流量记录。")? }
+    if op == "settings" {
+        if !std.sys.Fs.exists("$root/login")? { return 0 }
+        let config = login_config(root)?
+        return print_line("${config.url} ${config.pin}")?
+    }
+    if op == "traffic" {
+        if card == "clear" {
+            if std.sys.Fs.exists("$root/traffic")? { std.sys.Fs.remove("$root/traffic")? }
+            return 0
+        }
+        if !std.sys.Fs.exists("$root/login")? { return error("请先登录账号。") }
+        for row in traffic_rows(root)? { let _ = print_line(row)? }
+        return 0
+    }
     let entries = peers(root)?
     if op == "list" {
         for entry in entries { let _ = print_line(entry)? }
@@ -75,13 +91,14 @@ priv fn run(args: Vec<str>, lab: bool) -> u8 needs { std.sys.Fs, std.sys.Stdio, 
     let mine = "td1.${std.enc.hex_str(pk)}.$host"
     if op == "identity" { return print_line(mine)? }
     if op == "login" {
-        let result = try query(args[1], args[2], mine, sk, "login", "-")
+        let result = try query(root, AccountServer { url: args[1].clone(), pin: args[2].clone() }, mine, sk, "login", "-")
         let .Ok(reply) = result else { return error("登录失败。请核对服务器、公钥和设备登记。") }
         let id = reply.account.clone()
         let config = "${args[1]} ${args[2]} $id"
         let previous = read_private("$root/login", 512) ?? []
         if !std.bytes.eq(previous, config) { logout(root)? }
         std.sys.write_text("$root/login", config)?
+        record_transfer(root, "login", reply.at, reply.sample, reply.micros, true) ?? ()
         return print_line(id)?
     }
     if !std.sys.Fs.exists("$root/login")? { return error("请先登录账号。") }

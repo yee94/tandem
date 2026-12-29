@@ -1,0 +1,44 @@
+namespace tandem_ui
+
+test "join guide actions return to one login input and self hosting opens the project guide" {
+    let s = AppState { pending: .None }
+    let cmds = ui.Cmds.new<Msg>()
+    reduce(mut s, .JoinHelp, mut cmds)
+    assert s.modal is .JoinHelp
+    reduce(mut s, .PasteLoginFromClipboard, mut cmds)
+    assert s.modal is .None && s.pending is .PasteIntoLoginField
+    reduce(mut s, .SelfHost, mut cmds)
+    assert s.pending is .OpenDeployment && s.modal is .None
+    assert DEPLOYMENT_URL == "https://github.com/yee94/tandem/blob/main/SELF_HOSTING.md"
+}
+
+test "server switch needs a valid combined line and explicit confirmation" {
+    let s = AppState { pending: .None, nav: .Settings, account: .Some("studio") }
+    let cmds = ui.Cmds.new<Msg>()
+    apply_paste_login_result(mut s, .Some("https://auth.example/account"))
+    reduce(mut s, .ApplyServer, mut cmds)
+    assert s.modal is .None
+    apply_paste_login_result(mut s, .Some("https://auth.example/account $SAMPLE_SERVER_PIN"))
+    reduce(mut s, .ApplyServer, mut cmds)
+    assert s.pending is .None && s.modal is .ChangeServer
+    reduce(mut s, .ConfirmServer, mut cmds)
+    assert s.pending == .ApplyServer { url: "https://auth.example/account", pin: SAMPLE_SERVER_PIN }
+}
+
+test "traffic has honest empty filters, timestamps, rates and explicit clear confirmation" {
+    let .Some(rows) = parse_traffic("86400 login direct 768 256 500000 ok\n86401 check unknown 0 0 0 failed") else { assert false; return }
+    assert transfer_time(rows[1].at) == "00:00:01"
+    assert transfer_speed(rows[0]) == "2.0 KiB/s"
+    assert transfer_speed(rows[1]) == "—"
+    assert parse_traffic("bad").is_none()
+    let s = AppState { pending: .None, nav: .Traffic, account: .Some("studio"), traffic: TrafficBoard { rows: move rows } }
+    let cmds = ui.Cmds.new<Msg>()
+    reduce(mut s, .FilterTraffic("relay"), mut cmds)
+    assert traffic_matches(s.traffic).is_empty()
+    reduce(mut s, .FilterTraffic("failed"), mut cmds)
+    assert traffic_matches(s.traffic).len() == 1
+    reduce(mut s, .ClearTraffic, mut cmds)
+    assert s.modal is .ClearTraffic && s.pending is .None
+    reduce(mut s, .ConfirmClearTraffic, mut cmds)
+    assert s.pending == .Traffic { clear: true }
+}

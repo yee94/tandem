@@ -47,6 +47,13 @@ priv fn flush_pending(
     let action = take_pending(mut s)
     match move action {
         .None => false
+        .CopyServer => {
+            let copied = false
+            let _ = r.with_window(ui.app.MAIN) { mut w => copied = w.clipboard_write(s.server.saved) }
+            s.server.copied = copied
+            if !copied { s.notice = .Some(Notice { tone: .Warn, title: "无法复制登录信息", detail: "请稍后重试。" }) }
+            true
+        }
         .CopyDomain { name } => {
             let ok = false
             let _ = r.with_window(ui.app.MAIN) { mut w => ok = w.clipboard_write(name) }

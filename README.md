@@ -4,6 +4,8 @@ Tandem 让同一台账号服务器上的同一账号设备互相发出配对邀�
 
 <img src="assets/svg/pair.svg" width="440" alt="两台设备配对">
 
+**第一次使用**　已有服务器时，点登录框下的「如何获取登录信息」，把本机配对卡发给管理员。收到一行登录信息后粘贴并核对。需要自建时，打开 [GitHub 部署指南 · For AI](SELF_HOSTING.md)，可直接复制部署指令给 AI 助手。
+
 macOS 使用 [bloodcn](https://github.com/dazacode/bloodcn) 的原生 shadcn 组件。窄化后的组件源码与许可在 `desktop/shadcn/`。应用标识与设备插画源文件为 `assets/app-icon.svg` 和 `assets/svg/pair.svg`，其余小图标来自 [Lucide](https://github.com/lucide-icons/lucide/tree/89204a69c8cfa63369fdf300cd89540144ec69be/icons)，许可见 `assets/svg/LICENSE`。窗口按主题加载随包 SVG，不依赖在线图片服务。
 
 ## 当前版本能做什么
@@ -56,7 +58,15 @@ build/tandem list
 build/tandem status "$OTHER_CARD"
 ```
 
-`list` 只列出本机记录，包含已发出的邀请。`status` 的 `ready` 表示服务端确认双方配对。`desktop CARD` 只在 Mac 上交给系统。「解除配对」或 `forget CARD` 清理本机记录并请求服务器撤销。离线时只清理本机并报告未完成。如果某设备丢失，管理员须运行 `build/tandem server remove studio "$CARD_A"`。`logout` 只清除当前客户端的登录配置和本机配对清单，保留设备身份。
+`list` 只列出本机记录，包含已发出的邀请。`status` 的 `ready` 表示服务端确认双方配对。`desktop CARD` 只在 Mac 上交给系统。「解除配对」或 `forget CARD` 清理本机记录并请求服务器撤销。离线时只清理本机并报告未完成。如果某设备丢失，管理员须运行 `build/tandem server remove studio "$CARD_A"`。`logout` 清除本机登录、配对、域名和流量日志，保留设备身份。
+
+## 服务器设置与流量
+
+「设置」和 `build/tandem settings` 可读取当前服务器的登录信息。地址和服务器公钥以空格分隔。管理员可用 `build/tandem server init "$URL"` 生成同一格式。切换前核对地址和指纹，验证新服务器成功后才会替换本机配置。
+
+「流量」或 `build/tandem traffic` 显示最近 128 次账号服务请求。只保存时间、操作类型、路径分类、上下行正文大小、耗时和结果。速率为双向正文总量除以单次请求耗时，包含客户端进程启动和连接时间。日志不包含请求正文、服务器地址、IP、账号名或密钥。可在界面或用 `build/tandem traffic clear` 清空。
+
+路径取自客户端实际连接。回环单列，链路本地地址标为局域网，客户端明确使用代理时标为代理，其余已确认无代理的请求标为直连。无法确认时显示未知。应用不能据此判断底层是否经过 VPN 或其他网关。中继筛选预留给设备数据中继，配对邀请不会被计为中继流量。
 
 ## 给一个服务分配域名
 

@@ -4,6 +4,7 @@ namespace tandem_ui
 @derive(Copy)
 pub struct Artwork {
     hero: ui.ImageId = ui.ImageId.none()
+    join: ui.ImageId = ui.ImageId.none()
     key: ui.ImageId = ui.ImageId.none()
     fingerprint: ui.ImageId = ui.ImageId.none()
     check: ui.ImageId = ui.ImageId.none()
@@ -27,7 +28,7 @@ priv fn raster(dir: str, name: str, dark: bool) -> Option<svg.Surface> needs { s
         if dark { "#69e4c6" } else { "#12836b" }
     } else if dark { "#8dd3ff" } else { "#2367a2" }
     let source = data.replace("currentColor", icon_tint)
-    if name == "pair" {
+    if name == "pair" || name == "join" {
         if dark {
             // 夜间将设备外壳调为深空灰，保留屏幕和连接线的蓝色。
             source = source.replace("#102c47", "#222a34").replace("#147be5", "#379eff")
@@ -35,6 +36,10 @@ priv fn raster(dir: str, name: str, dark: bool) -> Option<svg.Surface> needs { s
             source = source.replace("#e0effa", "#586473").replace("#94b5cf", "#343e4b").replace("#203f60", "#080e16")
             source = source.replace("#bad5e8", "#8995a4").replace("#b7cddb", "#6f849a").replace("#e1eef7", "#8c9bac")
             source = source.replace("#7e9bb4", "#394155").replace("#9bb3c9", "#485666").replace("#b0cbdf", "#697a8d")
+        }
+        if name == "join" {
+            if dark { source = source.replace("#12836b", "#43d4ba") }
+            return try svg.render(source, 880, 224)
         }
         return try svg.render(source, 1000, 400)
     }
@@ -57,6 +62,7 @@ priv fn attach_art(mut runner: ui.app.Runner<ui.app.Main, Msg>, dark: bool) -> A
     let dir = if base.ends_with("/Contents/MacOS") { "$base/../Resources/svg" } else { "$base/svg" }
     Artwork {
         hero: upload(mut runner, dir, "pair", dark)
+        join: upload(mut runner, dir, "join", dark)
         key: upload(mut runner, dir, "key-round", dark)
         fingerprint: upload(mut runner, dir, "fingerprint-pattern", dark)
         check: upload(mut runner, dir, "circle-check", dark)
@@ -74,7 +80,7 @@ pub fn artwork(mut v: ui.View<Msg>, key: str, w: f32, h: f32, id: ui.ImageId) {
 
 test "all bundled illustrations and icons render with transparency in both themes" {
     provide { std.sys.SystemFs } {
-        for name in ["pair", "key-round", "fingerprint-pattern", "circle-check", "user-round-check"] {
+        for name in ["pair", "join", "key-round", "fingerprint-pattern", "circle-check", "user-round-check"] {
             for dark in [true, false] {
                 let .Some(surf) = raster("assets/svg", name, dark) else { assert false; return }
                 assert surf.pixels.len() == surf.width * surf.height * 4

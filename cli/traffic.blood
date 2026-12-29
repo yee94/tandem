@@ -1,0 +1,57 @@
+namespace tandem
+
+// Keep only measured body byte counts and route metadata. Never store curl output.
+priv struct Transfer {
+    route: str = "unknown"
+    up: u64 = 0
+    down: u64 = 0
+}
+
+priv fn transfer_metrics(text: str) -> Transfer {
+    let f = text.split("|")
+    if f.len() != 5 || f[4] != "end" { return Transfer {} }
+    let up = std.num.parse_u64(f[0]) ?? 0
+    let down = std.num.parse_u64(f[1]) ?? 0
+    let ip = f[2]
+    // The local socket cannot identify a VPN or an upstream device relay.
+    let route = if f[3] == "1" { "proxy" }
+        else if ip.is_empty() { "unknown" }
+        else if ip == "::1" || ip.starts_with("127.") { "loopback" }
+        else if f[3] != "0" { "unknown" }
+        else if ip.starts_with("169.254.") || ip.starts_with("fe80:") { "lan" }
+        else { "direct" }
+    Transfer { route, up, down }
+}
+
+priv fn traffic_rows(root: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let file = "$root/traffic"
+    if !std.sys.Fs.exists(file)? { return [] }
+    let bytes = read_private(file, 16384)?
+    let rows = (std.text.from_utf8_slice(bytes) ?? "!").lines()
+    if rows.len() > 128 { fail refused() }
+    for row in rows {
+        let f = row.split(" ")
+        if f.len() != 7 || !(f[1] == "login" || f[1] == "inbox" || f[1] == "check" || f[1] == "pair" || f[1] == "forget" || f[1] == "desktop" || f[1] == "status") { fail refused() }
+        if !(f[2] == "direct" || f[2] == "lan" || f[2] == "loopback" || f[2] == "proxy" || f[2] == "unknown" || f[2] == "relay") { fail refused() }
+        if f[6] != "ok" && f[6] != "failed" { fail refused() }
+        for i in [0u64, 3u64, 4u64, 5u64] {
+            let n: Option<u64> = try std.num.parse_u64(f[i])
+            if n.is_none() { fail refused() }
+        }
+    }
+    move rows
+}
+
+// The existing store lock covers the request and the bounded, newest-first log.
+priv fn record_transfer(root: str, op: str, at: i64, sample: Transfer, micros: u64, ok: bool) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let kind = op.split(":")[0]
+    // The protocol's relay operation only checks consent. No payload is relayed.
+    let action = if kind == "relay" { "status" } else { kind.clone() }
+    let result = if ok { "ok" } else { "failed" }
+    let rows: Vec<str> = ["${at / 1000000000} $action ${sample.route} ${sample.up} ${sample.down} $micros $result"]
+    for row in traffic_rows(root)? {
+        if rows.len() == 128 { break }
+        rows.push(row.clone())
+    }
+    std.sys.write_text("$root/traffic", std.text.join(rows, "\n"))?
+}
