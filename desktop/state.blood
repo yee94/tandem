@@ -1,4 +1,4 @@
-/// Tandem macOS 桌面应用状态、消息与纯状态转移逻辑。
+/// Tandem 桌面应用状态、消息与纯状态转移逻辑。
 namespace tandem_ui
 
 @derive(Copy, Eq, Show)
@@ -356,7 +356,7 @@ pub fn reduce(mut s: AppState, move msg: Msg, mut _cmds: ui.Cmds<Msg>) {
         .OpenDesktop { index } => {
             if index < s.peers.len() {
                 let peer = s.peers[index].clone()
-                s.busy_label = "正在通过 CLI 校验账号并将 ${peer.host} 交接至 macOS 屏幕共享…"
+                s.busy_label = "正在校验账号并打开 ${peer.host} 的桌面连接…"
                 s.pending = .OpenDesktop { card: peer.raw, host: peer.host }
             }
         }
@@ -397,7 +397,7 @@ pub fn apply_copy_result(mut s: AppState, ok: bool) {
         s.notice = .Some(Notice {
             tone: .Danger
             title: "写入系统剪贴板失败"
-            detail: "未能将本机配对卡写入 macOS 剪贴板，请稍后重试或手动选中复制。"
+            detail: "未能将本机配对卡写入剪贴板，请稍后重试或手动选中复制。"
         })
     }
 }
@@ -585,10 +585,9 @@ pub fn execute_cli_action(mut s: AppState, move action: PendingAction) needs { s
         }
         .Domains { args } => execute_domain(mut s, move args)
         .LoadSettings => load_settings(mut s)
-        .OpenDeployment => open_deployment(mut s)
         .ApplyServer { url, pin } => apply_server(mut s, url, pin)
         .Traffic { clear } => load_traffic(mut s, clear)
-        .CopyServer | .CopyDomain { .. } | .CopyIdentity { .. } | .PasteIntoLoginField | .PasteIntoPairField => {
+        .OpenDeployment | .CopyServer | .CopyDomain { .. } | .CopyIdentity { .. } | .PasteIntoLoginField | .PasteIntoPairField => {
             s.busy_label = ""
         }
         .Inbox => {
@@ -853,23 +852,17 @@ pub fn execute_cli_action(mut s: AppState, move action: PendingAction) needs { s
             s.cli_path = .Some(cli_path.clone())
             s.cli_error = .None
             match cli_desktop(cli_path, card) {
-                .Ok(out) => {
-                    let extra = out.trim()
-                    let detail = if extra.is_empty() {
-                        "CLI 已核验账号并将主机 $host 交接给 macOS 系统「屏幕共享」应用，请在系统窗口中独立完成认证与连接。"
-                    } else {
-                        "已交接至 macOS 系统「屏幕共享」应用（$extra），请由系统独立完成认证。"
-                    }
+                .Ok(_) => {
                     s.notice = .Some(Notice {
                         tone: .Ok
-                        title: "已交接系统屏幕共享（$host）"
-                        detail
+                        title: if std.os.windows() { "已启动远程桌面（$host）" } else { "已交接系统屏幕共享（$host）" }
+                        detail: "请在系统窗口核对目标主机并独立完成认证。"
                     })
                 }
                 .Err(err) => {
                     s.notice = .Some(Notice {
                         tone: .Danger
-                        title: "交接系统屏幕共享失败（$host）"
+                        title: "无法打开桌面连接（$host）"
                         detail: cli_error_message(err)
                     })
                 }

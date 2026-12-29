@@ -2,6 +2,10 @@ Package {
     name: "tandem_ui"
     entry: "tandem_ui.main"
     caps: [.Fs, .Process, .Env]
+    ffi: Ffi {
+        symbols: ["ShellExecuteW"]
+        windows: Link { libs: ["shell32"], ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"] }
+    }
     deps: [
         Dep { name: "routes", caps: [] }
         Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }

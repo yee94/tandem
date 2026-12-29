@@ -23,7 +23,7 @@ priv fn transfer_metrics(text: str) -> Transfer {
     Transfer { route, up, down }
 }
 
-priv fn traffic_rows(root: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+priv fn traffic_rows(root: str) -> Vec<str> needs { Windows, std.sys.Fs } fails { std.sys.IoError } {
     let file = "$root/traffic"
     if !std.sys.Fs.exists(file)? { return [] }
     let bytes = read_private(file, 16384)?
@@ -43,7 +43,7 @@ priv fn traffic_rows(root: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys
 }
 
 // The existing store lock covers the request and the bounded, newest-first log.
-priv fn record_transfer(root: str, op: str, at: i64, sample: Transfer, micros: u64, ok: bool) needs { std.sys.Fs } fails { std.sys.IoError } {
+priv fn record_transfer(root: str, op: str, at: i64, sample: Transfer, micros: u64, ok: bool) needs { Windows, std.sys.Fs } fails { std.sys.IoError } {
     let kind = op.split(":")[0]
     // The protocol's relay operation only checks consent. No payload is relayed.
     let action = if kind == "relay" { "status" } else { kind.clone() }

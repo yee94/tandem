@@ -4,7 +4,8 @@ Package {
     deps: [Dep { name: "routes", caps: [] }]
     version: "0.1.0"
     ffi: Ffi {
-        symbols: ["sodium_init", "randombytes_buf", "sodium_memzero", "crypto_sign_seed_keypair", "crypto_sign_detached", "crypto_sign_verify_detached", "crypto_core_ed25519_is_valid_point", "crypto_generichash"]
+        symbols: ["sodium_init", "randombytes_buf", "sodium_memzero", "crypto_sign_seed_keypair", "crypto_sign_detached", "crypto_sign_verify_detached", "crypto_core_ed25519_is_valid_point", "crypto_generichash", "tandem_private_dir", "tandem_private_file", "GetSystemDirectoryW"]
+        windows: Link { c_sources: ["windows.c"], libs: ["libsodium", "advapi32", "bcrypt"], lib_dirs: ["native"] }
         macos: Link { libs: ["sodium"], lib_dirs: ["native"] }
         linux: Link { libs: ["sodium"] }
     }

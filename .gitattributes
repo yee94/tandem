@@ -1,0 +1,6 @@
+*.blood text eol=lf
+*.lock text eol=lf
+*.svg text eol=lf
+*.sh text eol=lf
+*.ps1 text eol=lf
+*.c text eol=lf

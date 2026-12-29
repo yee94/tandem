@@ -1,4 +1,4 @@
-/// Tandem macOS 原生中文界面渲染（基于 vendored bloodcn / shadcn 原生组件 + 扁平低对比度现代视觉）。
+/// Tandem 原生中文界面渲染（基于 vendored bloodcn / shadcn 原生组件 + 扁平低对比度现代视觉）。
 namespace tandem_ui
 
 priv struct SemanticColors {
@@ -500,7 +500,7 @@ priv fn draw_workspace_sidebar(s: AppState, t: shadcn.Theme, mut v: ui.View<Msg>
     v.row("ws_sidebar_wrap", ui.Box { w: .Hug, h: .Fill, pad: ui.Insets { left: 4.0, top: 4.0, bottom: 4.0 } }) { mut v =>
         v.col("ws_sidebar", ui.Box { w: .Fixed { pt: 200.0 }, h: .Fill, style: side_st }) { mut v =>
             // macOS 红绿灯专属安全留白
-            v.rect("traffic_spacer", ui.Box { w: .Fill, h: .Fixed { pt: 44.0 } })
+            v.rect("traffic_spacer", ui.Box { w: .Fill, h: .Fixed { pt: if std.os.macos() { 44.0 } else { 16.0 } } })
             v.decorative()
 
             let brand_pad = v.style(ui.Style { pad: ui.Insets { left: 16.0, right: 10.0, bottom: 6.0 } })
@@ -619,7 +619,7 @@ priv fn draw_device_row(
             shadcn.button(
                 mut v,
                 "desktop_btn",
-                "屏幕共享",
+                if std.os.windows() { "远程桌面" } else { "屏幕共享" },
                 shadcn.ButtonProps { variant: .Default, size: .Sm, icon: "display", disabled },
                 t,
                 .OpenDesktop { index: ix },

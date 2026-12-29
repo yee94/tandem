@@ -35,11 +35,13 @@ test "domain edits preserve identity, reject duplicates and never silently move 
 }
 
 test "private domain records round trip, reject damaged data and clear at logout" {
-    provide { std.sys.Host, Sodium } {
+    provide { std.sys.Host, Windows, Sodium } {
         assert Sodium.init() >= 0
         let tmp = std.r#test.TempDir.with_prefix("tddomains")?
         defer tmp.close_quiet()
-        let root = tmp.path()
+        let root = std.path.join(tmp.path(), "db")
+        let lock = lock_store(root)?
+        defer { std.sys.Fs.close(move lock) ?? () }
         let card = "td1.${std.enc.hex_str(Vec.filled<u8>(32, 3))}.dev"
         let .Ok(rows) = change_domains([], ["domain", "add", "Portal", card, "8000", "portal"]) else { assert false; return }
         std.sys.write_text("$root/domains", rows[0])?
@@ -53,11 +55,13 @@ test "private domain records round trip, reject damaged data and clear at logout
 }
 
 test "service addresses and rewrite options survive storage alongside legacy port records" {
-    provide { std.sys.Host, Sodium } {
+    provide { std.sys.Host, Windows, Sodium } {
         assert Sodium.init() >= 0
         let tmp = std.r#test.TempDir.with_prefix("tdurls")?
         defer tmp.close_quiet()
-        let root = tmp.path()
+        let root = std.path.join(tmp.path(), "db")
+        let lock = lock_store(root)?
+        defer { std.sys.Fs.close(move lock) ?? () }
         let card = "td1.${std.enc.hex_str(Vec.filled<u8>(32, 3))}.dev"
         let legacy = "0123456789abcdef0123456789abcdef\tWeb\t$card\t8080\tweb.tandem"
         let .Ok(rows) = change_domains([legacy.clone()], ["domain", "add", "Magpie", card.clone(), "http://127.0.0.1:3456/magpie", "magpie", "--rewrite", "/api", "/v1", "--drop-query"]) else { assert false; return }

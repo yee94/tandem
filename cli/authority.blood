@@ -5,7 +5,7 @@ priv fn valid_account(id: str) -> bool {
     valid_host(id) && id.len() <= 32 && std.text.lower(id) == id
 }
 
-priv fn registry(root: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+priv fn registry(root: str) -> Vec<str> needs { Windows, std.sys.Fs } fails { std.sys.IoError } {
     let bytes = read_private("$root/accounts", 1048576)?
     let text = std.text.from_utf8_slice(bytes) ?? "!"
     let rows = text.lines()
@@ -27,7 +27,7 @@ priv fn owner(rows: Vec<str>, card: str) -> Option<str> {
     .None
 }
 
-priv fn admin(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, Sodium } fails { std.sys.IoError } {
+priv fn admin(args: Vec<str>) -> u8 needs { Windows, std.sys.Env, std.sys.Stdio, std.sys.Fs, Sodium } fails { std.sys.IoError } {
     let .Some(root) = std.sys.Env.var("TANDEM_SERVER_DIR") else { return error("请指定独立的 TANDEM_SERVER_DIR。") }
     let lock = lock_store(root)?
     defer { std.sys.Fs.close(move lock) ?? () }
@@ -94,7 +94,7 @@ priv fn decide(rows: Vec<str>, pin: str, request: str, now: i64) -> Option<str> 
     .Some(account)
 }
 
-priv fn answer(root: str, request: str) -> str needs { std.sys.Fs, std.sys.Clock, Sodium } fails { std.sys.IoError } {
+priv fn answer(root: str, request: str) -> str needs { Windows, std.sys.Fs, std.sys.Clock, Sodium } fails { std.sys.IoError } {
     let lock = lock_store(root)?
     defer { std.sys.Fs.close(move lock) ?? () }
     let rows = registry(root)?
@@ -114,7 +114,7 @@ priv fn answer(root: str, request: str) -> str needs { std.sys.Fs, std.sys.Clock
     "$account|$state|${fields[fields.len() - 1]}"
 }
 
-priv fn cgi_query() -> str needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock, Sodium } fails { std.sys.IoError } {
+priv fn cgi_query() -> str needs { Windows, std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock, Sodium } fails { std.sys.IoError } {
     if (std.sys.Env.var("REQUEST_METHOD") ?? "") != "POST" { fail refused() }
     let .Some(root) = std.sys.Env.var("TANDEM_SERVER_DIR") else { fail refused() }
     let size = std.num.parse_u64(std.sys.Env.var("CONTENT_LENGTH") ?? "") ?? 0
@@ -127,7 +127,7 @@ priv fn cgi_query() -> str needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.s
     answer(root, data.to_str() ?? "")?
 }
 
-pub fn gateway() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock, Sodium } {
+pub fn gateway() -> u8 needs { Windows, std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock, Sodium } {
     if Sodium.init() < 0 { return 1 }
     let reply = cgi_query() ?? ""
     let status = if reply.is_empty() { "403 Forbidden" } else { "200 OK" }
@@ -139,5 +139,5 @@ pub fn gateway() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.C
 namespace tandem.cgi
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, tandem.Sodium } { tandem.gateway() }
+    provide { std.sys.Host, tandem.Windows, tandem.Sodium } { tandem.gateway() }
 }

@@ -2,7 +2,6 @@
 /// 绝不经由 shell，不执行用户自定义命令，不包含任何网络代码，所有失败均显式返回错误。
 namespace tandem_ui
 
-priv const CLI_BINARY_NAME: str = "tandem"
 priv const CLI_TIMEOUT_NS: u64 = 15_000_000_000u64
 
 @derive(Eq, Show)
@@ -72,23 +71,22 @@ pub fn cli_error_message(err: CliError) -> str {
 /// 根据当前可执行文件路径推算同目录相邻的 `tandem` 绝对路径。
 /// 纯路径计算函数，便于单元测试。
 pub fn sibling_cli_path_from_exe(exe_path: str) -> std.Result<str, CliError> {
+    sibling_for(std.path.host_flavor(), exe_path)
+}
+
+priv fn sibling_for(flavor: std.path.PathFlavor, exe_path: str) -> std.Result<str, CliError> {
     let trimmed = exe_path.trim()
     if trimmed.is_empty() {
         return .Err(.ResolveSelf { detail: "当前可执行文件路径为空" })
     }
-    let normalized = std.path.normalize(trimmed)
-    if !std.path.is_abs(normalized) {
+    let normalized = std.path.normalize_in(flavor, trimmed)
+    if !std.path.is_abs_in(flavor, normalized) || (flavor is .Windows && !std.path.is_fully_qualified_win(normalized)) {
         return .Err(.NotAbsolute { path: normalized })
     }
-    let dir = std.path.parent(normalized) catch {
+    let dir = std.path.parent_in(flavor, normalized) catch {
         NotFound {} => return .Err(.ResolveSelf { detail: "无法获取可执行文件父目录：$normalized" })
     }
-    let joined = std.path.join(dir, CLI_BINARY_NAME)
-    let cli_path = std.path.normalize(joined)
-    if !std.path.is_abs(cli_path) {
-        return .Err(.NotAbsolute { path: cli_path })
-    }
-    .Ok(cli_path)
+    .Ok(std.path.join_in(flavor, dir, if flavor is .Windows { "tandem.exe" } else { "tandem" }))
 }
 
 /// 解析与当前运行中的 `tandem-ui` 同目录的 `tandem` 绝对路径，并确认存在。
@@ -124,7 +122,7 @@ pub fn resolve_sibling_cli() -> std.Result<str, CliError> needs { std.sys.Proces
 
 /// 构造直接执行的 `std.sys.Command`（参数数组、绝对路径、无 shell、捕获输出）。
 pub fn build_cli_command(cli_path: str, move args: Vec<str>, timeout_ns: u64) -> std.Result<std.sys.Command, CliError> {
-    if !std.path.is_abs(cli_path) {
+    if !std.path.is_abs(cli_path) || (std.os.windows() && !std.path.is_fully_qualified_win(cli_path)) {
         return .Err(.NotAbsolute { path: cli_path.clone() })
     }
     let cmd = std.sys.command(cli_path)
@@ -145,6 +143,17 @@ priv fn extract_error_detail(out: std.sys.Output) -> str {
     ""
 }
 
+priv fn run_client(cmd: std.sys.Command) -> std.sys.Output needs { std.sys.Process } fails { std.sys.IoError } {
+    // Blood 0.0.26 的限时 run_status 会关闭整个 Windows Job。让 mstsc 在 CLI 返回后独立运行。
+    if std.os.windows() && cmd.args.get_cloned(0) == .Some("desktop") && std.sys.allows_native_spawn() {
+        let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions {
+            stdin: .Null, stdout: .Capture, stderr: .Capture, own_group: false, reset_sigpipe: false, detached: true
+        })?
+        return child.close()?
+    }
+    std.sys.Process.run_status(cmd)?
+}
+
 /// 执行固定参数的 CLI 命令，非 0 退出码、超时或 IO 错误均显式失败。
 pub fn run_cli_action(
     cli_path: str,
@@ -156,7 +165,7 @@ pub fn run_cli_action(
         .Ok(c) => move c
         .Err(e) => return .Err(move e)
     }
-    let out = std.sys.Process.run_status(cmd) catch {
+    let out = run_client(cmd) catch {
         std.sys.IoError { kind, .. } => {
             if kind is .TimedOut {
                 return .Err(.TimedOut { action: action.clone() })
@@ -317,7 +326,7 @@ pub fn cli_forget(cli_path: str, card: str) -> std.Result<str, CliError> needs {
     run_cli_action(cli_path, "解除配对", move args, CLI_TIMEOUT_NS)
 }
 
-/// 调用 `tandem desktop <card>` 强校验账号后交接至 macOS 系统屏幕共享应用（由系统独立认证）。
+/// 调用 `tandem desktop <card>` 强校验账号后交接至系统桌面客户端（由系统独立认证）。
 pub fn cli_desktop(cli_path: str, card: str) -> std.Result<str, CliError> needs { std.sys.Process } {
     let validated = match parse_card(card) {
         .Ok(c) => c.raw

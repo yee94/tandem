@@ -12,10 +12,12 @@ test "curl metrics distinguish loopback, explicit proxy and verified direct tran
 }
 
 test "traffic is bounded, metadata only, and consent checks are not relay sessions" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, Windows } {
         let tmp = std.r#test.TempDir.with_prefix("tdlog")?
         defer tmp.close_quiet()
-        let root = tmp.path()
+        let root = std.path.join(tmp.path(), "db")
+        let lock = lock_store(root)?
+        defer { std.sys.Fs.close(move lock) ?? () }
         let sample = transfer_metrics("452|141|192.0.2.1|0|end")
         for i in 0..130u64 { record_transfer(root, "relay:private-account", 1800000000000000000, sample, i, i != 129)? }
         let rows = traffic_rows(root)?

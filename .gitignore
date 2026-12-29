@@ -5,3 +5,4 @@
 *.pem
 *.key
 **/native/libsodium.a
+**/native/libsodium.lib

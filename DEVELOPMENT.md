@@ -1,15 +1,19 @@
 # Tandem
 
-产品源码使用 Blood 0.0.26。根 workspace 中的 `cli/` 和 `desktop/` 共用 `routes/` 的服务地址校验和路径重写。`lab/` 有独立的 workspace。Linux 只构建命令行、账号服务与实验程序。执行 `sh scripts/test.sh` 构建、检查并运行测试。构建产物位于 `build/`。
+产品源码使用 Blood 0.0.26。根 workspace 中的 `cli/` 和 `desktop/` 共用 `routes/` 的服务地址校验和路径重写。`lab/` 有独立的 workspace。Linux 只构建命令行、账号服务与实验程序。macOS 和 Linux 执行 `sh scripts/test.sh`，Windows x64 执行 `pwsh -File scripts/windows.ps1 -VcpkgRoot C:\vcpkg`。构建产物位于 `build/`。
 
 ## 组件接口
 
 - `desktop/` 产出 `build/tandem-ui`，从同目录直接启动 `tandem` 命令行程序，使用参数数组和绝对路径。所有交互仅由用户在前台触发。
-- `cli/` 产出客户端与管理端 `build/tandem` 和服务端 `build/authority.cgi`。卡格式固定为 `td1.<小写64位十六进制公钥>.<主机名>`，主机名只接受 1–63 个 ASCII 字母、数字、连字符，不能以连字符开头或结尾。仅允许短主机名。`pair` 双向确认前为待处理邀请，`list` 返回本机卡片记录，`inbox` 返回最早的有效待确认邀请或 `none`。`desktop` 只向 macOS 系统屏幕共享交接。`demo` 运行本地合成帧实验。
+- `cli/` 产出客户端与管理端 `build/tandem` 和服务端 `build/authority.cgi`。卡格式固定为 `td1.<小写64位十六进制公钥>.<主机名>`，主机名只接受 1–63 个 ASCII 字母、数字、连字符，不能以连字符开头或结尾。仅允许短主机名。`pair` 双向确认前为待处理邀请，`list` 返回本机卡片记录，`inbox` 返回最早的有效待确认邀请或 `none`。`desktop` 在 macOS 上交给屏幕共享，在 Windows 上交给系统远程桌面。`demo` 运行本地合成帧实验。
 - `lab/frames/` 包名 `frames`，实现独立的合成桌面帧编解码和基准测试。提供 `pub fn sample(index: u64) -> Vec<u8>` 固定 320×180 RGBA 合成桌面，`pub fn encode(previous: [u8], current: [u8]) -> Vec<u8>` 与 `pub fn decode(previous: [u8], packet: [u8]) -> Option<Vec<u8>>`，previous 为相同尺寸的 RGBA 缓冲，首帧全零。没有屏幕采集、键鼠注入或系统操作。
 - `lab/` 用于本地可重复的隔离测试，只处理生成的合成帧。没有任意数据转发、远程命令、隐蔽执行或修改系统安全设置的能力。
 
 项目仅在自有且授权的环境中使用。敏感数据不可进入版本库、测试夹具、输出或诊断。性能数据必须注明测量边界。
+
+## Windows 构建
+
+Windows CI 使用固定版本的官方 PowerShell 安装脚本，按 workspace 版本安装 Blood。`cli/windows.c` 创建仅当前用户可访问的身份目录，并校验文件句柄的 ACL。`tandem-ui.exe --check-package` 在无窗口模式下调用同目录 CLI 并加载 SVG。打包脚本在临时用户目录检查身份持久化和权限异常，使用带空格和中文的解压路径。真机验收还需检查窗口、中文输入、Ctrl+V、Ctrl+R 和远程桌面登录提示。Windows ZIP 未签名，CI 保存压缩包和 SHA-256。
 
 ## 账号约束
 

@@ -1,4 +1,4 @@
-/// Tandem macOS 桌面端单元测试：覆盖卡校验、登录参数校验、相邻 CLI 绝对路径与参数数组调用、状态机以及无头 UI 渲染。
+/// Tandem 桌面端单元测试：覆盖卡校验、登录参数校验、相邻 CLI 绝对路径与参数数组调用、状态机以及无头 UI 渲染。
 namespace tandem_ui
 
 priv const SAMPLE_LOCAL_KEY: str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
@@ -6,8 +6,8 @@ priv const SAMPLE_PEER_KEY: str = "fedcba9876543210fedcba9876543210fedcba9876543
 priv const SAMPLE_SERVER_PIN: str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 priv const SAMPLE_LOCAL_CARD: str = "td1.0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef.mac-local"
 priv const SAMPLE_PEER_CARD: str = "td1.fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210.studio-mini"
-priv const SAMPLE_EXE_PATH: str = "/opt/tandem/build/tandem-ui"
-priv const SAMPLE_CLI_PATH: str = "/opt/tandem/build/tandem"
+priv const SAMPLE_EXE_PATH: str = match std.os.target() { .Windows => "C:\\Tandem 测试\\tandem-ui.exe", _ => "/opt/tandem/build/tandem-ui" }
+priv const SAMPLE_CLI_PATH: str = match std.os.target() { .Windows => "C:\\Tandem 测试\\tandem.exe", _ => "/opt/tandem/build/tandem" }
 
 priv fn ok_output(stdout: str) -> std.sys.Output {
     std.sys.Output {
@@ -126,7 +126,7 @@ priv layer MockFailingProcess: std.sys.Process {
 }
 
 priv fn seed_mock_cli_fs() needs { std.sys.Fs } fails { std.sys.IoError } {
-    std.sys.Fs.make_dir_all("/opt/tandem/build")?
+    std.sys.Fs.make_dir_all(std.path.parent(SAMPLE_EXE_PATH) ?? "")?
     std.sys.write_text(SAMPLE_EXE_PATH, "")?
     std.sys.write_text(SAMPLE_CLI_PATH, "")?
 }
@@ -172,8 +172,12 @@ test "parse_login_input requires exact two whitespace-separated https url and 64
 }
 
 test "sibling CLI path resolution enforces absolute path without shell" {
-    assert(sibling_cli_path_from_exe("/opt/tandem/build/tandem-ui") == .Ok("/opt/tandem/build/tandem"))
-    assert(sibling_cli_path_from_exe("/opt/tandem/a/../build/tandem-ui") == .Ok("/opt/tandem/build/tandem"))
+    assert sibling_for(.Windows, "c:/应用 目录/tandem-ui.exe") == .Ok("c:\\应用 目录\\tandem.exe")
+    assert sibling_for(.Windows, "\\\\?\\C:\\Tandem\\tandem-ui.exe") == .Ok("\\\\?\\C:\\Tandem\\tandem.exe")
+    assert sibling_for(.Windows, "\\\\server\\share\\tandem-ui.exe") == .Ok("\\\\server\\share\\tandem.exe")
+    assert sibling_for(.Windows, "C:tandem-ui.exe") is .Err(.NotAbsolute { .. })
+    assert(sibling_for(.Posix, "/opt/tandem/build/tandem-ui") == .Ok("/opt/tandem/build/tandem"))
+    assert(sibling_for(.Posix, "/opt/tandem/a/../build/tandem-ui") == .Ok("/opt/tandem/build/tandem"))
     assert(sibling_cli_path_from_exe("build/tandem-ui") is .Err(.NotAbsolute { .. }))
     assert(sibling_cli_path_from_exe("") is .Err(.ResolveSelf { .. }))
 

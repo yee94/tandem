@@ -21,7 +21,7 @@ priv fn glyph(mut v: ui.View<Msg>, key: str, size: f32, image: ui.ImageId) {
 }
 
 priv fn raster(dir: str, name: str, dark: bool) -> Option<svg.Surface> needs { std.sys.Fs } {
-    let path = "$dir/$name.svg"
+    let path = std.path.join(dir, "$name.svg")
     let .Ok(info) = try std.sys.Fs.stat(path) else { return .None }
     if info.kind != .File || info.len > 16384 { return .None }
     let data = std.sys.Fs.read_text(path) ?? ""
@@ -62,8 +62,8 @@ priv fn upload(mut runner: ui.app.Runner<ui.app.Main, Msg>, dir: str, name: str,
 priv fn attach_art(mut runner: ui.app.Runner<ui.app.Main, Msg>, dark: bool) -> Artwork needs { std.sys.Process, std.sys.Fs, ui.WindowHost } {
     let path = std.sys.Process.self_path() ?? ""
     let base = std.path.parent(path) ?? ""
-    if !base.starts_with("/") { return Artwork {} }
-    let dir = if base.ends_with("/Contents/MacOS") { "$base/../Resources/svg" } else { "$base/svg" }
+    if !std.path.is_abs(base) { return Artwork {} }
+    let dir = if std.os.macos() && base.ends_with("/Contents/MacOS") { "$base/../Resources/svg" } else { std.path.join(base, "svg") }
     Artwork {
         brand: upload(mut runner, dir, "tandem", dark)
         hero: upload(mut runner, dir, "pair", dark)

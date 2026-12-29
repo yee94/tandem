@@ -11,7 +11,17 @@ priv fn help_link(mut v: ui.View<Msg>, key: str, label: str, t: shadcn.Theme, mo
     }
 }
 
-priv fn open_deployment(mut s: AppState) needs { std.sys.Process } {
+priv extern service WinShell {
+    fn open(hwnd: u64, verb: u64, @ptr url: [u16], params: u64, dir: u64, show: i32) -> i64 = "ShellExecuteW"
+}
+
+priv fn open_deployment(mut s: AppState) needs { std.sys.Process, WinShell } {
+    if std.os.windows() {
+        if WinShell.open(0, 0, std.sys.utf8_to_utf16_nul(DEPLOYMENT_URL), 0, 0, 1) <= 32 {
+            s.notice = .Some(Notice { tone: .Warn, title: "未能打开 GitHub 部署指南", detail: DEPLOYMENT_URL })
+        }
+        return
+    }
     let cmd = std.sys.command("/usr/bin/open")
     cmd.args = [DEPLOYMENT_URL]
     cmd.timeout_ns = 5000000000
@@ -127,7 +137,7 @@ priv fn draw_exchange(s: AppState, t: shadcn.Theme, sc: SemanticColors, mut v: u
                 shadcn.text(mut v, "login", "收到登录信息", t, 13.0, ui.FACE_MEDIUM, sc.teal)
             }
             v.row("actors", ui.Box { h: .Fill, justify: .SpaceBetween, align: .Center }) { mut v =>
-                for actor in ["这台 Mac", "服务器管理员"] {
+                for actor in ["这台电脑", "服务器管理员"] {
                     v.row(actor, ui.Box { w: .Fixed { pt: 128.0 }, h: .Hug, justify: .Center }) { mut v =>
                         shadcn.text(mut v, "label", actor, t, 12.5, ui.FACE_MEDIUM, t.muted_foreground)
                     }
@@ -138,7 +148,7 @@ priv fn draw_exchange(s: AppState, t: shadcn.Theme, sc: SemanticColors, mut v: u
 }
 
 priv fn join_action(first: bool, s: AppState, t: shadcn.Theme, mut v: ui.View<Msg>) {
-    let title = if first { "请管理员登记这台 Mac" } else { "用管理员发回的信息登录" }
+    let title = if first { "请管理员登记这台电脑" } else { "用管理员发回的信息登录" }
     let hint = if first { "复制本机配对卡，发给服务器管理员。" } else { "整行粘贴，核对地址和公钥后登录。" }
     let button = if first { if s.copied_recently { "已复制" } else { "复制配对卡" } } else { "粘贴登录信息" }
     v.row(if first { "send" } else { "receive" }, ui.Box { h: .Hug, align: .Center, gap: 10.0 }) { mut v =>

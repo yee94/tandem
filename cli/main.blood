@@ -10,10 +10,23 @@ priv fn print_line(text: str) -> u8 needs { std.sys.Stdio } fails { std.sys.IoEr
     0
 }
 
-priv fn desktop(card: str) -> u8 needs { std.sys.Stdio, std.sys.Process } fails { std.sys.IoError } {
-    if !std.os.macos() { return error("桌面连接仅在 macOS 可用。") }
+priv fn desktop(card: str) -> u8 needs { Windows, std.sys.Stdio, std.sys.Process } fails { std.sys.IoError } {
     if !valid_card(card) { return error("配对卡无效。") }
     let host = card[69..card.len()]
+    if std.os.windows() {
+        let cmd = std.sys.command(system_program("mstsc.exe")?)
+        cmd.args = ["/v:$host", "/prompt"]
+        let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: false, reset_sigpipe: false, detached: true })?
+        match std.sys.IoChild.detach(move child) {
+            .Ok(_) => {}
+            .Err(std.sys.IoDetachError { child: leftover, .. }) => {
+                std.sys.IoChild.abort(move leftover)
+                return error("无法启动 Windows 远程桌面。")
+            }
+        }
+        return print_line("已交给 Windows 远程桌面，请在系统窗口核验目标并登录。")?
+    }
+    if !std.os.macos() { return error("桌面连接仅在 macOS 和 Windows 可用。") }
     let open = std.sys.command("/usr/bin/open")
     open.args = ["-a", "/System/Applications/Utilities/Screen Sharing.app", "vnc://$host.local"]
     open.timeout_ns = 5000000000
@@ -32,7 +45,7 @@ priv fn run_demo() -> u8 needs { std.sys.Stdio, std.sys.Process } fails { std.sy
     print_line(out.stdout.trim())?
 }
 
-priv fn run(args: Vec<str>, lab: bool) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Env, std.sys.Clock, Sodium } fails { std.sys.IoError } {
+priv fn run(args: Vec<str>, lab: bool) -> u8 needs { Windows, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Env, std.sys.Clock, Sodium } fails { std.sys.IoError } {
     let op = args.get_cloned(0) ?? "help"
     if op == "help" || op == "--help" {
         let extras = if lab { " | demo | bench-account CARD" } else { "" }
@@ -48,8 +61,8 @@ priv fn run(args: Vec<str>, lab: bool) -> u8 needs { std.sys.Fs, std.sys.Stdio, 
     } else if op == "traffic" {
         if args.len() != 1 && !(args.len() == 2 && card == "clear") { return error("用法  tandem traffic [clear]") }
     } else if op != "domain" && ((simple && args.len() != 1) || (!simple && (args.len() != 2 || !valid_card(card)))) { return error("参数或配对卡无效。") }
-    let .Some(home) = std.sys.Env.var("HOME") else { return error("无法定位用户目录。") }
-    if !home.starts_with("/") { return error("用户目录无效。") }
+    let .Some(home) = std.sys.Env.var(if std.os.windows() { "LOCALAPPDATA" } else { "HOME" }) else { return error("无法定位用户目录。") }
+    if !std.path.is_abs(home) { return error("用户目录无效。") }
     let root = std.path.join(home, ".tandem")
     let lock = lock_store(root)?
     defer { std.sys.Fs.close(move lock) ?? () }
@@ -141,17 +154,17 @@ priv fn run(args: Vec<str>, lab: bool) -> u8 needs { std.sys.Fs, std.sys.Stdio, 
     print_line("已发送邀请，等待对端确认。核验码 $code")?
 }
 
-pub fn client(args: Vec<str>, lab: bool) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Env, std.sys.Clock, Sodium } {
+pub fn client(args: Vec<str>, lab: bool) -> u8 needs { Windows, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Env, std.sys.Clock, Sodium } {
     if Sodium.init() < 0 { return error("无法初始化系统密码库。") }
     run(args, lab) catch { std.sys.IoError { .. } => error("操作失败。请检查本机身份文件和用户目录的完整性及权限。") }
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, Sodium } { client(std.os.args(), true) }
+    provide { std.sys.Host, Windows, Sodium } { client(std.os.args(), true) }
 }
 
 namespace tandem.app
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, tandem.Sodium } { tandem.client(std.os.args(), false) }
+    provide { std.sys.Host, tandem.Windows, tandem.Sodium } { tandem.client(std.os.args(), false) }
 }

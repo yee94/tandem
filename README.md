@@ -1,12 +1,12 @@
 # Tandem
 
-Tandem 让同一台账号服务器上的同一账号设备互相发出配对邀请。双方确认一次后，Tandem 默认信任这对设备。macOS 有原生界面，Linux 使用命令行。项目独立运行，产品代码使用 Blood 0.0.26。
+Tandem 让同一台账号服务器上的同一账号设备互相发出配对邀请。双方确认一次后，Tandem 默认信任这对设备。macOS 和 Windows x64 有原生界面，Windows 支持处于实验阶段。Linux 使用命令行。项目独立运行，产品代码使用 Blood 0.0.26。
 
 <img src="assets/svg/pair.svg" width="440" alt="两台设备配对">
 
 **第一次使用**　已有服务器时，点登录框下的「如何获取登录信息」，把本机配对卡发给管理员。收到一行登录信息后粘贴并核对。需要自建时，打开 [GitHub 部署指南 · For AI](SELF_HOSTING.md)，可直接复制部署指令给 AI 助手。
 
-macOS 使用 [bloodcn](https://github.com/dazacode/bloodcn) 的原生 shadcn 组件。窄化后的组件源码与许可在 `desktop/shadcn/`。应用标识与设备插画源文件为 `assets/app-icon.svg` 和 `assets/svg/pair.svg`，其余小图标来自 [Lucide](https://github.com/lucide-icons/lucide/tree/89204a69c8cfa63369fdf300cd89540144ec69be/icons)，许可见 `assets/svg/LICENSE`。窗口按主题加载随包 SVG，不依赖在线图片服务。
+桌面端使用 [bloodcn](https://github.com/dazacode/bloodcn) 的原生 shadcn 组件。窄化后的组件源码与许可在 `desktop/shadcn/`。应用标识与设备插画源文件为 `assets/app-icon.svg` 和 `assets/svg/pair.svg`，其余小图标来自 [Lucide](https://github.com/lucide-icons/lucide/tree/89204a69c8cfa63369fdf300cd89540144ec69be/icons)，许可见 `assets/svg/LICENSE`。窗口按主题加载随包 SVG，不依赖在线图片服务。
 
 ## 当前版本能做什么
 
@@ -16,11 +16,22 @@ macOS 使用 [bloodcn](https://github.com/dazacode/bloodcn) 的原生 shadcn 组
 | 邀请 | 服务器中转配对邀请，接收方核验并确认。单向邀请十分钟后失效。双方或管理员都能撤销。 |
 | 域名分配 | 配置目标设备上的 HTTP 或 HTTPS 服务地址，支持路径重写、查询参数设置和映射预览。暂未接入 DNS 或转发。 |
 | Mac 屏幕共享 | 核验账号、双向配对和本机记录后，把局域网目标交给 macOS「屏幕共享」。目标 Mac 须已允许系统屏幕共享。请在系统窗口独立核实目标并认证，关闭现有会话也由系统完成。 |
+| Windows 远程桌面 | 核验账号、本机记录和双向配对后，以卡片中的短主机名启动系统远程桌面。目标须能解析、可达并允许 RDP。请核对目标及证书后登录。 |
 | 桌面帧实验 | 独立开发命令仅测本机合成帧的编码、加密、进程间回传、解密、解码和逐字节校验。Mac 应用不包含实验程序和基准入口。 |
 
 当前没有跨网桌面数据中继、自研真实屏幕采集与输入控制、任意端口转发或公网部署。设备信任只控制 Tandem 发起的操作，无法接管系统已建立的会话。账号认证、设备在线和实际连通是三个不同的结果。
 
+## Windows x64（实验性）
+
+在 Windows 10/11 上完整解压 `Tandem-Windows-x64.zip`，打开 `Tandem\tandem-ui.exe`。请保留同目录的 `tandem.exe` 和 `svg`。Windows 包未签名，升级时手动下载并核对 SHA-256。设备身份保存在 `%LOCALAPPDATA%\.tandem`，更新时请保留该目录。
+
+Windows 客户端使用系统 `curl.exe` 和 `mstsc.exe`。Tandem 不会启用远程桌面、修改防火墙或代填凭据。RDP 与 Mac 屏幕共享协议不同，配对成功不保证两端能互连。
+
 ## 构建
+
+Windows x64 需要 [Blood 0.0.26 的 Windows 工具链](https://github.com/anomalyco/blood/blob/v0.0.26/docs/windows-bootstrap.md)、PowerShell 7.3+ 和 vcpkg。在仓库根目录运行 `pwsh -File scripts/windows.ps1 -VcpkgRoot C:\vcpkg`，将路径换成实际安装目录。脚本构建静态 libsodium，运行测试并生成 `build/Tandem-Windows-x64.zip` 和校验文件。
+
+### macOS 和 Linux
 
 安装 [Blood 0.0.26](https://github.com/anomalyco/blood/releases/tag/v0.0.26)、Clang、libsodium 和系统 curl。macOS 构建使用 Apple Silicon、Xcode 命令行工具和 Homebrew 的 `/opt/homebrew/lib/libsodium.a`。Linux 构建需要 libsodium 开发包和 Clang 16 或更新版本。客户端运行时需要 `/usr/bin/curl`，动态链接的构建还需要 `libsodium` 动态库。
 
@@ -58,7 +69,7 @@ build/tandem list
 build/tandem status "$OTHER_CARD"
 ```
 
-`list` 只列出本机记录，包含已发出的邀请。`status` 的 `ready` 表示服务端确认双方配对。`desktop CARD` 只在 Mac 上交给系统。「解除配对」或 `forget CARD` 清理本机记录并请求服务器撤销。离线时只清理本机并报告未完成。如果某设备丢失，管理员须运行 `build/tandem server remove studio "$CARD_A"`。`logout` 清除本机登录、配对、域名和流量日志，保留设备身份。
+`list` 只列出本机记录，包含已发出的邀请。`status` 的 `ready` 表示服务端确认双方配对。`desktop CARD` 在 Mac 上启动屏幕共享，在 Windows 上启动远程桌面。「解除配对」或 `forget CARD` 清理本机记录并请求服务器撤销。离线时只清理本机并报告未完成。如果某设备丢失，管理员须运行 `build/tandem server remove studio "$CARD_A"`。`logout` 清除本机登录、配对、域名和流量日志，保留设备身份。
 
 ## 服务器设置与流量
 
@@ -95,6 +106,6 @@ build/tandem domain preview magpie '/api/users?page=1'
 
 设备身份种子以本地私有文件保存，目录要求 `0700`，文件要求 `0600`。这不能抵御已控制本地用户或管理员账户的程序。设备和服务端使用 libsodium 的 Ed25519 签名，响应绑定原请求和随机挑战。服务器核对时间、身份、账号归属和双方意愿，变更请求还记录每个设备的最新签发时间。请保持系统时间同步。服务端不可达时拒绝新的跨机操作。
 
-服务端知道设备名、公开密钥、账号和配对关系。Mac 交接使用短主机名，系统连接未绑定到 Tandem 公钥，必须在系统内再次确认目标。测试帧使用 libsodium 的 XChaCha20-Poly1305，每轮使用新的本地临时密钥。此结果不能证明真实跨机桌面实现了端到端加密。项目使用早期 Blood 工具链，尚未经过独立安全审计。
+服务端知道设备名、公开密钥、账号和配对关系。系统桌面交接使用短主机名，系统连接未绑定到 Tandem 公钥，必须在系统内再次确认目标。测试帧使用 libsodium 的 XChaCha20-Poly1305，每轮使用新的本地临时密钥。此结果不能证明真实跨机桌面实现了端到端加密。项目使用早期 Blood 工具链，尚未经过独立安全审计。
 
 [构建结构与设计边界](DEVELOPMENT.md) · [实测与复现](benchmarks/README.md)

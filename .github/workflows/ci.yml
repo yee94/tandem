@@ -1,0 +1,38 @@
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-2022
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install pinned Blood for Windows
+        shell: pwsh
+        run: |
+          $version = [regex]::Match((Get-Content workspace.blood -Raw), 'toolchain:\s*"([0-9.]+)"').Groups[1].Value
+          if (!$version) { throw 'Missing Blood version' }
+          $root = "$env:RUNNER_TEMP/blood"
+          $installer = "$env:RUNNER_TEMP/install.ps1"
+          Invoke-WebRequest 'https://raw.githubusercontent.com/anomalyco/blood/5e39bf1df33b6f948a10ad29dc8060682bf0233d/tools/install/install.ps1' -OutFile $installer
+          pwsh -File $installer -Version $version -InstallRoot $root -NoPathUpdate
+          if ($LASTEXITCODE) { throw 'Blood installation failed' }
+          "$root/bin" >> $env:GITHUB_PATH
+      - run: ./scripts/windows.ps1
+        shell: pwsh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Tandem-Windows-x64
+          path: build/Tandem-Windows-x64.zip*
+          if-no-files-found: error
+          retention-days: 14

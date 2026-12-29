@@ -1,4 +1,4 @@
-/// Tandem macOS 桌面端主入口。
+/// Tandem 桌面端主入口。
 /// 使用 Blood 官方 `ui.app.Runner` 驱动原生窗口与剪贴板，所有系统、账号与配对动作均委托给同目录 `tandem` CLI。
 namespace tandem_ui
 
@@ -25,6 +25,7 @@ priv fn declare_window(s: AppState, mut sh: ui.app.Shell<ui.app.Main, Msg>) {
 }
 
 priv fn apply_glass(mut r: ui.app.Runner<ui.app.Main, Msg>, theme: ui.tokens.Theme) needs { ui.WindowHost } {
+    if !std.os.macos() { return }
     let knobs = ui.GlassKnobs {
         appearance: if theme is .Dark { .Dark } else { .Light }
         tint_rgb: if theme is .Dark { 0x05080du32 } else { 0x0077ccu32 }
@@ -43,9 +44,10 @@ priv fn take_pending(mut s: AppState) -> PendingAction {
 priv fn flush_pending(
     mut r: ui.app.Runner<ui.app.Main, Msg>,
     mut s: AppState,
-) -> bool needs { ui.WindowHost, std.sys.Process, std.sys.Fs } {
+) -> bool needs { ui.WindowHost, std.sys.Process, std.sys.Fs, WinShell } {
     let action = take_pending(mut s)
     match move action {
+        .OpenDeployment => { open_deployment(mut s); true }
         .None => false
         .CopyServer => {
             let copied = false
@@ -92,7 +94,7 @@ priv fn flush_pending(
     }
 }
 
-priv fn run_desktop() -> u8 needs { ui.WindowHost, std.sys.Process, std.sys.Fs } {
+priv fn run_desktop() -> u8 needs { ui.WindowHost, std.sys.Process, std.sys.Fs, WinShell } {
     let r = ui.app.Runner.open<ui.app.Main, Msg>()
     defer r.close()
 
@@ -138,7 +140,14 @@ priv fn run_desktop() -> u8 needs { ui.WindowHost, std.sys.Process, std.sys.Fs }
 
 pub fn main() -> u8 {
     provide { ui.WindowHost } {
-        provide { std.sys.SystemFs, std.sys.SystemProcess } {
+        provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, WinShell } {
+            if std.os.windows() && std.os.args() == ["--check-package"] {
+                let .Ok(path) = resolve_sibling_cli() else { return 3 }
+                if cli_identity(path).is_err() { return 4 }
+                let dir = std.path.join(std.path.parent(path) ?? "", "svg")
+                if raster(dir, "tandem", false).is_none() { return 5 }
+                return 0
+            }
             run_desktop()
         }
     }

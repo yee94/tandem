@@ -37,11 +37,13 @@ test "account derived from signed device identity gates every peer operation" {
 }
 
 test "pair offer expires, needs reciprocal consent and cannot be replayed after revocation" {
-    provide { std.sys.Host, Sodium } {
+    provide { std.sys.Host, Windows, Sodium } {
         assert Sodium.init() >= 0
         let tmp = std.r#test.TempDir.with_prefix("tandem")?
         defer tmp.close_quiet()
-        let root = tmp.path()
+        let root = std.path.join(tmp.path(), "db")
+        let lock = lock_store(root)?
+        defer { std.sys.Fs.close(move lock) ?? () }
         let sk = Vec.filled<u8>(64, 0)
         let a = "td1.${fixture_key(1, mut sk)}.alice"
         let b = "td1.${fixture_key(2, mut sk)}.bob"
@@ -74,7 +76,7 @@ test "client only accepts HTTPS or a literal local test server" {
 }
 
 test "identity persists without secret disclosure and rejects missing or linked state" {
-    provide { std.sys.Host, Sodium } {
+    provide { std.sys.Host, Windows, Sodium } {
         assert Sodium.init() >= 0
         let tmp = std.r#test.TempDir.with_prefix("tdstore")?
         defer tmp.close_quiet()
@@ -89,7 +91,9 @@ test "identity persists without secret disclosure and rejects missing or linked 
         save_peers(root, [])?
         std.sys.Fs.remove("$root/identity")?
         assert (try read_seed(root)).is_err()
-        std.sys.Fs.symlink("$root/peers", "$root/identity")?
+        if std.os.windows() {
+            std.sys.Fs.link_os(std.path.OsPath.from_str("$root/peers"), std.path.OsPath.from_str("$root/identity"))?
+        } else { std.sys.Fs.symlink("$root/peers", "$root/identity")? }
         assert (try read_seed(root)).is_err()
     }
 }
