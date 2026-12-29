@@ -6,8 +6,8 @@
 namespace shadcn
 
 /// The translucent scrim. Clicking it sends `on_close` when `dismissable`.
-pub fn overlay<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, key: str, dismissable: bool, on_close: Msg, body: |mut ui.View<Msg>| -> ()) {
-    let st = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(ui.Color.from_rgb(0x03172bu32, 0.24)), fade_enter: true, fade_exit: true })
+pub fn overlay<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, key: str, dismissable: bool, appkit: bool, on_close: Msg, body: |mut ui.View<Msg>| -> ()) {
+    let st = v.style(ui.Style { overlay: !appkit, blocks_input: true, bg: .Some(ui.Color.from_rgb(0x03172bu32, 0.24)), fade_enter: true, fade_exit: true })
     v.stack(key, ui.Box { style: st, w: .Fill, h: .Fill }) { mut v =>
         let bd = v.style(ui.Style { bg: .Some(ui.Color.clear()) })
         v.rect("backdrop", ui.Box { style: bd, w: .Fill, h: .Fill })
@@ -34,48 +34,51 @@ pub fn alert_dialog<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, key: str
 priv fn modal<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, key: str, width: f32, dismissable: bool, close_x: bool, t: Theme, on_close: Msg, body: |mut ui.View<Msg>| -> ()) {
     // `w-full max-w-[calc(100%-2rem)] sm:max-w-lg`
     let width = fit_window(v, width, 32.0)
-    overlay(mut v, key, dismissable, on_close) { mut v =>
+    overlay(mut v, key, dismissable, t.appkit, on_close) { mut v =>
         v.col("center", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
             let st = v.style(ui.Style {
-                overlay: true
+                overlay: !t.appkit
                 blocks_input: true
                 frost: 1.0
                 glass: .Surface
                 squircle: true
-                bg: .Some(t.popover)
+                bg: .Some(if t.appkit { t.popover.with_alpha(1.0) } else { t.popover })
                 color: .Some(t.popover_foreground)
-                border_w: 0.85
-                border: .Some(ui.Color.from_rgb(0xffffffu32, if t.dark { 0.18 } else { 0.88 }))
+                border_w: 0.6
+                border: .Some(if t.dark { ui.Color.srgb(255u8, 255u8, 255u8, 0.14) } else { ui.Color.srgb(15u8, 23u8, 42u8, 0.10) })
                 glass_rim: .Some(ui.GlassRim {
-                    width: 1.25
-                    glow_spread: 8.0
-                    glow: if t.dark { 0.08 } else { 0.15 }
-                    prism: if t.dark { 0.14 } else { 0.20 }
-                    sheen: if t.dark { 0.65 } else { 0.88 }
-                    corner: 0.78
-                    wash: if t.dark { 0.035 } else { 0.07 }
+                    width: 0.6
+                    glow_spread: 6.0
+                    glow: if t.dark { 0.04 } else { 0.03 }
+                    prism: 0.0
+                    sheen: if t.dark { 0.48 } else { 0.42 }
+                    corner: 0.42
+                    wash: if t.dark { 0.025 } else { 0.03 }
                 })
-                shadow_blur: 28.0
-                shadow_dy: 12.0
-                shadow_alpha: if t.dark { 0.46 } else { 0.15 }
                 radius: t.radius_lg()
                 corners: .Rounded
                 pad: ui.Insets.all(24.0)
                 fade_enter: true
                 fade_exit: true
-                scale: 1.0
+                enter_dy: 10.0
+                transition: .Curve(motion.POP.enter)
             })
             v.stack("content", ui.Box { style: st, w: .Fixed { pt: width }, h: .Hug }) { mut v =>
                 v.describe_dialog()
+                if t.appkit { v.on_input_masked(ui.InputMask.of(.Down)) { move _event => .Take } }
                 v.key(.Escape, ui.Mods {}, on_close.clone())
                 v.col("body", ui.Box { gap: 16.0 }) { mut v => body(mut v) }
                 if close_x {
                     v.row("x_row", ui.Box { h: .Hug, justify: .End }) { mut v =>
-                        let xs = v.style(ui.Style { opacity: 0.72, hover_opacity: .Some(1.0), hover_bg: .Some(t.accent.scale_alpha(0.55)), corners: .Capsule })
-                        v.row("close", ui.Box { style: xs, w: .Fixed { pt: 26.0 }, h: .Fixed { pt: 26.0 }, align: .Center, justify: .Center }) { mut v =>
-                            v.on_click(on_close.clone())
-                            v.describe(0u8, "Close")
-                            icon(mut v, "x", "xmark", 12.5, t.foreground)
+                        if t.appkit {
+                            native_control(mut v, "close", "icon", "xmark", "关闭", false, .Fixed { pt: 26.0 }, 26.0, on_close.clone())
+                        } else {
+                            let xs = v.style(ui.Style { opacity: 0.72, hover_opacity: .Some(1.0), hover_bg: .Some(t.accent.scale_alpha(0.55)), corners: .Capsule })
+                            v.row("close", ui.Box { style: xs, w: .Fixed { pt: 26.0 }, h: .Fixed { pt: 26.0 }, align: .Center, justify: .Center }) { mut v =>
+                                v.on_click(on_close.clone())
+                                v.describe(0u8, "Close")
+                                icon(mut v, "x", "xmark", 12.5, t.foreground)
+                            }
                         }
                     }
                 }
@@ -122,7 +125,7 @@ pub fn alert_dialog_footer<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, k
 /// `<SheetContent side>`: a full-height (or full-width) panel against one window edge.
 pub fn sheet<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, key: str, open: bool, side: Side, size: f32, t: Theme, on_close: Msg, body: |mut ui.View<Msg>| -> ()) {
     if !open { return }
-    overlay(mut v, key, true, on_close) { mut v =>
+    overlay(mut v, key, true, t.appkit, on_close) { mut v =>
         match side {
             Side.Right => v.row("edge", ui.Box { w: .Fill, h: .Fill, justify: .End }) { mut v => sheet_panel(mut v, side, size, t, on_close, body) }
             Side.Left => v.row("edge", ui.Box { w: .Fill, h: .Fill, justify: .Start }) { mut v => sheet_panel(mut v, side, size, t, on_close, body) }
@@ -137,40 +140,43 @@ priv fn sheet_panel<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, side: Si
     // `w-3/4 sm:max-w-sm`
     let size = std.num.min(size, v.vp().w * 0.75)
     let st = v.style(ui.Style {
-        overlay: true
+        overlay: !t.appkit
         blocks_input: true
         frost: 1.0
         glass: .Surface
-        bg: .Some(t.popover)
+        bg: .Some(if t.appkit { t.popover.with_alpha(1.0) } else { t.popover })
         color: .Some(t.popover_foreground)
-        border_w: 0.85
-        border: .Some(ui.Color.from_rgb(0xffffffu32, if t.dark { 0.18 } else { 0.88 }))
+        border_w: 0.6
+        border: .Some(if t.dark { ui.Color.srgb(255u8, 255u8, 255u8, 0.14) } else { ui.Color.srgb(15u8, 23u8, 42u8, 0.10) })
         glass_rim: .Some(ui.GlassRim {
-            width: 1.2
-            glow_spread: 7.0
-            glow: if t.dark { 0.07 } else { 0.13 }
-            prism: if t.dark { 0.12 } else { 0.18 }
-            sheen: if t.dark { 0.60 } else { 0.84 }
-            corner: 0.65
-            wash: if t.dark { 0.03 } else { 0.06 }
+            width: 0.6
+            glow_spread: 5.5
+            glow: if t.dark { 0.035 } else { 0.025 }
+            prism: 0.0
+            sheen: if t.dark { 0.44 } else { 0.38 }
+            corner: 0.36
+            wash: if t.dark { 0.02 } else { 0.025 }
         })
-        shadow_blur: 28.0
-        shadow_dy: 0.0
-        shadow_alpha: if t.dark { 0.44 } else { 0.14 }
         fade_enter: true
         fade_exit: true
         enter_dy: if side is .Bottom { 24.0 } else if side is .Top { -24.0 } else { 0.0 }
+        transition: .Curve(motion.SETTLE.enter)
     })
     v.stack("content", ui.Box { style: st, w: if vertical { .Fixed { pt: size } } else { .Fill }, h: if vertical { .Fill } else { .Hug } }) { mut v =>
         v.describe_dialog()
+        if t.appkit { v.on_input_masked(ui.InputMask.of(.Down)) { move _event => .Take } }
         v.key(.Escape, ui.Mods {}, on_close.clone())
         v.col("body", ui.Box { h: if vertical { .Fill } else { .Hug }, gap: 16.0 }) { mut v => body(mut v) }
         v.row("x_row", ui.Box { h: .Hug, justify: .End, pad: ui.Insets { top: 14.0, right: 16.0 } }) { mut v =>
-            let xs = v.style(ui.Style { opacity: 0.72, hover_opacity: .Some(1.0), hover_bg: .Some(t.accent.scale_alpha(0.55)), corners: .Capsule })
-            v.row("close", ui.Box { style: xs, w: .Fixed { pt: 26.0 }, h: .Fixed { pt: 26.0 }, align: .Center, justify: .Center }) { mut v =>
-                v.on_click(on_close.clone())
-                v.describe(0u8, "Close")
-                icon(mut v, "x", "xmark", 12.5, t.foreground)
+            if t.appkit {
+                native_control(mut v, "close", "icon", "xmark", "关闭", false, .Fixed { pt: 26.0 }, 26.0, on_close.clone())
+            } else {
+                let xs = v.style(ui.Style { opacity: 0.72, hover_opacity: .Some(1.0), hover_bg: .Some(t.accent.scale_alpha(0.55)), corners: .Capsule })
+                v.row("close", ui.Box { style: xs, w: .Fixed { pt: 26.0 }, h: .Fixed { pt: 26.0 }, align: .Center, justify: .Center }) { mut v =>
+                    v.on_click(on_close.clone())
+                    v.describe(0u8, "Close")
+                    icon(mut v, "x", "xmark", 12.5, t.foreground)
+                }
             }
         }
     }
@@ -194,10 +200,10 @@ pub fn sheet_footer<Msg>(mut v: ui.View<Msg>, key: str, body: (mut ui.View<Msg>)
 /// `<Drawer>` (vaul): a bottom sheet with rounded top corners and a grab handle.
 pub fn drawer<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, key: str, open: bool, t: Theme, on_close: Msg, body: |mut ui.View<Msg>| -> ()) {
     if !open { return }
-    overlay(mut v, key, true, on_close) { mut v =>
+    overlay(mut v, key, true, t.appkit, on_close) { mut v =>
         v.col("edge", ui.Box { w: .Fill, h: .Fill, justify: .End }) { mut v =>
             let st = v.style(ui.Style {
-                overlay: true
+                overlay: !t.appkit
                 blocks_input: true
                 bg: .Some(t.background)
                 border_w: 1.0
@@ -210,6 +216,7 @@ pub fn drawer<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, key: str, open
             })
             v.col("content", ui.Box { style: st, max_h: 640.0, align: .Center }) { mut v =>
                 v.describe_dialog()
+                if t.appkit { v.on_input_masked(ui.InputMask.of(.Down)) { move _event => .Take } }
                 v.key(.Escape, ui.Mods {}, on_close.clone())
                 let hst = v.style(ui.Style { bg: .Some(t.muted), corners: .Capsule })
                 v.col("handle_pad", ui.Box { w: .Hug, pad: ui.Insets { left: 0.0, top: 16.0, right: 0.0, bottom: 0.0 } }) { mut v =>

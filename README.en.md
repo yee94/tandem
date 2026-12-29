@@ -18,10 +18,8 @@
 | Login | Devices (Auto-discovery) |
 | :---: | :---: |
 | ![Tandem login screen](assets/screenshots/login-light.png) | ![Tandem devices list](assets/screenshots/devices-light.png) |
-| **Device Links & Desktop / Port Forwarding** | **Domain Editor & Rewrite Preview** |
-| ![Tandem device links modal](assets/screenshots/links-light.png) | ![Tandem domain editor and preview](assets/screenshots/domain-edit-light.png) |
-| **Traffic Log (Local Time / 4-Route Filters)** | **Settings (Rates / AI / UDP Toggle)** |
-| ![Tandem traffic log](assets/screenshots/traffic-light.png) | ![Tandem settings page](assets/screenshots/settings-light.png) |
+| **Traffic Log (Local Time / 4-Route Filters)** | **Domain Editor & Rewrite Preview** |
+| ![Tandem traffic log](assets/screenshots/traffic-light.png) | ![Tandem domain editor and preview](assets/screenshots/domain-edit-light.png) |
 
 <p align="center"><img src="assets/screenshots/menubar-rates.png" width="520" alt="macOS menu bar live throughput icon (dark and light mode)"></p>
 

@@ -1,0 +1,167 @@
+namespace tandem_ui
+
+priv const FILTER_KEYS: [str; 6] = ["all", "lan", "ipv6", "udp", "relay", "failed"]
+
+priv fn native_value(s: AppState, m: Msg) -> str {
+    match m {
+        .LoginInputChanged { .. } => s.login_input.value.clone()
+        .Domain(.Root(_)) => s.domains.zone_input.value.clone()
+        .Domain(.Name(_)) => s.domains.draft.name.value.clone()
+        .Domain(.Service(_)) => s.domains.draft.service.value.clone()
+        .Domain(.Url(_)) => s.domains.draft.url.value.clone()
+        .Domain(.MatchPath(_)) => s.domains.draft.match_path.value.clone()
+        .Domain(.ReplacePath(_)) => s.domains.draft.replace_path.value.clone()
+        .Domain(.Request(_)) => s.domains.draft.request.value.clone()
+        .Domain(.Search(_)) => s.domains.search.value.clone()
+        _ => ""
+    }
+}
+
+priv fn widget_action(s: AppState, m: Msg, move text: str) -> Msg {
+    if m is .SelectNav { .. } {
+        let tab: NavTab = match text {
+            "0" => .Devices, "1" => .Domains, "2" => .Traffic, "3" => .Identity, "5" => .Settings
+            _ => { return .Noop }
+        }
+        return .SelectNav { tab }
+    }
+    if m is .SetThemeMode(_) {
+        return match text { "0" => .SetThemeMode(.System), "1" => .SetThemeMode(.Light), "2" => .SetThemeMode(.Dark), _ => .Noop }
+    }
+    let selection = ui.TextField {}.selection
+    selection.caret = native_value(s, m).len()
+    // Blood ignores empty pastes. A cleared AppKit field deletes the previous selection.
+    let change = ui.FieldChange { operation: if text.is_empty() { .Backspace } else { .Paste }, selection, text: move text }
+    match m {
+        .LoginInputChanged { .. } => .LoginInputChanged { change: move change }
+        .Domain(.Root(_)) => .Domain(.Root(move change))
+        .Domain(.Name(_)) => .Domain(.Name(move change))
+        .Domain(.Service(_)) => .Domain(.Service(move change))
+        .Domain(.Url(_)) => .Domain(.Url(move change))
+        .Domain(.MatchPath(_)) => .Domain(.MatchPath(move change))
+        .Domain(.ReplacePath(_)) => .Domain(.ReplacePath(move change))
+        .Domain(.Request(_)) => .Domain(.Request(move change))
+        .Domain(.Search(_)) => .Domain(.Search(move change))
+        _ => m.clone()
+    }
+}
+
+priv fn displayed_widget(scene: ui.Scene<Msg>, id: u64) -> Option<Msg> {
+    let .Some(b) = scene.routing.displayed.block else { return .None }
+    for action in scene.bindings[b].actions {
+        if action.key == id { return scene.bindings[b].msgs.get_cloned(action.msg.to_u64()) }
+    }
+    .None
+}
+
+// Match actions to the committed layout, never to the order of a newly filtered list.
+priv fn sync_widgets(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: AppState) -> bool needs { MenuBar } {
+    let .Some(ix) = r.find_slot(ui.app.MAIN) else { return false }
+    let .Some(slot) = r.take_slot(ix) else { return false }
+    defer r.restore_slot(ix, move slot)
+    let scene = slot.session.scene
+    let v = scene.slab.v
+    let changed = false
+    let event = MenuBar.widget_event()
+    while event != 0 {
+        let bytes = std.bytes.Bytes.zeroed(65536)
+        defer bytes.zeroize()
+        let n = MenuBar.widget_text(mut bytes.slice_mut(0, 65536))
+        let id = event
+        event = MenuBar.widget_event()
+        if n > 65536 { continue }
+        for a in v.decl.surfaces {
+            let i = a.node.to_u64()
+            if v.decl.id[i].bits != id { continue }
+            if displayed_widget(scene, id) is .Some(bound) {
+                let msg = widget_action(s, bound, bytes.to_str_range(0, n) ?? "")
+                let cmds = ui.Cmds.new<Msg>()
+                reduce(mut s, move msg, mut cmds)
+                changed = true
+            }
+            break
+        }
+    }
+    MenuBar.widgets_begin()
+    for p in scene.surfaces() {
+        let i = p.slot_id.to_u64()
+        if !p.visible || i >= v.decl.len() { continue }
+        let start = v.decl.text_at[i].to_u64()
+        let end = start + v.decl.text_len[i].to_u64()
+        let binding = displayed_widget(scene, v.decl.id[i].bits)
+        let value = if binding is .Some(bound) { native_value(s, bound) } else { "" }
+        let b = p.rect
+        let c = p.clip
+        MenuBar.widget(v.decl.id[i].bits, v.decl.bytes[start..end], value, if binding.is_some() { 1 } else { 0 }, b.x,b.y,b.w,b.h,c.x,c.y,c.w,c.h)
+    }
+    MenuBar.widgets_end()
+    changed
+}
+
+priv fn native_action(s: AppState, event: i32) -> Option<Msg> {
+    if s.account.is_none() || !(s.modal is .None) { return .None }
+    if s.nav is .Devices && event == 1 && s.cli_path.is_some() { return .Some(.ScanDevices) }
+    if s.nav is .Traffic && event >= 10 && event < 16 { return .Some(.FilterTraffic(FILTER_KEYS[(event - 10).to_u64()].clone())) }
+    .None
+}
+
+// The native pane occupies a fixed toolbar slot above the scroll view. Its bounds come from Blood's layout.
+priv fn sync_native_controls(mut r: ui.app.Runner<ui.app.Main, Msg>, s: AppState) needs { MenuBar } {
+    let root = ui.key("root").child("ws_root").child("ws_main")
+    let page: i32 = 0
+    let value: i32 = 0
+    let key = root
+    if s.account.is_some() && s.modal is .None {
+        match s.nav {
+            .Devices => {
+                if !s.peers.is_empty() || s.peers_error.is_some() {
+                    page = 1
+                    key = root.child("dev_page").child("dev_toolbar").child("actions").child("native")
+                    if s.cli_path.is_some() { value = 10 }
+                }
+            }
+            .Traffic => {
+                page = 2
+                key = root.child("traffic").child("native")
+                for i in 0..FILTER_KEYS.len() { if s.traffic.filter == FILTER_KEYS[i] { value = i.to_i32() } }
+            }
+            _ => {}
+        }
+    }
+    if page != 0 && r.find_slot(ui.app.MAIN) is .Some(ix) {
+        if r.take_slot(ix) is .Some(slot) {
+            let rect = slot.session.scene.rect_of(key)
+            r.restore_slot(ix, move slot)
+            if rect is .Some(b) {
+                MenuBar.controls_sync(page, value, b.x, b.y, b.w, b.h)
+                return
+            }
+        }
+    }
+    MenuBar.controls_sync(0, 0, 0.0, 0.0, 0.0, 0.0)
+}
+
+test "native field edits replace the whole value and clearing removes the last character" {
+    let s = AppState { account: .Some("studio"), nav: .Domains }
+    let cmds = ui.Cmds.new<Msg>()
+    let binding = Msg.Domain(.Search(ui.FieldChange { operation: .Select, selection: s.domains.search.selection }))
+    for text in ["网页预览", "页", "", "abc", ""] {
+        let msg = widget_action(s, binding, text.clone())
+        reduce(mut s, move msg, mut cmds)
+        assert s.domains.search.value == text
+    }
+}
+
+test "native toolbar events stay scoped to the active page and modal state" {
+    let s = AppState { account: .Some("studio"), nav: .Traffic, native_controls: true }
+    for i in 0..FILTER_KEYS.len() {
+        assert native_action(s, 10 + i.to_i32()) is .Some(.FilterTraffic(route)) && route == FILTER_KEYS[i]
+    }
+    assert native_action(s, 16).is_none()
+    s.nav = .Settings
+    assert native_action(s, 10).is_none()
+    assert widget_action(s, .SetThemeMode(.System), "2") is .SetThemeMode(.Dark)
+    s.nav = .Traffic
+    s.modal = .ConfirmLogout
+    assert native_action(s, 10).is_none()
+}

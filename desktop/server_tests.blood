@@ -70,7 +70,7 @@ test "settings stays at the bottom of the sidebar and opens at both window sizes
         let sh = ui.FakeShell {}
         let _ = scene.step_outline_with(s, mut sh, ui.OutlineText {}, draw_app)
         let .Some(rect) = scene.rect_of(button) else { assert false; return }
-        assert rect.y + rect.h == height - 10.0
+        assert rect.y + rect.h == height - 24.0
         scene.input_with(mut s, .Activate { id: button }, draw_app, workspace_input)
         assert s.nav is .Settings && s.loading == .Some(NavTab.Settings)
     }
@@ -122,6 +122,22 @@ test "traffic has honest empty filters, timestamps, rates and explicit clear con
     assert s.modal is .ClearTraffic && s.pending is .None
     reduce(mut s, .ConfirmClearTraffic, mut cmds)
     assert s.pending == .Traffic { clear: true }
+}
+
+test "control logs identify a machine without treating the account server as a peer" {
+    let parsed = provide { TrafficClock } {
+        assert parse_traffic("123 status direct 1 2 100 ok @1234").is_none()
+        parse_traffic("123 status direct 1 2 100 ok https://example.org 192.0.2.1 @fedcba987654\n124 discover unknown 0 0 0 failed @0123456789ab\n125 status direct 1 2 100 ok https://example.org")
+    }
+    let .Some(rows) = parsed else { assert false; return }
+    let .Ok(peer) = parse_card(SAMPLE_PEER_CARD) else { assert false; return }
+    let s = AppState { peers: [peer.clone()] }
+    assert traffic_device(s, rows[0].machine) is .Some(card) && card.host == peer.host
+    assert rows[0].address == "https://example.org · IP 192.0.2.1"
+    assert rows[1].machine == "0123456789ab" && rows[1].address.is_empty()
+    assert traffic_device(s, rows[2].machine).is_none()
+    s.peers.push(peer.clone())
+    assert traffic_device(s, rows[0].machine).is_none()
 }
 
 test "traffic panel separates four device paths from control traffic and legacy rows" {

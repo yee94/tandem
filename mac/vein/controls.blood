@@ -1,0 +1,40 @@
+namespace controls
+
+pub enum Msg { Sync(str, str), Choose(u64), Refresh }
+pub struct State { page: str = "", selected: u64 = 0, enabled: bool = false }
+
+pub fn init(mut _s: State, mut _c: vein.Cmds<Msg>) {}
+
+pub fn view(s: State, mut v: vein.View<Msg>) {
+    system.on_host(mut v) { name, text => .Sync(name.clone(), text.clone()) }
+    v.row("controls", vein.Style { w: .Fill, h: .Fill, align: .Center, pad: vein.xy(4.0, 4.0) }) { mut v =>
+        if s.page == "traffic" {
+            native.segmented(mut v, "routes", ["全部", "内网直连", "IPv6 直连", "UDP 直连", "中继", "失败"], s.selected, native.Segments { size: .Large }, vein.Style { w: .Fill }) { n => .Choose(n) }
+        } else if s.page == "devices" {
+            v.space()
+            native.button(mut v, "refresh", "arrow.clockwise|刷新设备", native.Button { look: .Glass, disabled: !s.enabled }, vein.Style {}, .Refresh)
+        }
+    }
+}
+
+pub fn on(mut s: State, move msg: Msg, mut c: vein.Cmds<Msg>) {
+    match move msg {
+        .Sync(page, text) => {
+            s.page = move page
+            let value = std.num.parse_u64(text) ?? 0
+            s.selected = value % 10
+            s.enabled = value >= 10
+        }
+        .Choose(n) => {
+            s.selected = n
+            system.tell_host(mut c, s.page, "$n")
+        }
+        .Refresh => system.tell_host(mut c, "refresh", "")
+    }
+}
+
+@export("vein_open") pub fn vein_open() -> u64 { vein.open<State, Msg>(State {}) }
+@export("vein_take") pub fn vein_take(app: u64, mut out: [u8]) -> u64 { vein.take<State, Msg>(app, mut out) }
+@export("vein_send") pub fn vein_send(app: u64, events: [u8]) -> u64 {
+    provide { vein.HostText, vein.Measure.Native } { vein.send<State, Msg>(app, events, init, view, on) }
+}

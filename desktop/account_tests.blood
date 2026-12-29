@@ -21,7 +21,7 @@ test "discovery refreshes access and removes missing devices" {
     assert s.modal is .Access { .. }
     finish_discovery(mut s, parse_directory(""))
     assert s.peers.is_empty()
-    reduce(mut s, .Link(.Web(false)), mut cmds)
+    reduce(mut s, .Link(.OpenHttp), mut cmds)
     assert s.pending is .None
     assert parse_directory("broken $SAMPLE_PEER_CARD").is_none()
     assert parse_directory("\n").is_some()

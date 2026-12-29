@@ -9,6 +9,10 @@ priv fn trial_button(mut v: ui.View<Msg>, t: shadcn.Theme) {
 priv const DEPLOYMENT_URL: str = "https://github.com/yee94/tandem/blob/main/SELF_HOSTING.md"
 
 priv fn help_link(mut v: ui.View<Msg>, key: str, label: str, t: shadcn.Theme, move event: Msg) {
+    if t.appkit {
+        shadcn.button(mut v, key, label, shadcn.ButtonProps { variant: .Link, size: .Sm }, t, move event)
+        return
+    }
     let font = t.font(12.5, ui.FACE_MEDIUM)
     let st = v.style(ui.Style { font, color: .Some(t.muted_foreground), hover_color: .Some(t.primary), inherit_hover: true })
     v.row(key, ui.Box { w: .Hug, h: .Fixed { pt: 28.0 }, align: .Center, pad: ui.Insets.xy(5.0, 0.0) }) { mut v =>
@@ -85,10 +89,16 @@ priv fn desktop_permission_rows(s: AppState, t: shadcn.Theme, mut v: ui.View<Msg
 priv fn draw_settings(s: AppState, t: shadcn.Theme, sc: SemanticColors, mut v: ui.View<Msg>) {
     let compact = v.width() < 916.0
     let margin: f32 = if compact { 16.0 } else { 26.0 }
-    let card_st = v.style(ui.Style { pad: ui.Insets.xy(16.0, 4.0), ..glass_card_style(t, sc, 16.0) })
-    let logout_st = v.style(ui.Style { pad: ui.Insets.xy(16.0, 13.0), ..glass_card_style(t, sc, 16.0) })
+    let card_st = v.style(ui.Style { pad: ui.Insets.xy(16.0, 4.0), ..panel_style(sc, 16.0) })
+    let logout_st = v.style(ui.Style { pad: ui.Insets.xy(16.0, 13.0), ..panel_style(sc, 16.0) })
     let items = split_ascii_tokens(s.server.saved)
-    v.col("settings", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.xy(margin, 0.0) }) { mut v =>
+    let page_st = v.style(ui.Style {
+        pad: ui.Insets.xy(margin, 0.0)
+        fade_enter: true
+        enter_dy: 6.0
+        transition: .Curve(motion.SWIFT.enter)
+    })
+    v.col("settings", ui.Box { w: .Fill, h: .Fill, style: page_st }) { mut v =>
         v.row("toolbar", ui.Box { h: .Fixed { pt: 72.0 }, align: .Center, pad: ui.Insets { top: 6.0 } }) { mut v =>
             shadcn.text(mut v, "title", "设置", t, 23.0, ui.FACE_SEMIBOLD, t.foreground)
         }
@@ -98,18 +108,22 @@ priv fn draw_settings(s: AppState, t: shadcn.Theme, sc: SemanticColors, mut v: u
                 v.col("general_sec", ui.Box { h: .Hug, gap: 7.0 }) { mut v =>
                     section_heading(mut v, "general_title", "常规", t)
                     v.col("general", ui.Box { h: .Hug, style: card_st }) { mut v =>
-                        v.row("appearance", ui.Box { h: .Hug, align: .Center, gap: 14.0, pad: ui.Insets.xy(0.0, 10.0) }) { mut v =>
+                        v.row("appearance", ui.Box { h: .Fixed { pt: 54.0 }, align: .Center, gap: 14.0 }) { mut v =>
                             shadcn.para(mut v, "label", "外观", t, 14.0, ui.FACE_MEDIUM, t.foreground)
-                            let seg_st = v.style(glass_segment_well(t))
-                            v.row("mode", ui.Box { w: .Hug, h: .Hug, gap: 2.0, align: .Center, style: seg_st }) { mut v =>
-                                for (k, lbl, mode) in [("system", "跟随系统", ThemeMode.System), ("light", "浅色", ThemeMode.Light), ("dark", "深色", ThemeMode.Dark)] {
-                                    shadcn.button(mut v, k, lbl, shadcn.ButtonProps { variant: if s.theme_mode == mode { .Default } else { .Ghost }, size: .Sm }, t, .SetThemeMode(mode))
+                            if t.appkit {
+                                let index = match s.theme_mode { .System => "0", .Light => "1", .Dark => "2" }
+                                shadcn.native_control(mut v, "mode", "appearance", index, "外观", false, .Fixed { pt: 240.0 }, 36.0, .SetThemeMode(s.theme_mode))
+                            } else {
+                                v.row("mode", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                                    for (k, lbl, mode) in [("system", "跟随系统", ThemeMode.System), ("light", "浅色", ThemeMode.Light), ("dark", "深色", ThemeMode.Dark)] {
+                                        selection_tab(mut v, k, lbl, s.theme_mode == mode, "settings_theme_thumb", t, .SetThemeMode(mode))
+                                    }
                                 }
                             }
                         }
                         if std.os.macos() {
                             shadcn.separator(mut v, "appearance_sep", t)
-                            v.row("menu", ui.Box { h: .Hug, align: .Center, gap: 14.0, pad: ui.Insets.xy(0.0, 11.0) }) { mut v =>
+                            v.row("menu", ui.Box { h: .Fixed { pt: 54.0 }, align: .Center, gap: 14.0 }) { mut v =>
                                 v.col("info", ui.Box { w: .Fill, h: .Hug, gap: 3.0 }) { mut v =>
                                     shadcn.text(mut v, "title", "在菜单栏显示 Tandem 速率", t, 14.0, ui.FACE_MEDIUM, t.foreground)
                                     shadcn.para(mut v, "detail", "显示实时速率并快速查看同账号服务", t, 12.0, ui.FACE_REGULAR, t.muted_foreground)
@@ -117,7 +131,9 @@ priv fn draw_settings(s: AppState, t: shadcn.Theme, sc: SemanticColors, mut v: u
                                 settings_switch(mut v, s.menu_enabled, t, "在菜单栏显示 Tandem 速率", .ToggleMenu)
                             }
                             shadcn.separator(mut v, "general_sep", t)
-                            v.row("updates", ui.Box { h: .Hug, align: .Center, gap: 14.0, pad: ui.Insets.xy(0.0, 10.0) }) { mut v =>
+                        }
+                        if std.os.macos() {
+                            v.row("updates", ui.Box { h: .Fixed { pt: 54.0 }, align: .Center, gap: 14.0 }) { mut v =>
                                 shadcn.para(mut v, "name", "启动时自动检查新版本", t, 14.0, ui.FACE_MEDIUM, t.foreground)
                                 shadcn.button(mut v, "check", "检查更新", shadcn.ButtonProps { variant: .Secondary, size: .Sm }, t, .CheckUpdate)
                             }
@@ -141,15 +157,6 @@ priv fn draw_settings(s: AppState, t: shadcn.Theme, sc: SemanticColors, mut v: u
                                 shadcn.para(mut v, "state", "优先内网与 IPv6 直连，关闭后回退至中继（仅影响新连接）", t, 12.0, ui.FACE_REGULAR, t.muted_foreground)
                             }
                             settings_switch(mut v, s.udp_enabled, t, "允许 UDP 直连", .ToggleUdp)
-                        }
-                        if !s.peers.is_empty() {
-                            shadcn.separator(mut v, "fwd_sep", t)
-                            v.row("forwarding", ui.Box { h: .Hug, align: .Center, gap: 14.0, pad: ui.Insets.xy(0.0, 10.0) }) { mut v =>
-                                shadcn.para(mut v, "label", "TCP 端口转发", t, 14.0, ui.FACE_MEDIUM, t.foreground)
-                                let target = s.peers[0].clone()
-                                for peer in s.peers { if s.access.active && s.access.peer == peer.raw { target = peer.clone() } }
-                                shadcn.button(mut v, "ports", if s.access.active { "管理转发" } else { "配置转发" }, shadcn.ButtonProps { size: .Sm, variant: .Secondary }, t, .ConfigurePorts(move target))
-                            }
                         }
                         if std.os.macos() {
                             shadcn.separator(mut v, "rpc_sep", t)

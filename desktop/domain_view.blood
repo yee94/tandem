@@ -7,15 +7,25 @@ priv fn draw_domains(s: AppState, t: shadcn.Theme, sc: SemanticColors, mut v: ui
     let matches = matching_domains(b)
     let first = b.page * DOMAINS_PER_PAGE
     let end = std.num.min<u64>(matches.len(), first + DOMAINS_PER_PAGE)
-    v.col("domains", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.xy(margin, 0.0) }) { mut v =>
+    let page_st = v.style(ui.Style {
+        pad: ui.Insets.xy(margin, 0.0)
+        fade_enter: true
+        enter_dy: 6.0
+        transition: .Curve(motion.SWIFT.enter)
+    })
+    v.col("domains", ui.Box { w: .Fill, h: .Fill, style: page_st }) { mut v =>
         v.row("toolbar", ui.Box { h: .Fixed { pt: 72.0 }, align: .Center, gap: 12.0, pad: ui.Insets { top: 6.0 } }) { mut v =>
             shadcn.text(mut v, "title", if b.remote_only { "同账号服务" } else { "域名分配" }, t, 23.0, ui.FACE_SEMIBOLD, t.foreground)
             v.col("find", ui.Box { w: .Fill, h: .Hug, align: .End }) { mut v =>
-                if !b.rows.is_empty() {
+                if t.appkit && !b.rows.is_empty() {
+                    v.row("search", ui.Box { w: .Fill, max_w: 220.0, h: .Fixed { pt: 36.0 } }) { mut v =>
+                        shadcn.native_control(mut v, "query", "search", "", "搜索", false, .Fill, 36.0, .Domain(.Search(ui.FieldChange { operation: .Select, selection: b.search.selection })))
+                    }
+                } else if !b.rows.is_empty() {
                     let search = v.style(ui.Style {
                         focus_for: v.scope_id().child("search").child("query")
                         pad: ui.Insets { left: 13.0, right: 8.0 }
-                        ..control_glass(t, sc.input_fill)
+                        ..control_style(sc.input_fill)
                     })
                     v.row("search", ui.Box { w: .Fill, max_w: 220.0, h: .Fixed { pt: 36.0 }, align: .Center, gap: 7.0, style: search }) { mut v =>
                         shadcn.icon(mut v, "glass", "magnifyingglass", 14.0, t.muted_foreground)
@@ -48,7 +58,7 @@ priv fn draw_domains(s: AppState, t: shadcn.Theme, sc: SemanticColors, mut v: ui
                 if s.identity.is_some() || !s.peers.is_empty() {
                     let row_pad_x: f32 = if compact { 12.0 } else { 18.0 }
                     section_heading(mut v, "machines_title", "设备域名", t)
-                    let machines_st = v.style(ui.Style { clip_children: true, ..glass_card_style(t, sc, 18.0) })
+                    let machines_st = v.style(ui.Style { clip_children: true, ..panel_style(sc, 18.0) })
                     v.col("machines", ui.Box { w: .Fill, h: .Hug, style: machines_st }) { mut v =>
                         if s.identity is .Some(me) {
                             v.row("local_domain", ui.Box { h: .Fixed { pt: 48.0 }, align: .Center, gap: 10.0, pad: ui.Insets.xy(row_pad_x, 0.0) }) { mut v =>
@@ -85,7 +95,7 @@ priv fn draw_domains(s: AppState, t: shadcn.Theme, sc: SemanticColors, mut v: ui
                     }
                 } else {
                     section_heading(mut v, "aliases_title", "服务域名", t)
-                    let surface = v.style(ui.Style { clip_children: true, ..glass_card_style(t, sc, 18.0) })
+                    let surface = v.style(ui.Style { clip_children: true, ..panel_style(sc, 18.0) })
                     v.col("table", ui.Box { w: .Fill, h: .Hug, style: surface, pad: ui.Insets { bottom: 4.0 } }) { mut v =>
                         draw_domain_line(s, .None, compact, t, sc, mut v)
                         shadcn.separator(mut v, "header_rule", t)
@@ -192,10 +202,15 @@ priv fn draw_domain_device(s: AppState, card: PairCard, local: bool, t: shadcn.T
 priv fn draw_domain_options(d: DomainDraft, t: shadcn.Theme, sc: SemanticColors, mut v: ui.View<Msg>) {
     v.col("advanced", ui.Box { h: .Hug, gap: 9.0 }) { mut v =>
         v.row("toggle", ui.Box { h: .Fixed { pt: 26.0 }, gap: 7.0, align: .Center }) { mut v =>
-            v.on_click(.Domain(.ToggleAdvanced))
-            v.describe(0u8, "高级选项")
-            shadcn.icon(mut v, "disclosure", if d.advanced { "chevron.down" } else { "chevron.right" }, 11.0, t.muted_foreground)
-            shadcn.text(mut v, "title", "高级选项", t, 13.5, ui.FACE_MEDIUM, t.foreground)
+            let symbol = if d.advanced { "chevron.down" } else { "chevron.right" }
+            if t.appkit {
+                shadcn.native_control(mut v, "disclosure", "link", symbol, "高级选项", false, .Fixed { pt: 88.0 }, 26.0, .Domain(.ToggleAdvanced))
+            } else {
+                v.on_click(.Domain(.ToggleAdvanced))
+                v.describe(0u8, "高级选项")
+                shadcn.icon(mut v, "disclosure", symbol, 11.0, t.muted_foreground)
+                shadcn.text(mut v, "title", "高级选项", t, 13.5, ui.FACE_MEDIUM, t.foreground)
+            }
             if !d.advanced && (!d.match_path.value.is_empty() || !d.keep_query) {
                 shadcn.text(mut v, "configured", "已配置", t, 12.0, ui.FACE_REGULAR, t.primary)
             }
@@ -267,51 +282,24 @@ priv fn draw_domain_editor(s: AppState, t: shadcn.Theme, sc: SemanticColors, mut
             v.col("form", ui.Box { h: .Hug, gap: 14.0, pad: ui.Insets.xy(20.0, 4.0) }) { mut v =>
                 v.row("service", ui.Box { h: .Hug, gap: 12.0 }) { mut v =>
                     v.col("service_name", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
-                        shadcn.text(mut v, "label", "服务名称", t, 13.0, ui.FACE_MEDIUM, t.foreground)
+                        v.row("heading", ui.Box { h: .Fixed { pt: 18.0 }, align: .Center }) { mut v =>
+                            shadcn.text(mut v, "label", "服务名称", t, 13.0, ui.FACE_MEDIUM, t.foreground)
+                        }
                         flat_text_field(mut v, "service", "网页预览", d.service, false, false, t, sc, |move c| Msg.Domain(.Service(move c)))
                     }
                     v.col("domain", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
-                        shadcn.text(mut v, "label", "域名", t, 13.0, ui.FACE_MEDIUM, t.foreground)
-                        let invalid = !d.name.value.is_empty() && name.is_empty()
-                        let frame = v.style(ui.Style {
-                            focus_for: v.scope_id().child("name").child("field")
-                            frost: 0.55
-                            squircle: true
-                            border_w: if invalid { 1.0 } else { 0.75 }
-                            border: .Some(if invalid { t.destructive.scale_alpha(0.65) } else { ui.Color.from_rgb(0xffffffu32, if t.dark { 0.11 } else { 0.82 }) })
-                            bg: .Some(sc.input_fill)
-                            radius: 10.0
-                            corners: .Rounded
-                            pad: ui.Insets { left: 12.0, right: 6.0 }
-                        })
-                        v.row("name", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 6.0, style: frame }) { mut v =>
-                            let font = t.font(13.5, ui.FACE_REGULAR)
-                            let input = v.style(ui.Style {
-                                font, bg: .Some(ui.Color.clear()), pad: ui.Insets.all(0.0)
-                                color: .Some(if d.name.value.is_empty() { t.muted_foreground } else { t.foreground })
-                                caret_ink: .Some(t.primary)
-                            })
-                            v.text_field("field", "preview", d.name, ui.FieldSpec { w: .Fill, h: .Fixed { pt: 38.0 }, font: .Some(font), style: input }, |move c| Msg.Domain(.Name(move c)))
-                            let suffix = ".${s.domains.zone}"
-                            let suffix_font = t.font(12.5, ui.FACE_MEDIUM)
-                            let suffix_st = v.style(ui.Style {
-                                bg: .Some(sc.surface_soft)
-                                border_w: 1.0
-                                border: .Some(ui.Color.from_rgb(0xffffffu32, if t.dark { 0.065 } else { 0.72 }))
-                                radius: 7.0
-                                corners: .Rounded
-                                pad: ui.Insets.xy(8.0, 3.0)
-                            })
-                            v.row("suffix", ui.Box { w: .Hug, h: .Hug, align: .Center, style: suffix_st }) { mut v =>
-                                let zst = v.style(ui.Style { font: suffix_font, color: .Some(t.muted_foreground) })
-                                shadcn.line(mut v, "zone", suffix, suffix_font, zst)
-                            }
+                        v.row("heading", ui.Box { h: .Fixed { pt: 18.0 }, gap: 6.0, align: .Center }) { mut v =>
+                            shadcn.text(mut v, "label", "域名", t, 13.0, ui.FACE_MEDIUM, t.foreground)
+                            let suffix = v.style(ui.Style { font: t.font(12.5, ui.FACE_REGULAR), color: .Some(t.muted_foreground) })
+                            v.text_box("suffix", ".${s.domains.zone}", .Fill, .Fixed { pt: 16.0 }, suffix)
                         }
+                        let invalid = !d.name.value.is_empty() && name.is_empty()
+                        flat_text_field(mut v, "name", "preview", d.name, invalid, false, t, sc, |move c| Msg.Domain(.Name(move c)))
                     }
                 }
                 v.col("target", ui.Box { h: .Hug, gap: 8.0 }) { mut v =>
                     shadcn.text(mut v, "label", "所在设备", t, 13.0, ui.FACE_MEDIUM, t.foreground)
-                    let group = v.style(ui.Style { pad: ui.Insets.all(4.0), ..glass_card_style(t, sc, 14.0) })
+                    let group = v.style(ui.Style { pad: ui.Insets.all(4.0), ..panel_style(sc, 14.0) })
                     v.col("devices", ui.Box { h: .Hug, gap: 2.0, style: group }) { mut v =>
                         if s.identity is .Some(card) { draw_domain_device(s, card, true, t, sc, mut v) }
                         for card in s.peers { draw_domain_device(s, card, false, t, sc, mut v) }
@@ -322,8 +310,7 @@ priv fn draw_domain_editor(s: AppState, t: shadcn.Theme, sc: SemanticColors, mut
                 }
                 v.col("upstream", ui.Box { h: .Hug, gap: 8.0 }) { mut v =>
                     shadcn.text(mut v, "label", "服务地址", t, 13.0, ui.FACE_MEDIUM, t.foreground)
-                    flat_text_field(mut v, "url", "端口或 http://127.0.0.1:3456", d.url, !target.url.is_empty() && routes.address(target.url).is_none(), false, t, sc, |move c| Msg.Domain(.Url(move c)))
-                    shadcn.para(mut v, "tip", "填端口（如 3000）或完整地址", t, 12.0, ui.FACE_REGULAR, t.muted_foreground)
+                    flat_text_field(mut v, "url", "3000 或 http://127.0.0.1:3456", d.url, !target.url.is_empty() && routes.address(target.url).is_none(), false, t, sc, |move c| Msg.Domain(.Url(move c)))
                 }
                 draw_domain_options(d, t, sc, mut v)
                 if !problem.is_empty() {

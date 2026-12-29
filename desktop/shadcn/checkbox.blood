@@ -22,6 +22,11 @@ pub fn checkbox_box<Msg>(mut v: ui.View<Msg>, key: str, checked: bool, invalid: 
 
 /// `<Checkbox>` with a `<Label>` beside it; the whole row toggles and sends `msg`.
 pub fn checkbox<Msg>(mut v: ui.View<Msg>, key: str, label: str, checked: bool, t: Theme, move msg: Msg) {
+    if t.appkit {
+        let width = v.measure_text(label, t.font(14.0, ui.FACE_MEDIUM)) + 32.0
+        native_control(mut v, key, "check", if checked { "1" } else { "0" }, label, false, .Fixed { pt: width }, 24.0, move msg)
+        return
+    }
     checkbox_with(mut v, key, label, "", checked, false, t, move msg)
 }
 

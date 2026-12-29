@@ -60,7 +60,6 @@ pub enum NavTab {
 pub enum ActiveModal {
     None
     Access { pub card: PairCard }
-    Link { pub card: PairCard }
     DomainDrawer
     EditRoot
     PermissionGuide
@@ -75,7 +74,6 @@ pub enum ActiveModal {
 @derive(Eq, Show)
 pub enum PendingAction {
     SetupNetwork
-    OpenWeb { pub url: str }
     OpenBrowser { pub url: str }
     CopyAgent
     Revoke { pub card: str }
@@ -103,7 +101,6 @@ pub enum Msg {
     DevicesPage(u64)
     CheckDevice(PairCard)
     ConnectDevice(PairCard)
-    ConfigurePorts(PairCard)
     RevokeDevice(PairCard)
     ConfirmRevokeSubmit
     CopyAgent
@@ -147,9 +144,6 @@ pub enum Msg {
 pub struct AppState {
     pub presence: Presence = Presence {}
     pub remote_desktop: LinkJob = LinkJob {}
-    pub access: LinkJob = LinkJob {}
-    pub service_port: str = ""
-    pub bind_port: str = ""
     pub credential: str = ""
     pub device_page: u64 = 0
     pub scan_due: bool = false
@@ -163,6 +157,7 @@ pub struct AppState {
     pub light_art: Artwork = Artwork {}
     pub dark_art: Artwork = Artwork {}
     pub theme_mode: ThemeMode = .System
+    pub native_controls: bool = false
     pub system_theme: ui.tokens.Theme = .Dark
     pub theme: ui.tokens.Theme = .Dark
     pub nav: NavTab = .Devices
@@ -256,13 +251,6 @@ pub fn reduce(mut s: AppState, move msg: Msg, mut _cmds: ui.Cmds<Msg>) {
                 s.domains.copied = ""
                 s.modal = .Access { card: move card }
                 s.pending = .Domains { args: ["domain", "list"] }
-            }
-        }
-        .ConfigurePorts(card) => {
-            if has_account_device(s.peers, card.raw) && s.account.is_some() {
-                s.service_port = ""
-                s.bind_port = ""
-                s.modal = .Link { card: move card }
             }
         }
         .RevokeDevice(card) => {
@@ -595,7 +583,7 @@ pub fn execute_cli_action(mut s: AppState, move action: PendingAction) needs { s
             }
         }
         .Traffic { clear } => load_traffic(mut s, clear)
-        .OpenWeb { .. } | .OpenBrowser { .. } | .Revoke { .. } | .CopyAgent | .OpenDeployment | .OpenTrial | .CheckUpdate | .RequestPermission(_) | .CopyServer | .CopyDomain { .. } | .CopyIdentity { .. } | .PasteIntoLoginField => {
+        .OpenBrowser { .. } | .Revoke { .. } | .CopyAgent | .OpenDeployment | .OpenTrial | .CheckUpdate | .RequestPermission(_) | .CopyServer | .CopyDomain { .. } | .CopyIdentity { .. } | .PasteIntoLoginField => {
             s.busy_label = ""
         }
         .Login { url, pin } => {
@@ -702,7 +690,7 @@ pub fn execute_cli_action(mut s: AppState, move action: PendingAction) needs { s
             s.cli_error = .None
             match cli_logout(cli_path) {
                 .Ok(_) => {
-                    s = AppState { theme: s.theme, theme_mode: s.theme_mode, system_theme: s.system_theme, menu_enabled: s.menu_enabled, udp_enabled: s.udp_enabled, light_art: s.light_art, dark_art: s.dark_art, pending: .None }
+                    s = AppState { native_controls: s.native_controls, theme: s.theme, theme_mode: s.theme_mode, system_theme: s.system_theme, menu_enabled: s.menu_enabled, udp_enabled: s.udp_enabled, light_art: s.light_art, dark_art: s.dark_art, pending: .None }
                     execute_refresh(mut s)
                     s.notice = .Some(Notice {
                         tone: .Ok

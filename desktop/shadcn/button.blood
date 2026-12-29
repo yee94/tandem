@@ -92,13 +92,14 @@ pub fn button_paint(t: Theme, variant: ButtonVariant) -> ButtonPaint {
         }
         ButtonVariant.Secondary => ButtonPaint {
             bg: t.secondary, fg: t.secondary_foreground, border: .None
-            hover_bg: over(t.background, t.secondary, 0.8), hover_fg: t.secondary_foreground
-            pressed_bg: over(t.background, t.secondary, 0.7)
+            hover_bg: if t.dark { ui.Color.from_rgb(0x34465du32, 1.0) } else { ui.Color.from_rgb(0xcfe2f8u32, 1.0) }
+            hover_fg: t.secondary_foreground
+            pressed_bg: if t.dark { ui.Color.from_rgb(0x405573u32, 1.0) } else { ui.Color.from_rgb(0xbcd7f5u32, 1.0) }
         }
         ButtonVariant.Ghost => ButtonPaint {
             bg: clear, fg: t.foreground, border: .None
-            hover_bg: if t.dark { t.accent.scale_alpha(0.5) } else { t.accent }, hover_fg: t.accent_foreground
-            pressed_bg: t.accent
+            hover_bg: t.accent, hover_fg: t.accent_foreground
+            pressed_bg: t.accent.scale_alpha(1.5)
         }
         ButtonVariant.Link => ButtonPaint {
             bg: clear, fg: t.primary, border: .None
@@ -123,14 +124,14 @@ pub struct ButtonMetrics {
 /// The metrics `buttonVariants` gives `size`.
 pub fn ButtonSize.metrics(size: ButtonSize) -> ButtonMetrics {
     match size {
-        ButtonSize.Default => ButtonMetrics { h: 36.0, pad_x: 16.0, pad_x_icon: 12.0, font_pt: 14.0, icon_pt: 16.0, gap: 8.0, square: false }
+        ButtonSize.Default => ButtonMetrics { h: 36.0, pad_x: 16.0, pad_x_icon: 12.0, font_pt: 13.0, icon_pt: 16.0, gap: 8.0, square: false }
         ButtonSize.Xs => ButtonMetrics { h: 24.0, pad_x: 8.0, pad_x_icon: 6.0, font_pt: 12.0, icon_pt: 12.0, gap: 4.0, square: false }
-        ButtonSize.Sm => ButtonMetrics { h: 32.0, pad_x: 12.0, pad_x_icon: 10.0, font_pt: 14.0, icon_pt: 16.0, gap: 6.0, square: false }
-        ButtonSize.Lg => ButtonMetrics { h: 40.0, pad_x: 24.0, pad_x_icon: 16.0, font_pt: 14.0, icon_pt: 16.0, gap: 8.0, square: false }
-        ButtonSize.Icon => ButtonMetrics { h: 36.0, pad_x: 0.0, pad_x_icon: 0.0, font_pt: 14.0, icon_pt: 16.0, gap: 0.0, square: true }
+        ButtonSize.Sm => ButtonMetrics { h: 32.0, pad_x: 12.0, pad_x_icon: 10.0, font_pt: 13.0, icon_pt: 16.0, gap: 6.0, square: false }
+        ButtonSize.Lg => ButtonMetrics { h: 40.0, pad_x: 24.0, pad_x_icon: 16.0, font_pt: 13.0, icon_pt: 16.0, gap: 8.0, square: false }
+        ButtonSize.Icon => ButtonMetrics { h: 36.0, pad_x: 0.0, pad_x_icon: 0.0, font_pt: 13.0, icon_pt: 16.0, gap: 0.0, square: true }
         ButtonSize.IconXs => ButtonMetrics { h: 24.0, pad_x: 0.0, pad_x_icon: 0.0, font_pt: 12.0, icon_pt: 12.0, gap: 0.0, square: true }
-        ButtonSize.IconSm => ButtonMetrics { h: 32.0, pad_x: 0.0, pad_x_icon: 0.0, font_pt: 14.0, icon_pt: 16.0, gap: 0.0, square: true }
-        ButtonSize.IconLg => ButtonMetrics { h: 40.0, pad_x: 0.0, pad_x_icon: 0.0, font_pt: 14.0, icon_pt: 16.0, gap: 0.0, square: true }
+        ButtonSize.IconSm => ButtonMetrics { h: 32.0, pad_x: 0.0, pad_x_icon: 0.0, font_pt: 13.0, icon_pt: 16.0, gap: 0.0, square: true }
+        ButtonSize.IconLg => ButtonMetrics { h: 40.0, pad_x: 0.0, pad_x_icon: 0.0, font_pt: 13.0, icon_pt: 16.0, gap: 0.0, square: true }
     }
 }
 
@@ -146,6 +147,15 @@ pub fn button<Msg>(mut v: ui.View<Msg>, key: str, label: str, props: ButtonProps
     let has_icon = props.icon != "" || props.icon_end != ""
     let pad_x = if has_icon { m.pad_x_icon } else { m.pad_x }
     let w: ui.Sizing = if m.square { .Fixed { pt: m.h } } else if props.full { .Fill } else { .Hug }
+    if t.appkit {
+        let symbol = if props.icon.is_empty() { props.icon_end } else { props.icon }
+        let tone = match props.variant { .Default => "primary", .Destructive => "danger", .Link => "link", _ => "button" }
+        let kind = if m.square { "icon" } else { tone }
+        let width = v.measure_text(label, t.font(m.font_pt, ui.FACE_MEDIUM)) + pad_x * 2.0 + (if has_icon { m.icon_pt + m.gap } else { 0.0 })
+        let size: ui.Sizing = if m.square || props.full { w } else { .Fixed { pt: std.num.max<f32>(width, 48.0) } }
+        native_control(mut v, key, kind, symbol, label, props.disabled, size, m.h, move msg)
+        return
+    }
     let st = v.style(button_style(t, props, p, pad_x))
     v.row(key, ui.Box { style: st, w, h: .Fixed { pt: m.h }, gap: m.gap, align: .Center, justify: .Center }) { mut v =>
         if props.disabled {
@@ -161,44 +171,21 @@ pub fn button<Msg>(mut v: ui.View<Msg>, key: str, label: str, props: ButtonProps
 
 /// The container style shared by every button-shaped control (Button, Toggle, Pagination...).
 pub fn button_style(t: Theme, props: ButtonProps, p: ButtonPaint, pad_x: f32) -> ui.Style {
-    let outline = props.variant is .Outline
-    let glass = props.variant is .Default | .Secondary | .Destructive
-    let rim_border: Option<ui.Color> = match props.variant {
-        ButtonVariant.Default => .Some(ui.Color.from_rgb(0xffffffu32, if t.dark { 0.24 } else { 0.36 }))
-        ButtonVariant.Secondary => .Some(ui.Color.from_rgb(0xffffffu32, if t.dark { 0.16 } else { 0.86 }))
-        ButtonVariant.Destructive => .Some(ui.Color.from_rgb(0xffffffu32, if t.dark { 0.22 } else { 0.34 }))
-        _ => p.border
-    }
     ui.Style {
-        glass: if glass { .Pill } else { .Flat }
-        frost: if props.variant is .Secondary { 0.85 } else if glass { 0.55 } else { 0.0 }
-        glass_rim: if glass {
-            .Some(ui.GlassRim {
-                width: 1.0
-                glow_spread: 5.0
-                glow: if t.dark { 0.065 } else { 0.11 }
-                prism: if t.dark { 0.12 } else { 0.16 }
-                sheen: if t.dark { 0.62 } else { 0.82 }
-                corner: 0.68
-                wash: if t.dark { 0.03 } else { 0.055 }
-            })
-        } else { .None }
         bg: .Some(p.bg)
         hover_bg: .Some(p.hover_bg)
         pressed_bg: .Some(p.pressed_bg)
         color: .Some(p.fg)
         hover_color: .Some(p.hover_fg)
-        border_w: if rim_border is .Some(_) { if glass { 0.75 } else { 1.0 } } else { 0.0 }
-        border: rim_border
-        radius: t.radius_md()
-        radii: props.group.radii(t.radius_md())
-        corners: if glass && props.group is .Alone { .Capsule } else { .Rounded }
+        radius: 9.0
+        squircle: true
+        radii: props.group.radii(9.0)
+        border: p.border
+        border_w: if p.border.is_some() { 0.5 } else { 0.0 }
         pad: ui.Insets.xy(pad_x, 0.0)
-        opacity: if props.disabled { 0.68 } else { 1.0 }
+        opacity: if props.disabled { 0.62 } else { 1.0 }
         group_opacity: props.disabled
-        shadow_blur: if glass { if t.dark { 12.0 } else { 10.0 } } else if outline { 2.0 } else { 0.0 }
-        shadow_dy: if glass { 3.0 } else if outline { 1.0 } else { 0.0 }
-        shadow_alpha: if glass { if t.dark { 0.26 } else { 0.08 } } else if outline { 0.05 } else { 0.0 }
+        transition: .Curve(motion.INSTANT.enter)
     }
 }
 

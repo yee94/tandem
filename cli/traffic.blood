@@ -5,6 +5,7 @@ priv struct Transfer {
     route: str = "unknown"
     address: str = ""
     remote: str = ""
+    machine: str = ""
     port: u16 = 0
     up: u64 = 0
     down: u64 = 0
@@ -36,6 +37,21 @@ priv fn traffic_address(value: str) -> bool {
     true
 }
 
+// Only retain a public key prefix. The peer argument can also contain a domain snapshot.
+priv fn traffic_machine(mine: str, peer: str) -> str {
+    let card = if valid_card(peer) { peer } else { mine }
+    if valid_card(card) { card[4..16].clone() } else { "" }
+}
+
+priv fn valid_machine_tag(tag: str) -> bool {
+    if tag.len() != 13 || !tag.starts_with("@") { return false }
+    for i in 1..13u64 {
+        let b = tag.byte(i)
+        if !(b >= 48 && b <= 57 || b >= 97 && b <= 102) { return false }
+    }
+    true
+}
+
 priv fn traffic_rows(root: str) -> Vec<str> needs { Windows, std.sys.Fs } fails { std.sys.IoError } {
     let file = "$root/traffic"
     if !std.sys.Fs.exists(file)? { return [] }
@@ -44,6 +60,7 @@ priv fn traffic_rows(root: str) -> Vec<str> needs { Windows, std.sys.Fs } fails 
     if rows.len() > 128 { fail refused() }
     for row in rows {
         let f = row.split(" ")
+        if f.len() >= 8 && valid_machine_tag(f[f.len()-1]) { f.truncate(f.len()-1) }
         if f.len() < 7 || f.len() > 9 || !(f[1] == "login" || f[1] == "leave" || f[1] == "discover" || f[1] == "domains" || f[1] == "putdomains" || f[1] == "inbox" || f[1] == "check" || f[1] == "pair" || f[1] == "forget" || f[1] == "desktop" || f[1] == "status" || f[1] == "transfer") { fail refused() }
         if f.len() >= 8 && !traffic_address(f[7]) { fail refused() }
         if f.len() == 9 && (f[8].len() > 64 || !traffic_address(f[8])) { fail refused() }
@@ -65,11 +82,12 @@ priv fn record_transfer(root: str, op: str, at: i64, sample: Transfer, micros: u
 priv fn traffic_line(op: str, at: i64, sample: Transfer, micros: u64, ok: bool) -> str {
     let kind = op.split(":")[0]
     // The protocol's relay operation only checks consent. No payload is relayed.
-    let action = if kind == "relay" { "status" } else { kind.clone() }
+    let action = match kind { "relay" => "status", "join" => "login", "revoke" => "forget", _ => kind.clone() }
     let result = if ok { "ok" } else { "failed" }
     let address = if traffic_address(sample.address) { " ${sample.address}" } else { "" }
     let remote = if sample.remote.len() <= 64 && traffic_address(sample.remote) { " ${sample.remote}" } else { "" }
-    "${at / 1000000000} $action ${sample.route} ${sample.up} ${sample.down} $micros $result$address$remote"
+    let tag = if valid_machine_tag("@${sample.machine}") { " @${sample.machine}" } else { "" }
+    "${at / 1000000000} $action ${sample.route} ${sample.up} ${sample.down} $micros $result$address$remote$tag"
 }
 
 priv fn save_traffic(root: str, move rows: Vec<str>) needs { Windows, std.sys.Fs } fails { std.sys.IoError } {

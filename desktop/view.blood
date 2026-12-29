@@ -18,59 +18,59 @@ priv fn tandem_theme(theme: ui.tokens.Theme) -> shadcn.Theme {
     let dark = theme is .Dark
     let base = shadcn.theme(.Zinc, dark)
     if dark {
-        let primary = ui.Color.from_rgb(0x1680f8u32, 1.0)
+        let primary = ui.Color.from_rgb(0x49a7ffu32, 1.0)
         shadcn.Theme {
             radius: 22.0
             background: ui.Color.from_rgb(0x010203u32, 1.0)
-            foreground: ui.Color.from_rgb(0xf2f5fau32, 1.0)
-            card: ui.Color.from_rgb(0x14171cu32, 1.0)
-            card_foreground: ui.Color.from_rgb(0xf2f5fau32, 1.0)
-            popover: ui.Color.from_rgb(0x13161bu32, 0.78)
-            popover_foreground: ui.Color.from_rgb(0xf2f5fau32, 1.0)
+            foreground: ui.Color.from_rgb(0xeff2f6u32, 1.0)
+            card: ui.Color.from_rgb(0x16181cu32, 1.0)
+            card_foreground: ui.Color.from_rgb(0xeff2f6u32, 1.0)
+            popover: ui.Color.from_rgb(0x14161au32, 0.95)
+            popover_foreground: ui.Color.from_rgb(0xeff2f6u32, 1.0)
             primary
-            primary_foreground: ui.Color.from_rgb(0xffffffu32, 1.0)
-            secondary: ui.Color.from_rgb(0xffffffu32, 0.09)
-            secondary_foreground: ui.Color.from_rgb(0xe8eef6u32, 1.0)
-            muted: ui.Color.from_rgb(0x16191fu32, 1.0)
+            primary_foreground: ui.Color.from_rgb(0x021c35u32, 1.0)
+            secondary: ui.Color.from_rgb(0x24272cu32, 1.0)
+            secondary_foreground: ui.Color.from_rgb(0xdde3ebu32, 1.0)
+            muted: ui.Color.from_rgb(0x16181cu32, 1.0)
             muted_foreground: ui.Color.from_rgb(0xa2acb9u32, 1.0)
-            accent: ui.Color.from_rgb(0xffffffu32, 0.13)
-            accent_foreground: ui.Color.from_rgb(0xf2f5fau32, 1.0)
-            border: ui.Color.srgb(255u8, 255u8, 255u8, 0.085)
-            input: ui.Color.srgb(255u8, 255u8, 255u8, 0.11)
-            sidebar: ui.Color.from_rgb(0x12151au32, 0.62)
-            sidebar_foreground: ui.Color.from_rgb(0xe2e8f0u32, 1.0)
-            sidebar_accent: ui.Color.from_rgb(0x1876e5u32, 0.30)
-            sidebar_accent_foreground: ui.Color.from_rgb(0xa8d6ffu32, 1.0)
-            sidebar_border: ui.Color.srgb(255u8, 255u8, 255u8, 0.06)
+            accent: ui.Color.from_rgb(0x30363eu32, 1.0)
+            accent_foreground: ui.Color.from_rgb(0xeff2f6u32, 1.0)
+            border: ui.Color.from_rgb(0x25282du32, 1.0)
+            input: ui.Color.srgb(255u8, 255u8, 255u8, 0.09)
+            sidebar: ui.Color.from_rgb(0x16181cu32, 0.75)
+            sidebar_foreground: ui.Color.from_rgb(0xdde3ebu32, 1.0)
+            sidebar_accent: ui.Color.from_rgb(0xffffffu32, 0.09)
+            sidebar_accent_foreground: ui.Color.from_rgb(0xf1f3f5u32, 1.0)
+            sidebar_border: ui.Color.srgb(255u8, 255u8, 255u8, 0.05)
             sidebar_primary: primary
-            sidebar_primary_foreground: ui.Color.from_rgb(0xffffffu32, 1.0)
+            sidebar_primary_foreground: ui.Color.from_rgb(0x021c35u32, 1.0)
             ..base
         }
     } else {
         let primary = ui.Color.from_rgb(0x0065c9u32, 1.0)
         shadcn.Theme {
             radius: 22.0
-            background: ui.Color.from_rgb(0xdceefdu32, 1.0)
+            background: ui.Color.from_rgb(0xddeefcu32, 1.0)
             foreground: ui.Color.from_rgb(0x0b223cu32, 1.0)
             card: ui.Color.from_rgb(0xffffffu32, 1.0)
             card_foreground: ui.Color.from_rgb(0x0b223cu32, 1.0)
-            popover: ui.Color.from_rgb(0xf8fcffu32, 0.72)
+            popover: ui.Color.from_rgb(0xf8fcffu32, 0.88)
             popover_foreground: ui.Color.from_rgb(0x0b223cu32, 1.0)
             primary
             primary_foreground: ui.Color.from_rgb(0xffffffu32, 1.0)
-            secondary: ui.Color.from_rgb(0xffffffu32, 0.62)
-            secondary_foreground: ui.Color.from_rgb(0x0e3356u32, 1.0)
+            secondary: ui.Color.from_rgb(0xe1eefau32, 1.0)
+            secondary_foreground: ui.Color.from_rgb(0x17426au32, 1.0)
             muted: ui.Color.from_rgb(0xedf4fbu32, 1.0)
             muted_foreground: ui.Color.from_rgb(0x4a647eu32, 1.0)
-            accent: ui.Color.from_rgb(0xcbe4fbu32, 0.72)
+            accent: ui.Color.from_rgb(0xd2e7fbu32, 1.0)
             accent_foreground: ui.Color.from_rgb(0x0b223cu32, 1.0)
-            border: ui.Color.srgb(15u8, 23u8, 42u8, 0.07)
-            input: ui.Color.srgb(15u8, 23u8, 42u8, 0.09)
-            sidebar: ui.Color.from_rgb(0xf8fcffu32, 0.46)
-            sidebar_foreground: ui.Color.from_rgb(0x163450u32, 1.0)
-            sidebar_accent: ui.Color.from_rgb(0x66b8ffu32, 0.34)
-            sidebar_accent_foreground: ui.Color.from_rgb(0x004e9fu32, 1.0)
-            sidebar_border: ui.Color.srgb(15u8, 23u8, 42u8, 0.06)
+            border: ui.Color.srgb(15u8, 23u8, 42u8, 0.06)
+            input: ui.Color.srgb(15u8, 23u8, 42u8, 0.08)
+            sidebar: ui.Color.from_rgb(0xf8fcffu32, 0.55)
+            sidebar_foreground: ui.Color.from_rgb(0x1e3b57u32, 1.0)
+            sidebar_accent: ui.Color.from_rgb(0x172331u32, 0.09)
+            sidebar_accent_foreground: ui.Color.from_rgb(0x172331u32, 1.0)
+            sidebar_border: ui.Color.srgb(15u8, 23u8, 42u8, 0.05)
             sidebar_primary: primary
             sidebar_primary_foreground: ui.Color.from_rgb(0xffffffu32, 1.0)
             ..base
@@ -83,102 +83,57 @@ priv fn semantic_colors(t: shadcn.Theme) -> SemanticColors {
         let teal = ui.Color.from_rgb(0x2dd4bfu32, 1.0)
         let warn = ui.Color.from_rgb(0xfbbf24u32, 1.0)
         SemanticColors {
-            surface_soft: ui.Color.from_rgb(0x14171cu32, 0.66)
-            surface_hover: ui.Color.from_rgb(0xffffffu32, 0.065)
-            input_fill: ui.Color.from_rgb(0x12151au32, 0.72)
-            accent_soft: t.primary.scale_alpha(0.16)
+            surface_soft: t.card.scale_alpha(0.84)
+            surface_hover: t.secondary
+            input_fill: ui.Color.from_rgb(0x1a1d22u32, 0.88)
+            accent_soft: t.primary.scale_alpha(0.10)
             teal
-            teal_soft: teal.scale_alpha(0.16)
+            teal_soft: teal.scale_alpha(0.14)
             warn
-            warn_soft: warn.scale_alpha(0.15)
-            danger_soft: t.destructive.scale_alpha(0.16)
+            warn_soft: warn.scale_alpha(0.13)
+            danger_soft: t.destructive.scale_alpha(0.14)
         }
     } else {
         let teal = ui.Color.from_rgb(0x087369u32, 1.0)
         let warn = ui.Color.from_rgb(0xb45309u32, 1.0)
         SemanticColors {
-            surface_soft: ui.Color.from_rgb(0xf8fcffu32, 0.54)
-            surface_hover: ui.Color.from_rgb(0x0065c9u32, 0.075)
-            input_fill: ui.Color.from_rgb(0xffffffu32, 0.60)
-            accent_soft: ui.Color.from_rgb(0x0065c9u32, 0.12)
+            surface_soft: ui.Color.from_rgb(0xf7fbffu32, 0.70)
+            surface_hover: t.secondary
+            input_fill: ui.Color.from_rgb(0xffffffu32, 0.74)
+            accent_soft: ui.Color.from_rgb(0xd4eaffu32, 1.0)
             teal
-            teal_soft: ui.Color.from_rgb(0x087369u32, 0.12)
+            teal_soft: ui.Color.from_rgb(0xe8faf7u32, 1.0)
             warn
-            warn_soft: ui.Color.from_rgb(0xb45309u32, 0.12)
-            danger_soft: ui.Color.from_rgb(0xdc2626u32, 0.11)
+            warn_soft: ui.Color.from_rgb(0xfdf5e6u32, 1.0)
+            danger_soft: ui.Color.from_rgb(0xfdeeeeu32, 1.0)
         }
     }
 }
 
-/// 玻璃控件共用内沿高光。
-priv fn control_glass(t: shadcn.Theme, fill: ui.Color) -> ui.Style {
-    ui.Style {
-        bg: .Some(fill)
-        glass: .Pill
-        frost: 0.9
-        corners: .Capsule
-        border_w: 0.75
-        glass_rim: .Some(ui.GlassRim {
-            width: 1.05
-            glow_spread: 5.5
-            glow: if t.dark { 0.06 } else { 0.12 }
-            prism: if t.dark { 0.12 } else { 0.18 }
-            sheen: if t.dark { 0.60 } else { 0.84 }
-            corner: if t.dark { 0.64 } else { 0.82 }
-            wash: if t.dark { 0.03 } else { 0.06 }
-        })
-        border: .Some(ui.Color.from_rgb(0xffffffu32, if t.dark { 0.16 } else { 0.88 }))
-        shadow_blur: if t.dark { 12.0 } else { 10.0 }
-        shadow_dy: 3.0
-        shadow_alpha: if t.dark { 0.24 } else { 0.07 }
-    }
+priv fn control_style(fill: ui.Color) -> ui.Style {
+    ui.Style { bg: .Some(fill), radius: 10.0, squircle: true }
 }
 
-/// 统一液态玻璃卡片样式（原生 GPU 液态玻璃折射 + 磨砂 + 镜面高光沿 + 柔和投影）。
-priv fn glass_card_style(t: shadcn.Theme, sc: SemanticColors, radius: f32) -> ui.Style {
-    ui.Style {
-        bg: .Some(sc.surface_soft)
-        glass: .Surface
-        frost: 1.0
-        squircle: true
-        border_w: 0.75
-        border: .Some(ui.Color.from_rgb(0xffffffu32, if t.dark { 0.14 } else { 0.86 }))
-        glass_rim: .Some(ui.GlassRim {
-            width: 1.15
-            glow_spread: 6.5
-            glow: if t.dark { 0.055 } else { 0.12 }
-            prism: if t.dark { 0.11 } else { 0.18 }
-            sheen: if t.dark { 0.56 } else { 0.82 }
-            corner: if t.dark { 0.60 } else { 0.80 }
-            wash: if t.dark { 0.025 } else { 0.06 }
-        })
-        shadow_blur: if t.dark { 16.0 } else { 14.0 }
-        shadow_dy: 5.0
-        shadow_alpha: if t.dark { 0.28 } else { 0.065 }
-        radius
-        corners: .Rounded
-    }
+priv fn panel_style(sc: SemanticColors, radius: f32) -> ui.Style {
+    ui.Style { bg: .Some(sc.surface_soft), radius, squircle: true }
 }
 
-/// 分段控制专用玻璃凹槽底托。
-priv fn glass_segment_well(t: shadcn.Theme) -> ui.Style {
-    ui.Style {
-        bg: .Some(if t.dark { ui.Color.from_rgb(0x000000u32, 0.36) } else { ui.Color.from_rgb(0x0f172au32, 0.055) })
-        glass: .Pill
-        frost: 0.85
-        corners: .Capsule
-        border_w: 0.75
-        border: .Some(ui.Color.from_rgb(0xffffffu32, if t.dark { 0.11 } else { 0.76 }))
-        glass_rim: .Some(ui.GlassRim {
-            width: 0.9
-            glow_spread: 4.5
-            glow: if t.dark { 0.03 } else { 0.07 }
-            prism: if t.dark { 0.07 } else { 0.10 }
-            sheen: if t.dark { 0.35 } else { 0.62 }
-            corner: 0.55
-            wash: if t.dark { 0.015 } else { 0.03 }
-        })
-        pad: ui.Insets.all(3.0)
+priv fn selection_tab(mut v: ui.View<Msg>, key: str, label: str, selected: bool, tag: str, t: shadcn.Theme, move msg: Msg) {
+    let font = t.font(13.0, ui.FACE_MEDIUM)
+    let ink = if selected { t.primary } else { t.muted_foreground }
+    let text = v.style(ui.Style { font, color: .Some(ink), inherit_hover: true, hover_color: .Some(if selected { ink } else { t.foreground }) })
+    v.col(key, ui.Box { w: .Hug, h: .Fixed { pt: 32.0 }, align: .Center, pad: ui.Insets.xy(7.0, 0.0) }) { mut v =>
+        v.on_click(move msg)
+        v.describe(if selected { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, label)
+        v.row("content", ui.Box { w: .Hug, h: .Fixed { pt: 29.0 }, align: .Center }) { mut v =>
+            shadcn.line(mut v, "label", label, font, text)
+        }
+        if selected {
+            let mark = v.style(ui.Style { bg: .Some(t.primary), corners: .Capsule, transition: .Curve(motion.GLIDE.enter) })
+            v.rect("thumb", ui.Box { style: mark, w: .Fill, h: .Fixed { pt: 2.5 } })
+            v.shared(tag)
+            v.decorative()
+        }
     }
 }
 
@@ -204,15 +159,19 @@ priv fn flat_text_field(
 ) {
     let h: f32 = 38.0
     let font = t.font(13.5, ui.FACE_REGULAR)
+    if t.appkit {
+        let action = send(ui.FieldChange { operation: .Select, selection: field.selection })
+        shadcn.native_control(mut v, key, "field", if invalid { "invalid" } else { "" }, placeholder, disabled, .Fill, h, move action)
+        return
+    }
     v.stack(key, ui.Box { w: .Fill, h: .Fixed { pt: h } }) { mut v =>
         let field_id = v.scope_id().child("field")
         let frame = v.style(ui.Style {
             focus_for: field_id
             bg: .Some(sc.input_fill)
-            frost: 0.55
             squircle: true
-            border_w: if invalid { 1.0 } else { 0.75 }
-            border: .Some(if invalid { t.destructive.scale_alpha(0.65) } else { ui.Color.from_rgb(0xffffffu32, if t.dark { 0.11 } else { 0.82 }) })
+            border_w: if invalid { 1.0 } else { 0.5 }
+            border: .Some(if invalid { t.destructive.scale_alpha(0.65) } else { t.input })
             radius: 10.0
             corners: .Rounded
             opacity: if disabled { 0.5 } else { 1.0 }
@@ -237,51 +196,6 @@ priv fn flat_text_field(
     }
 }
 
-/// 与 `flat_text_field` 外观一致的纯字符串输入框（用于直接绑定 `str` 的弹窗表单）。
-priv fn flat_str_field(
-    mut v: ui.View<Msg>,
-    key: str,
-    label: str,
-    value: str,
-    props: shadcn.InputProps,
-    t: shadcn.Theme,
-    sc: SemanticColors,
-    send: (move str) -> Msg,
-) {
-    let h: f32 = 38.0
-    let font = t.font(13.5, ui.FACE_REGULAR)
-    v.stack(key, ui.Box { w: .Fill, h: .Fixed { pt: h } }) { mut v =>
-        let field_id = v.scope_id().child("field")
-        let frame = v.style(ui.Style {
-            focus_for: field_id
-            bg: .Some(sc.input_fill)
-            frost: 0.55
-            squircle: true
-            border_w: if props.invalid { 1.0 } else { 0.75 }
-            border: .Some(if props.invalid { t.destructive.scale_alpha(0.65) } else { ui.Color.from_rgb(0xffffffu32, if t.dark { 0.11 } else { 0.82 }) })
-            radius: 10.0
-            corners: .Rounded
-        })
-        v.rect("frame", ui.Box { style: frame, w: .Fill, h: .Fill })
-        v.decorative()
-        let empty = value.is_empty() && !props.placeholder.is_empty()
-        let fst = v.style(ui.Style {
-            pad: ui.Insets.xy(12.0, 0.0)
-            bg: .Some(ui.Color.clear())
-            color: .Some(if empty { t.muted_foreground } else { t.foreground })
-            caret_ink: .Some(t.primary)
-            font
-        })
-        v.field(
-            "field",
-            if empty { props.placeholder } else { label },
-            value,
-            ui.FieldSpec { w: .Fill, h: .Fixed { pt: h }, font: .Some(font), style: fst },
-            send,
-        )
-    }
-}
-
 /// 无边框柔和色调状态胶囊。
 priv fn draw_soft_pill(
     mut v: ui.View<Msg>,
@@ -294,11 +208,7 @@ priv fn draw_soft_pill(
 ) {
     let st = v.style(ui.Style {
         bg: .Some(bg)
-        glass: .Pill
         corners: .Capsule
-        border_w: 0.75
-        border: .Some(ui.Color.from_rgb(0xffffffu32, if t.dark { 0.14 } else { 0.76 }))
-        glass_rim: .Some(ui.GlassRim { width: 0.8, glow: if t.dark { 0.04 } else { 0.08 }, prism: 0.08, sheen: 0.55, corner: 0.55, wash: 0.02 })
         pad: ui.Insets.xy(8.0, 2.0)
         clip_children: true
     })
@@ -328,6 +238,10 @@ priv fn draw_feedback_strip(s: AppState, t: shadcn.Theme, sc: SemanticColors, mu
             radius: 10.0
             corners: .Rounded
             pad: ui.Insets.xy(12.0, 8.0)
+            fade_enter: true
+            fade_exit: true
+            enter_dy: -6.0
+            transition: .Curve(motion.SWIFT.enter)
         })
         v.row("busy_strip", ui.Box { h: .Hug, gap: 8.0, align: .Center, style: busy_st }) { mut v =>
             shadcn.icon(mut v, "spin_ic", "arrow.triangle.2.circlepath", 13.5, t.primary)
@@ -347,6 +261,10 @@ priv fn draw_feedback_strip(s: AppState, t: shadcn.Theme, sc: SemanticColors, mu
             radius: 10.0
             corners: .Rounded
             pad: ui.Insets.xy(12.0, 9.0)
+            fade_enter: true
+            fade_exit: true
+            enter_dy: -6.0
+            transition: .Curve(motion.SWIFT.enter)
         })
         v.row("notice_bar", ui.Box { h: .Hug, gap: 10.0, align: .Center, justify: .SpaceBetween, style: bar_st }) { mut v =>
             v.row("notice_left", ui.Box { w: .Fill, h: .Hug, gap: 9.0, align: .Start }) { mut v =>
@@ -380,6 +298,10 @@ priv fn draw_theme_button(s: AppState, t: shadcn.Theme, mut v: ui.View<Msg>) {
         .Light => ("外观：浅色", "sun.max")
         .Dark => ("外观：深色", "moon")
     }
+    if t.appkit {
+        shadcn.native_control(mut v, "theme_btn", "icon", icon, label, false, .Fixed { pt: 30.0 }, 30.0, .ToggleTheme)
+        return
+    }
     shadcn.button(
         mut v,
         "theme_btn",
@@ -400,7 +322,7 @@ priv fn draw_logged_out_topbar(s: AppState, t: shadcn.Theme, mut v: ui.View<Msg>
             glyph(mut v, "lo_logo", 24.0, marks(s).brand)
             shadcn.text(mut v, "lo_name", "Tandem", t, 16.0, ui.FACE_SEMIBOLD, t.foreground)
         }
-        let tools = v.style(control_glass(t, t.sidebar))
+        let tools = v.style(control_style(t.sidebar))
         v.row("lo_tools", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 4.0, pad: ui.Insets.xy(5.0, 2.0), style: tools }) { mut v =>
             shadcn.button(
                 mut v,
@@ -460,12 +382,12 @@ priv fn draw_logged_out_screen(s: AppState, t: shadcn.Theme, sc: SemanticColors,
                     }
                     let can_login = (parsed is .Ok(_)) && (s.cli_path is .Some(_))
 
-                    let bar = control_glass(t, sc.input_fill)
+                    let bar = control_style(sc.input_fill)
                     bar.pad = ui.Insets { left: 20.0, top: 8.0, right: 8.0, bottom: 8.0 }
-                    if is_invalid { bar.border = .Some(t.destructive) }
-                    let bar_st = v.style(bar)
+                    if is_invalid { bar.border_w = 1.0; bar.border = .Some(t.destructive) }
+                    let bar_st = v.style(if t.appkit { ui.Style {} } else { bar })
                     v.row("lo_input_bar", ui.Box { w: .Fill, h: .Fixed { pt: 56.0 }, gap: 8.0, align: .Center, style: bar_st }) { mut v =>
-                        shadcn.icon(mut v, "lo_in_ic", "link", 17.0, t.primary)
+                        if !t.appkit { shadcn.icon(mut v, "lo_in_ic", "link", 17.0, t.primary) }
                         v.col("lo_field_wrap", ui.Box { w: .Fill, h: .Fixed { pt: 36.0 }, justify: .Center }) { mut v =>
                             let font = t.font(15.0, ui.FACE_REGULAR)
                             let empty = s.login_input.value.is_empty()
@@ -476,13 +398,17 @@ priv fn draw_logged_out_screen(s: AppState, t: shadcn.Theme, sc: SemanticColors,
                                 caret_ink: .Some(t.primary)
                                 font
                             })
-                            v.text_field(
-                                "login_args_input",
-                                "粘贴账号登录信息",
-                                s.login_input,
-                                ui.FieldSpec { w: .Fill, h: .Fixed { pt: 36.0 }, font: .Some(font), style: fst },
-                                |move c| Msg.LoginInputChanged { change: move c },
-                            )
+                            if t.appkit {
+                                shadcn.native_control(mut v, "login_args_input", "secure", if is_invalid { "invalid" } else { "" }, "粘贴账号登录信息", false, .Fill, 36.0, .LoginInputChanged { change: ui.FieldChange { operation: .Select, selection: s.login_input.selection } })
+                            } else {
+                                v.text_field(
+                                    "login_args_input",
+                                    "粘贴账号登录信息",
+                                    s.login_input,
+                                    ui.FieldSpec { w: .Fill, h: .Fixed { pt: 36.0 }, font: .Some(font), style: fst },
+                                    |move c| Msg.LoginInputChanged { change: move c },
+                                )
+                            }
                         }
                         if !s.login_input.value.is_empty() {
                             shadcn.button(
@@ -625,32 +551,18 @@ priv fn draw_workspace_sidebar(s: AppState, t: shadcn.Theme, mut v: ui.View<Msg>
         bg: .Some(t.sidebar)
         color: .Some(t.sidebar_foreground)
         glass: .Surface
-        frost: 1.0
-        squircle: true
-        radius: 18.0
-        border_w: 0.75
-        border: .Some(ui.Color.from_rgb(0xffffffu32, if t.dark { 0.15 } else { 0.86 }))
-        glass_rim: .Some(ui.GlassRim {
-            width: 1.15
-            glow_spread: 7.0
-            glow: if t.dark { 0.06 } else { 0.13 }
-            prism: if t.dark { 0.12 } else { 0.18 }
-            sheen: if t.dark { 0.60 } else { 0.86 }
-            corner: 0.72
-            wash: if t.dark { 0.03 } else { 0.065 }
-        })
-        shadow_blur: if t.dark { 20.0 } else { 16.0 }
-        shadow_dy: 6.0
-        shadow_alpha: if t.dark { 0.32 } else { 0.085 }
+        radius: 24.0
+        border: .Some(ui.Color.from_rgb(0xffffffu32, if t.dark { 0.012 } else { 0.74 }))
         clip_children: true
     })
-    v.row("ws_sidebar_wrap", ui.Box { w: .Hug, h: .Fill, pad: ui.Insets { left: 4.0, top: 4.0, bottom: 4.0 } }) { mut v =>
-        v.col("ws_sidebar", ui.Box { w: .Fixed { pt: 200.0 }, h: .Fill, style: side_st }) { mut v =>
+    let compact = v.width() < 916.0
+    v.row("ws_sidebar_wrap", ui.Box { w: .Hug, h: .Fill, pad: ui.Insets { left: 12.0, top: 12.0, bottom: 12.0 } }) { mut v =>
+        v.col("ws_sidebar", ui.Box { w: .Fixed { pt: if compact { 192.0 } else { 216.0 } }, h: .Fill, style: side_st }) { mut v =>
             // macOS 红绿灯专属安全留白
-            v.rect("traffic_spacer", ui.Box { w: .Fill, h: .Fixed { pt: if std.os.macos() { 44.0 } else { 16.0 } } })
+            v.rect("traffic_spacer", ui.Box { w: .Fill, h: .Fixed { pt: if std.os.macos() { 40.0 } else { 16.0 } } })
             v.decorative()
 
-            let brand_pad = v.style(ui.Style { pad: ui.Insets { left: 16.0, right: 10.0, bottom: 6.0 } })
+            let brand_pad = v.style(ui.Style { pad: ui.Insets { left: 20.0, right: 14.0, bottom: 10.0 } })
             v.row("sb_brand", ui.Box { h: .Hug, align: .Center, gap: 8.0, style: brand_pad }) { mut v =>
                 glyph(mut v, "sb_logo", 24.0, marks(s).brand)
                 let title = v.style(ui.Style { font: t.font(17.0, ui.FACE_SEMIBOLD), color: .Some(t.sidebar_foreground) })
@@ -658,39 +570,44 @@ priv fn draw_workspace_sidebar(s: AppState, t: shadcn.Theme, mut v: ui.View<Msg>
                 draw_theme_button(s, t, mut v)
             }
 
-            let nav_pad = v.style(ui.Style { pad: ui.Insets.xy(10.0, 6.0) })
+            let nav_pad = v.style(ui.Style { pad: ui.Insets { left: 12.0, right: 12.0, top: 6.0, bottom: 12.0 } })
             v.col("sb_nav", ui.Box { h: .Fill, gap: 4.0, style: nav_pad }) { mut v =>
                 let peer_badge = if s.peers.is_empty() { "" } else { "${s.peers.len()}" }
-                shadcn.sidebar_menu_button(
-                    mut v,
-                    "nav_devices",
-                    "laptopcomputer",
-                    "设备",
-                    peer_badge,
-                    s.nav is .Devices,
-                    true,
-                    t,
-                    .SelectNav { tab: .Devices },
-                )
-                shadcn.sidebar_menu_button(
-                    mut v, "nav_domains", "globe", "域名分配", "",
-                    s.nav is .Domains, true, t, .SelectNav { tab: .Domains },
-                )
-                shadcn.sidebar_menu_button(mut v, "nav_traffic", "waveform.path.ecg", "流量", "", s.nav is .Traffic, true, t, .SelectNav { tab: .Traffic })
-                shadcn.sidebar_menu_button(
-                    mut v,
-                    "nav_identity",
-                    "key.horizontal",
-                    "本机身份",
-                    "",
-                    s.nav is .Identity,
-                    true,
-                    t,
-                    .SelectNav { tab: .Identity },
-                )
-                v.rect("settings_spacer", ui.Box { w: .Fill, h: .Fill })
-                v.decorative()
-                shadcn.sidebar_menu_button(mut v, "nav_settings", "gearshape", "设置", "", s.nav is .Settings, true, t, .SelectNav { tab: .Settings })
+                if t.appkit {
+                    let index = match s.nav { .Devices => "0", .Domains => "1", .Traffic => "2", .Identity => "3", .Settings => "5" }
+                    shadcn.native_surface(mut v, "navigation", "navigation", index, peer_badge, false, .Fill, .Fill, .SelectNav { tab: s.nav })
+                } else {
+                    shadcn.sidebar_menu_button(
+                        mut v,
+                        "nav_devices",
+                        "laptopcomputer",
+                        "设备",
+                        peer_badge,
+                        s.nav is .Devices,
+                        true,
+                        t,
+                        .SelectNav { tab: .Devices },
+                    )
+                    shadcn.sidebar_menu_button(
+                        mut v, "nav_domains", "globe", "域名分配", "",
+                        s.nav is .Domains, true, t, .SelectNav { tab: .Domains },
+                    )
+                    shadcn.sidebar_menu_button(mut v, "nav_traffic", "waveform.path.ecg", "流量", "", s.nav is .Traffic, true, t, .SelectNav { tab: .Traffic })
+                    shadcn.sidebar_menu_button(
+                        mut v,
+                        "nav_identity",
+                        "key.horizontal",
+                        "本机身份",
+                        "",
+                        s.nav is .Identity,
+                        true,
+                        t,
+                        .SelectNav { tab: .Identity },
+                    )
+                    v.rect("settings_spacer", ui.Box { w: .Fill, h: .Fill })
+                    v.decorative()
+                    shadcn.sidebar_menu_button(mut v, "nav_settings", "gearshape", "设置", "", s.nav is .Settings, true, t, .SelectNav { tab: .Settings })
+                }
             }
         }
     }
@@ -718,7 +635,7 @@ priv fn draw_device_row(
     let row_st = v.style(ui.Style {
         hover_bg: .Some(sc.surface_hover)
         pad: ui.Insets.xy(16.0, 16.0)
-        ..glass_card_style(t, sc, 18.0)
+        ..panel_style(sc, 18.0)
     })
     let disabled = (s.cli_path is .None) || (s.account is .None)
     let icon_fill = if has_code { sc.teal_soft } else { sc.accent_soft }
@@ -772,22 +689,32 @@ priv fn draw_devices_view(s: AppState, t: shadcn.Theme, sc: SemanticColors, mut 
     let hdr_pad = v.style(ui.Style { pad: ui.Insets { left: margin, right: margin, top: 6.0, bottom: 0.0 } })
     let can_act = (s.account is .Some(_)) && (s.cli_path is .Some(_))
 
-    v.col("dev_page", ui.Box.fill()) { mut v =>
+    let page_st = v.style(ui.Style {
+        fade_enter: true
+        enter_dy: 6.0
+        transition: .Curve(motion.SWIFT.enter)
+    })
+    v.col("dev_page", ui.Box { w: .Fill, h: .Fill, style: page_st }) { mut v =>
         let empty = s.peers.is_empty() && s.peers_error is .None
         v.row("dev_toolbar", ui.Box { h: .Fixed { pt: 72.0 }, align: .Center, justify: .SpaceBetween, gap: 12.0, style: hdr_pad }) { mut v =>
-            v.row("dev_tb_l", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 8.0 }) { mut v =>
+            v.row("dev_tb_l", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 12.0 }) { mut v =>
                 shadcn.text(mut v, "dev_h", "设备", t, 23.0, ui.FACE_SEMIBOLD, t.foreground)
-            }
-            v.row("actions", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 10.0 }) { mut v =>
                 if std.os.macos() || std.os.windows() {
                     match s.system_domains {
-                        .Checking => shadcn.badge(mut v, "checking", "正在检查系统解析", .Secondary, t)
-                        .Off => shadcn.button(mut v, "authorize", "授权系统解析", shadcn.ButtonProps { variant: .Secondary, disabled: !can_act }, t, .AuthorizeDomains)
-                        .Ready => {}
+                        .Checking => shadcn.text(mut v, "checking", "正在检查系统解析", t, 12.5, ui.FACE_REGULAR, t.muted_foreground)
                         .Partial => draw_soft_pill(mut v, "partial", "exclamationmark.triangle.fill", "系统解析 · 部分端口被占用", t.destructive, sc.danger_soft, t)
+                        .Ready | .Off => {}
                     }
                 }
-                if !empty { draw_device_actions(can_act, t, mut v) }
+            }
+            v.row("actions", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 10.0 }) { mut v =>
+                if (std.os.macos() || std.os.windows()) && s.system_domains is .Off {
+                    shadcn.button(mut v, "authorize", "授权系统解析", shadcn.ButtonProps { variant: .Secondary, disabled: !can_act }, t, .AuthorizeDomains)
+                }
+                if !empty {
+                    if t.appkit { v.spacer("native", .Fixed { pt: 124.0 }, .Fixed { pt: 44.0 }) }
+                    else { draw_device_actions(can_act, t, mut v) }
+                }
             }
         }
 
@@ -859,7 +786,12 @@ priv fn draw_identity_view(s: AppState, t: shadcn.Theme, sc: SemanticColors, mut
     let hdr_pad = v.style(ui.Style { pad: ui.Insets { left: margin, right: margin, top: 6.0, bottom: 0.0 } })
     let cli_ok = s.cli_path is .Some(_)
 
-    v.col("id_page", ui.Box.fill()) { mut v =>
+    let page_st = v.style(ui.Style {
+        fade_enter: true
+        enter_dy: 6.0
+        transition: .Curve(motion.SWIFT.enter)
+    })
+    v.col("id_page", ui.Box { w: .Fill, h: .Fill, style: page_st }) { mut v =>
         v.row("id_toolbar", ui.Box { h: .Fixed { pt: 72.0 }, align: .Center, justify: .SpaceBetween, gap: 12.0, style: hdr_pad }) { mut v =>
             v.row("id_tb_l", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 8.0 }) { mut v =>
                 shadcn.text(mut v, "id_h", "本机身份", t, 23.0, ui.FACE_SEMIBOLD, t.foreground)
@@ -876,7 +808,7 @@ priv fn draw_identity_view(s: AppState, t: shadcn.Theme, sc: SemanticColors, mut
                     section_heading(mut v, "id_card_title", "公开设备标识", t)
                     let well_st = v.style(ui.Style {
                         pad: ui.Insets.all(18.0)
-                        ..glass_card_style(t, sc, 18.0)
+                        ..panel_style(sc, 18.0)
                     })
                     if s.identity is .Some(card) {
                         v.col("id_well", ui.Box { w: .Fill, h: .Hug, gap: 12.0, style: well_st }) { mut v =>
@@ -926,7 +858,7 @@ priv fn draw_identity_view(s: AppState, t: shadcn.Theme, sc: SemanticColors, mut
                         section_heading(mut v, "id_acct_title", "设备账号", t)
                         let acct_box_st = v.style(ui.Style {
                             pad: ui.Insets.xy(18.0, 14.0)
-                            ..glass_card_style(t, sc, 18.0)
+                            ..panel_style(sc, 18.0)
                         })
                         v.row("id_acct_box", ui.Box { h: .Hug, align: .Center, justify: .SpaceBetween, gap: 12.0, style: acct_box_st }) { mut v =>
                             shadcn.para(mut v, "acct_val", acct, t, 14.5, ui.FACE_SEMIBOLD, t.foreground)
@@ -971,7 +903,7 @@ priv fn draw_modals(s: AppState, t: shadcn.Theme, sc: SemanticColors, mut v: ui.
     if s.modal is .PermissionGuide {
         shadcn.dialog(mut v, "permission_guide", true, 472.0, t, .CloseModal) { mut v =>
             shadcn.text(mut v, "title", "设置访问权限", t, 19.0, ui.FACE_SEMIBOLD, t.foreground)
-            let perm_st = v.style(ui.Style { pad: ui.Insets.xy(16.0, 4.0), ..glass_card_style(t, sc, 14.0) })
+            let perm_st = v.style(ui.Style { pad: ui.Insets.xy(16.0, 4.0), ..panel_style(sc, 14.0) })
             v.col("permissions", ui.Box { h: .Hug, style: perm_st }) { mut v =>
                 if !(s.system_domains is .Checking) {
                     permission_row(mut v, "network", "系统解析", "通过域名访问设备（需管理员授权）", !(s.system_domains is .Off), .AuthorizeDomains, t)
@@ -1023,7 +955,7 @@ priv fn draw_modals(s: AppState, t: shadcn.Theme, sc: SemanticColors, mut v: ui.
         if s.identity is .Some(card) {
             let well_st = v.style(ui.Style {
                 pad: ui.Insets.all(14.0)
-                ..glass_card_style(t, sc, 12.0)
+                ..panel_style(sc, 12.0)
             })
             v.col("id_dlg_well", ui.Box { w: .Fill, h: .Hug, gap: 10.0, style: well_st }) { mut v =>
                 v.row("id_dlg_badges", ui.Box { h: .Hug, gap: 8.0, align: .Center }) { mut v =>
@@ -1063,20 +995,27 @@ priv fn draw_modals(s: AppState, t: shadcn.Theme, sc: SemanticColors, mut v: ui.
 /// 绘制 Tandem 主窗口完整视图树。
 pub fn draw_app(s: AppState, mut v: ui.View<Msg>) {
     let t = tandem_theme(s.theme)
+    t.appkit = s.native_controls && s.modal is .None
     let sc = semantic_colors(t)
-    let sky = if t.dark { ui.Color.from_rgb(0x070c14u32, 0.80) } else { ui.Color.from_rgb(0x8ec8f5u32, 0.56) }
-    let ground = if t.dark { ui.Color.from_rgb(0x010203u32, 0.86) } else { ui.Color.from_rgb(0xdceefdu32, 0.68) }
+    let sky = if t.dark { ui.Color.from_rgb(0x080c12u32, 0.98) } else { ui.Color.from_rgb(0x92c9f2u32, 0.86) }
     let root_st = v.style(ui.Style {
-        gradient: .Some(ui.Gradient { from: sky, to: ground, vertical: true })
+        gradient: .Some(ui.Gradient { from: sky, to: if t.dark { t.background } else { t.background.scale_alpha(0.94) }, vertical: true })
     })
     v.stack("root", ui.Box { w: .Fill, h: .Fill, style: root_st }) { mut v =>
-        if s.account.is_some() {
-            draw_logged_in_workspace(s, t, sc, mut v)
-        } else if s.modal is .JoinHelp {
-            draw_logged_out_topbar(s, t, mut v)
-        } else {
-            draw_logged_out_screen(s, t, sc, mut v)
-        }
-        draw_modals(s, t, sc, mut v)
+        if s.native_controls && !(s.modal is .None) {
+            // AppKit controls sit above the Metal surface. Keep background actions inert while a sheet is open.
+            v.scope("background", |move _m: Msg| -> Msg { .Noop }) { mut v => draw_base(s, t, sc, mut v) }
+        } else { draw_base(s, t, sc, mut v) }
+        draw_modals(s, shadcn.Theme { appkit: s.native_controls, ..t }, sc, mut v)
+    }
+}
+
+priv fn draw_base(s: AppState, t: shadcn.Theme, sc: SemanticColors, mut v: ui.View<Msg>) {
+    if s.account.is_some() {
+        draw_logged_in_workspace(s, t, sc, mut v)
+    } else if s.modal is .JoinHelp {
+        draw_logged_out_topbar(s, t, mut v)
+    } else {
+        draw_logged_out_screen(s, t, sc, mut v)
     }
 }

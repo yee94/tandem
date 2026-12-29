@@ -1,0 +1,18 @@
+namespace shadcn
+
+/// The surface carries the same action as the portable control. The first two lines are
+/// fixed style and SF Symbol names. The rest is the unmodified accessibility label.
+pub fn native_control<Msg>(mut v: ui.View<Msg>, key: str, kind: str, symbol: str, label: str, disabled: bool, width: ui.Sizing, height: f32, move msg: Msg) {
+    native_surface(mut v, key, kind, symbol, label, disabled, width, .Fixed { pt: height }, move msg)
+}
+
+pub fn native_surface<Msg>(mut v: ui.View<Msg>, key: str, kind: str, symbol: str, label: str, disabled: bool, width: ui.Sizing, height: ui.Sizing, move msg: Msg) {
+    let node = v.node_count()
+    v.surface(key, node.to_u32(), width, height)
+    let descriptor = "$kind\n$symbol\n$label"
+    v.decl.text_at[node] = v.decl.bytes.len().to_u32()
+    v.decl.text_len[node] = descriptor.len().to_u32()
+    v.decl.bytes.push_bytes(descriptor)
+    if disabled { v.describe(ui.DISABLED, label) } else { v.on_click(move msg) }
+    v.decorative()
+}

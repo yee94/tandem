@@ -6,6 +6,12 @@ bin=$app/Contents/MacOS
 resources=$app/Contents/Resources
 helper=$app/Contents/Helpers/Updater.app
 mkdir -p "$bin" "$resources" "$helper/Contents/MacOS"
+sh scripts/vein.sh
+framework="$app/Contents/Frameworks/TandemControls.framework"
+mkdir -p "$app/Contents/Frameworks"
+ditto build/TandemControls.framework "$framework"
+codesign --force -s - -o runtime "$framework"
+install -m 644 build/Vein-notices.txt "$resources/Vein-notices.txt"
 install -m 644 scripts/Updater.plist "$helper/Contents/Info.plist"
 install -m 755 build/updater "$helper/Contents/MacOS/updater"
 codesign --force -s - -o runtime "$helper"

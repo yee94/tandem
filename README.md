@@ -18,10 +18,8 @@
 | 登录 | 设备列表（自动发现） |
 | :---: | :---: |
 | ![Tandem 登录界面](assets/screenshots/login-light.png) | ![Tandem 设备列表](assets/screenshots/devices-light.png) |
-| **设备连接与桌面 / 端口转发** | **域名编辑与路径重写预览** |
-| ![Tandem 设备连接弹窗](assets/screenshots/links-light.png) | ![Tandem 域名编辑与预览](assets/screenshots/domain-edit-light.png) |
-| **流量日志（本机时区 / 四路径筛选）** | **设置（速率 / AI / UDP 开关）** |
-| ![Tandem 流量日志](assets/screenshots/traffic-light.png) | ![Tandem 设置页面](assets/screenshots/settings-light.png) |
+| **流量日志（本机时区 / 四路径筛选）** | **域名编辑与路径重写预览** |
+| ![Tandem 流量日志](assets/screenshots/traffic-light.png) | ![Tandem 域名编辑与预览](assets/screenshots/domain-edit-light.png) |
 
 <p align="center"><img src="assets/screenshots/menubar-rates.png" width="520" alt="macOS 菜单栏实时速率图标（深浅模式）"></p>
 

@@ -65,6 +65,7 @@ priv fn query(root: str, server: AccountServer, mine: str, sk: [u8], op: str, pe
     let sample = Transfer {}
     let start = std.perf.now_ns()
     let response = try post(server.url, encrypted, mut sample)
+    sample.machine = traffic_machine(mine, peer)
     if valid_url(server.url) {
         let parts = server.url.split("/")
         sample.address = "${parts[0]}//${parts[2]}"

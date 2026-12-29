@@ -111,7 +111,7 @@ test "advanced controls strip a path prefix, toggle queries and save without the
     let _ = scene.step_outline_with(s, mut sh, text, draw_app)
     assert scene.rect_of(advanced.child("rule")).is_none()
     let name = form.child("service").child("domain").child("name")
-    assert scene.rect_of(name.child("suffix")).is_some()
+    assert scene.rect_of(form.child("service").child("domain").child("heading").child("suffix")).is_some()
     scene.input_with(mut s, .Focus { id: name.child("field") }, draw_app, workspace_input)
     scene.input_with(mut s, .Commit { text: "magpie.team.test" }, draw_app, workspace_input)
     assert s.domains.draft.name.value == "magpie"

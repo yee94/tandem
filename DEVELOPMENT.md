@@ -5,6 +5,7 @@
 ## 组件接口
 
 - `desktop/` 产出 `build/tandem-ui`，从同目录直接启动 `tandem` 命令行程序，使用参数数组和绝对路径。
+- macOS 打包时，`scripts/vein.sh` 首次从 GitHub 拉取固定提交的 [Vein](https://github.com/atresnjo/vein)，用 Xcode 将 `mac/vein/` 构建为 `TandemControls.framework`。运行 `build/Tandem.app` 可查看原生控件。直接运行裸程序或框架不可用时使用 Blood 自绘控件。`sh scripts/test-controls.sh` 检查应用包中的原生控件与事件回传。
 - `updater/` 产出 macOS 更新助手。它通过系统 curl 匿名读取 `releases/latest/download/macos.tsv`（版本号和 ZIP 的 `sha256:` 摘要，以制表符分隔），用 Blood `semver` 比较版本。用户确认后，助手从对应版本标签下载 ZIP，核对 SHA-256，在应用所在目录临时解压，验证 Developer ID 团队、应用标识、Gatekeeper 和版本，再原子交换目录。
 - `cli/` 产出客户端与管理端 `build/tandem` 和服务端 `build/authority.cgi`。卡格式固定为 `td1.<小写64位十六进制公钥>.<主机名>`，主机名只接受 1–63 个 ASCII 字母、数字、连字符，不能以连字符开头或结尾。仅允许短主机名。`list` 返回当前同账号设备标识。`desktop` 在 macOS 上交给屏幕共享，在 Windows 上交给系统远程桌面。`demo` 运行本地合成帧实验。
 - `lab/frames/` 包名 `frames`，实现独立的合成桌面帧编解码和基准测试。提供 `pub fn sample(index: u64) -> Vec<u8>` 固定 320×180 RGBA 合成桌面，`pub fn encode(previous: [u8], current: [u8]) -> Vec<u8>` 与 `pub fn decode(previous: [u8], packet: [u8]) -> Option<Vec<u8>>`，previous 为相同尺寸的 RGBA 缓冲，首帧全零。没有屏幕采集、键鼠注入或系统操作。
@@ -18,9 +19,9 @@
 
 桌面端登录后启动 `tandem link up --attached`。无桌面环境使用 `tandem link up`。`cli/host.blood` 维护同账号目录和连接进程，`cli/gateway.blood` 根据 SOCKS5 请求选择设备，`cli/link_mux.blood` 在同一条加密通道中按流选择端口。详见 [TDP2](transport/README.md#设备域名与端口)。
 
-默认入口是 `127.0.0.1:17890`。Mac 的 HTTP 和 HTTPS 窗口使用独立的 WebKit 数据存储与代理配置。桌面应用不会修改系统代理、路由、全局 DNS 或 `hosts`。`domain.preview` 仅验证自定义 URL 重写。设备域名转发独立于 RPC 开关和自定义规则。
+默认入口是 `127.0.0.1:17890`。Mac 的设备访问链接使用默认浏览器打开。桌面应用不会修改系统代理、路由、全局 DNS 或 `hosts`。`domain.preview` 仅验证自定义 URL 重写。设备域名转发独立于 RPC 开关和自定义规则。
 
-`sh scripts/test.sh` 包含 `python3 relay/access.py`。测试使用临时账号和不同主机名，检查跨端口访问、错误主机、未监听端口、并行映射以及撤销后断开活动流。macOS 图形会话还可验证内置网页窗口收到指定页面。
+`sh scripts/test.sh` 包含 `python3 relay/access.py`。测试使用临时账号和不同主机名，检查跨端口访问、错误主机、未监听端口、并行映射以及撤销后断开活动流。macOS 图形会话还可用独立的 WebKit 测试程序验证代理访问。
 
 ```sh
 clang -fmodules -framework AppKit -framework WebKit -framework Network scripts/web-test.m -o build/web-test

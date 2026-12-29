@@ -195,6 +195,7 @@ priv fn stream_rows(s: PeerSession, samples: Vec<Transfer>, at: i64, micros: u64
     for sample in samples {
         if rows.len() == 128 { break }
         let row = sample.clone()
+        row.machine = traffic_machine(s.mine, s.peer)
         let port = if sample.port != 0 { "${sample.port}" } else { service }
         row.address = if port.is_empty() { domain.clone() } else if s.sending { "$domain:$port" } else { "$domain:local:$port" }
         rows.push(traffic_line("transfer", at, row, micros, true))

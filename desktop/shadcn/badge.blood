@@ -20,14 +20,10 @@ pub fn badge_icon<Msg>(mut v: ui.View<Msg>, key: str, label: str, symbol: str, v
         BadgeVariant.Ghost => (ui.Color.clear(), t.foreground, ui.Color.clear())
         BadgeVariant.Link => (ui.Color.clear(), t.primary, ui.Color.clear())
     }
-    let glass = variant is .Default | .Secondary | .Destructive
-    let rim = if glass { ui.Color.from_rgb(0xffffffu32, if t.dark { 0.14 } else { 0.78 }) } else { border }
     let st = v.style(ui.Style {
         bg: .Some(bg)
-        glass: if glass { .Pill } else { .Flat }
-        glass_rim: if glass { .Some(ui.GlassRim { width: 0.75, glow: if t.dark { 0.04 } else { 0.08 }, prism: 0.08, sheen: 0.55, corner: 0.55, wash: 0.02 }) } else { .None }
-        border_w: if glass { 0.75 } else { 1.0 }
-        border: .Some(rim)
+        border: .Some(border)
+        border_w: if variant is .Outline { 0.5 } else { 0.0 }
         corners: .Capsule
         pad: ui.Insets.xy(8.0, 2.0)
         clip_children: true

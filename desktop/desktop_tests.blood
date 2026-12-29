@@ -492,13 +492,20 @@ test "home offers authorization only when system resolution reports off" {
     let job = LinkJob {}
     let scene = ui.Scene.open<Msg>(1280u64, 740.0, 580.0)
     let sh = ui.FakeShell {}
-    let actions = ui.key("root").child("ws_root").child("ws_main").child("dev_page").child("dev_toolbar").child("actions")
+    let toolbar = ui.key("root").child("ws_root").child("ws_main").child("dev_page").child("dev_toolbar")
+    let actions = toolbar.child("actions")
+    let heading = toolbar.child("dev_tb_l")
     for (output, key) in [("ready\n", "checking"), ("system-off\n", "authorize"), ("system-ready\n", "enabled"), ("system-partial\n", "partial")] {
         link_output(mut job, output)
         s.system_domains = job.system_domains
         scene.invalidate()
         let _ = scene.step_outline_with(s, mut sh, ui.OutlineText {}, draw_app)
-        assert scene.rect_of(actions.child(key)).is_some() == (key != "enabled")
+        if key == "checking" || key == "partial" {
+            let .Some(title) = scene.rect_of(heading.child("dev_h")) else { assert false; return }
+            let .Some(status) = scene.rect_of(heading.child(key)) else { assert false; return }
+            assert status.x == title.x + title.w + 12.0
+            assert scene.rect_of(actions.child(key)).is_none()
+        }
         if key == "enabled" { assert scene.rect_of(actions.child("device_actions").child("refresh_btn")).is_some() }
         assert scene.rect_of(actions.child("authorize")).is_some() == (key == "authorize")
         if key == "authorize" {

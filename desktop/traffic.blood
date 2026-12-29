@@ -6,6 +6,7 @@ pub struct TrafficItem {
     pub local_time: str
     pub kind: str
     pub address: str = ""
+    pub machine: str = ""
     pub route: str
     pub up: u64
     pub down: u64
@@ -55,6 +56,14 @@ priv fn parse_traffic(text: str) -> Option<Vec<TrafficItem>> needs { std.sys.Clo
     let rows = Vec.new<TrafficItem>()
     for line in text.lines() {
         let f = line.split(" ")
+        let machine = ""
+        if f.len() >= 8 && f[f.len()-1].starts_with("@") {
+            let tag = f[f.len()-1]
+            if tag.len() != 13 { return .None }
+            for i in 1..13u64 { if !is_lower_hex(tag.byte(i)) { return .None } }
+            machine = tag[1..13].clone()
+            f.truncate(f.len()-1)
+        }
         if f.len() < 7 || f.len() > 9 || rows.len() >= 128 || (f[6] != "ok" && f[6] != "failed") { return .None }
         let numbers = Vec.new<u64>()
         for i in [0u64, 3u64, 4u64, 5u64] {
@@ -69,7 +78,7 @@ priv fn parse_traffic(text: str) -> Option<Vec<TrafficItem>> needs { std.sys.Clo
             let label = if route == "relay" { "中继" } else if route == "control" { "IP" } else { "直连" }
             address = "$address · $label ${f[8]}"
         }
-        rows.push(TrafficItem { local_time: transfer_time(numbers[0]), kind: traffic_kind(f[1]), address, route, up: numbers[1], down: numbers[2], micros: numbers[3], ok: f[6] == "ok" })
+        rows.push(TrafficItem { local_time: transfer_time(numbers[0]), kind: traffic_kind(f[1]), machine, address, route, up: numbers[1], down: numbers[2], micros: numbers[3], ok: f[6] == "ok" })
     }
     .Some(move rows)
 }
@@ -124,23 +133,31 @@ priv fn draw_traffic(s: AppState, t: shadcn.Theme, sc: SemanticColors, mut v: ui
     let up: u64 = 0
     let down: u64 = 0
     for r in rows { up += r.up; down += r.down }
-    v.col("traffic", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.xy(pad, 0.0) }) { mut v =>
+    let page_st = v.style(ui.Style {
+        pad: ui.Insets.xy(pad, 0.0)
+        fade_enter: true
+        enter_dy: 6.0
+        transition: .Curve(motion.SWIFT.enter)
+    })
+    v.col("traffic", ui.Box { w: .Fill, h: .Fill, style: page_st }) { mut v =>
         v.row("toolbar", ui.Box { h: .Fixed { pt: 72.0 }, align: .Center, gap: 10.0, pad: ui.Insets { top: 6.0 } }) { mut v =>
             shadcn.para(mut v, "title", "流量", t, 23.0, ui.FACE_SEMIBOLD, t.foreground)
             shadcn.button(mut v, "clear", "清空日志", shadcn.ButtonProps { variant: .Ghost, icon: "trash", disabled: b.rows.is_empty() && b.problem.is_empty() }, t, .ClearTraffic)
             shadcn.button(mut v, "refresh", "刷新", shadcn.ButtonProps { variant: .Secondary, icon: "arrow.clockwise" }, t, .LoadTraffic)
         }
+        if s.native_controls { v.spacer("native", .Fill, .Fixed { pt: 44.0 }) }
         v.scroll("scroll", ui.Box.fill()) { mut v =>
             v.col("body", ui.Box { h: .Hug, gap: 14.0, pad: ui.Insets.xy(0.0, 12.0) }) { mut v =>
-                let seg_st = v.style(glass_segment_well(t))
-                v.row("routes", ui.Box { w: .Hug, h: .Hug, gap: 2.0, align: .Center, style: seg_st }) { mut v =>
-                    for route in ["all", "lan", "ipv6", "udp", "relay", "failed"] {
-                        shadcn.button(mut v, route, route_title(route), shadcn.ButtonProps { variant: if b.filter == route { .Default } else { .Ghost }, size: .Sm }, t, .FilterTraffic(route.clone()))
+                if !s.native_controls {
+                    v.row("routes", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                        for route in FILTER_KEYS {
+                            selection_tab(mut v, route, route_title(route), b.filter == route, "traffic_route_thumb", t, .FilterTraffic(route.clone()))
+                        }
                     }
                 }
                 let panel = v.style(ui.Style {
                     pad: ui.Insets.xy(if compact { 10.0 } else { 16.0 }, 8.0)
-                    ..glass_card_style(t, sc, 18.0)
+                    ..panel_style(sc, 18.0)
                 })
                 v.col("table", ui.Box { h: .Hug, style: panel }) { mut v =>
                     v.row("usage", ui.Box { h: .Fixed { pt: 44.0 }, align: .Center, gap: 8.0, pad: ui.Insets.xy(6.0, 0.0) }) { mut v =>
@@ -161,11 +178,11 @@ priv fn draw_traffic(s: AppState, t: shadcn.Theme, sc: SemanticColors, mut v: ui
                     } else {
                         let first = b.page * TRAFFIC_PAGE
                         let end = std.num.min<u64>(rows.len(), first + TRAFFIC_PAGE)
-                        draw_transfer(.None, 0, compact, t, sc, mut v)
+                        draw_transfer(s, .None, 0, compact, t, sc, mut v)
                         shadcn.separator(mut v, "header_rule", t)
                         for i in first..end {
                             if i > first { shadcn.separator(mut v, "sep-$i", t) }
-                            draw_transfer(.Some(rows[i].clone()), i + 1, compact, t, sc, mut v)
+                            draw_transfer(s, .Some(rows[i].clone()), i + 1, compact, t, sc, mut v)
                         }
                     }
                 }
@@ -184,19 +201,32 @@ priv fn draw_traffic(s: AppState, t: shadcn.Theme, sc: SemanticColors, mut v: ui
     }
 }
 
-priv fn draw_transfer(item: Option<TrafficItem>, index: u64, compact: bool, t: shadcn.Theme, sc: SemanticColors, mut v: ui.View<Msg>) {
+priv fn traffic_device(s: AppState, prefix: str) -> Option<PairCard> {
+    if prefix.is_empty() { return .None }
+    let found: Option<PairCard> = .None
+    if s.identity is .Some(card) && card.key_hex.starts_with(prefix) { found = .Some(card.clone()) }
+    for card in s.peers {
+        if !card.key_hex.starts_with(prefix) { continue }
+        if found.is_some() { return .None }
+        found = .Some(card.clone())
+    }
+    move found
+}
+
+priv fn draw_transfer(s: AppState, item: Option<TrafficItem>, index: u64, compact: bool, t: shadcn.Theme, sc: SemanticColors, mut v: ui.View<Msg>) {
     let header = item.is_none()
     let fg = if header { t.muted_foreground } else { t.foreground }
     let font = t.font(if compact { 11.5 } else { 12.5 }, ui.FACE_MEDIUM)
     let mono_font = ui.Font.sized(if compact { 11.0 } else { 12.0 }, ui.FACE_MONO)
     let style = v.style(ui.Style { font, color: .Some(fg) })
+    let muted = v.style(ui.Style { font, color: .Some(t.muted_foreground) })
     let mono = v.style(ui.Style { font: mono_font, color: .Some(fg) })
     let time: ui.Sizing = .Fixed { pt: if compact { 58.0 } else { 82.0 } }
-    let request: ui.Sizing = .Fixed { pt: if compact { 64.0 } else { 90.0 } }
-    let route: ui.Sizing = .Fixed { pt: if compact { 72.0 } else { 86.0 } }
-    let elapsed: ui.Sizing = .Fixed { pt: if compact { 65.0 } else { 82.0 } }
-    let rate: ui.Sizing = .Fixed { pt: if compact { 78.0 } else { 96.0 } }
-    let status: ui.Sizing = .Fixed { pt: 40.0 }
+    let request: ui.Sizing = .Fixed { pt: if compact { 52.0 } else { 90.0 } }
+    let route: ui.Sizing = .Fixed { pt: if compact { 58.0 } else { 86.0 } }
+    let elapsed: ui.Sizing = .Fixed { pt: if compact { 62.0 } else { 82.0 } }
+    let rate: ui.Sizing = .Fixed { pt: if compact { 76.0 } else { 96.0 } }
+    let status: ui.Sizing = .Fixed { pt: if compact { 30.0 } else { 40.0 } }
     let col_gap: f32 = if compact { 4.0 } else { 9.0 }
     if header {
         v.row_ix(index, ui.Box { h: .Fixed { pt: 36.0 }, align: .Center, gap: col_gap, pad: ui.Insets.xy(6.0, 0.0) }) { mut v =>
@@ -211,20 +241,35 @@ priv fn draw_transfer(item: Option<TrafficItem>, index: u64, compact: bool, t: s
         return
     }
     let .Some(r) = item else { return }
+    let device = traffic_device(s, r.machine)
+    let label = if device is .Some(card) {
+        if is_local_card(s.identity, card.raw) { "本机" } else { card.host.clone() }
+    } else { "" }
     let detail = r.address.clone()
+    if !r.machine.is_empty() {
+        let short = if compact { r.machine[0..8].clone() } else { r.machine.clone() }
+        let name = if label.is_empty() { short.clone() } else { "$label  $short" }
+        detail = if detail.is_empty() { name.clone() } else { "$name  ·  $detail" }
+    }
     let row_st = v.style(ui.Style {
         hover_bg: .Some(sc.surface_hover)
         radius: 10.0
         corners: .Rounded
-        pad: ui.Insets.xy(6.0, if detail.is_empty() { 4.0 } else { 6.0 })
+        pad: ui.Insets.xy(6.0, if detail.is_empty() { 4.0 } else { 5.0 })
     })
-    v.col_ix(index, ui.Box { h: .Hug, gap: 4.0, style: row_st }) { mut v =>
-        v.row("main", ui.Box { h: .Fixed { pt: if detail.is_empty() { 34.0 } else { 24.0 } }, align: .Center, gap: col_gap }) { mut v =>
+    v.col_ix(index, ui.Box { h: .Hug, gap: 1.0, style: row_st }) { mut v =>
+        v.row("main", ui.Box { h: .Hug, min_h: if detail.is_empty() { 34.0 } else { 24.0 }, align: .Center, gap: col_gap }) { mut v =>
             v.text_box("time", r.local_time, time, .Hug, mono)
             v.text_box("kind", r.kind, request, .Hug, style)
-            let path = v.style(ui.Style { font, color: .Some(t.primary) })
+            let path = if r.route == "control" { muted } else { style }
             v.text_box("route", route_title(r.route), route, .Hug, path)
-            v.text_box("bytes", "${transfer_size(r.up)} / ${transfer_size(r.down)}", .Fill, .Hug, mono)
+            let sizes = "${transfer_size(r.up)} / ${transfer_size(r.down)}"
+            if compact && v.measure_text(sizes, mono_font) > 110.0 {
+                v.col("bytes", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+                    v.text_box("up", "↑ ${transfer_size(r.up)}", .Fill, .Hug, mono)
+                    v.text_box("down", "↓ ${transfer_size(r.down)}", .Fill, .Hug, mono)
+                }
+            } else { v.text_box("bytes", sizes, .Fill, .Hug, mono) }
             v.text_box("elapsed", "${r.micros / 1000}.${r.micros % 1000 / 100} ms", elapsed, .Hug, mono)
             v.text_box("speed", transfer_speed(r), rate, .Hug, mono)
             let outcome = v.style(ui.Style { font, color: .Some(if r.ok { sc.teal } else { sc.warn }) })
@@ -232,8 +277,11 @@ priv fn draw_transfer(item: Option<TrafficItem>, index: u64, compact: bool, t: s
         }
         if !detail.is_empty() {
             v.row("address", ui.Box { h: .Hug, align: .Center, gap: col_gap, pad: ui.Insets { bottom: 2.0 } }) { mut v =>
-                let muted = v.style(ui.Style { font: t.font(if compact { 11.0 } else { 11.5 }, ui.FACE_MEDIUM), color: .Some(t.muted_foreground) })
-                v.text_box("label", "地址", time, .Hug, muted)
+                v.spacer("indent", time, .Hug)
+                if !r.machine.is_empty() {
+                    let icon = if device is .Some(card) { machine_icon(s, card) } else { DeviceIcon.Generic }
+                    draw_device_illustration(mut v, "machine", icon, 15.0, t.muted_foreground, t.muted_foreground, t.primary)
+                }
                 shadcn.para(mut v, "value", detail, t, if compact { 11.0 } else { 12.0 }, ui.FACE_REGULAR, t.muted_foreground)
             }
         }

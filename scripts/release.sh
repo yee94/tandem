@@ -35,7 +35,7 @@ app=build/Tandem.app
 codesign --force --timestamp --options runtime -i dev.yee94.tandem.network --sign "$identity" "$app/Contents/MacOS/tandem-network"
 codesign --force --timestamp --options runtime -i dev.yee94.tandem.cli --sign "$identity" "$app/Contents/MacOS/tandem"
 plutil -replace CFBundleVersion -string "${GITHUB_RUN_NUMBER:?}" "$app/Contents/Info.plist"
-for target in "$app/Contents/Helpers/Updater.app" "$app"; do
+for target in "$app/Contents/Frameworks/TandemControls.framework" "$app/Contents/Helpers/Updater.app" "$app"; do
     codesign --force --timestamp --options runtime --sign "$identity" "$target"
 done
 codesign --verify --deep --strict "$app"

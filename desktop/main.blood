@@ -15,8 +15,15 @@ priv extern service DesktopPermissions {
 }
 
 priv extern service MenuBar {
+    fn widgets_begin() = "tandem_widgets_begin"
+    fn widgets_end() = "tandem_widgets_end"
+    fn widget(key: u64, spec: [u8], value: [u8], enabled: i32, x: f32, y: f32, w: f32, h: f32, cx: f32, cy: f32, cw: f32, ch: f32) = "tandem_widget"
+    fn widget_event() -> u64 = "tandem_widget_event"
+    fn widget_text(mut out: [u8]) -> u64 = "tandem_widget_text"
+    fn controls_open(host: u64) -> i32 = "tandem_controls_open"
+    fn controls_sync(page: i32, state: i32, x: f32, y: f32, w: f32, h: f32) = "tandem_controls_sync"
+    fn controls_event() -> i32 = "tandem_controls_event"
     fn system_dark() -> i32 = "tandem_system_dark"
-    fn open_web(url: [u8]) = "tandem_open_web"
     fn enabled() -> i32 = "tandem_menu_enabled"
     fn set_visible(value: i32) = "tandem_menu_set"
     fn clicked() -> i32 = "tandem_menu_clicked"
@@ -28,6 +35,7 @@ priv fn window_spec(theme: ui.tokens.Theme) -> ui.app.WindowSpec {
         kind: .Standard {
             initial_size: ui.Size { w: INITIAL_W, h: INITIAL_H }
             min: .Some(ui.Size { w: MIN_W, h: MIN_H })
+            toolbar: if std.os.macos() { .Unified {} } else { .None }
             close: if std.os.macos() { .Hide } else { .Close }
         }
         theme
@@ -39,7 +47,7 @@ priv fn declare_window(s: AppState, mut sh: ui.app.Shell<ui.app.Main, Msg>) {
     sh.window_with(ui.app.MAIN, WINDOW_TITLE, window_spec(s.theme))
     if s.loading.is_some() { sh.every("tab_io", std.time.Duration { ns: 32_000_000 }, .Noop) }
     if s.account.is_some() { sh.every("presence", std.time.Duration { ns: if s.presence.probing.is_empty() { 3000000000 } else { 400000000 } }, .Noop) }
-    if s.remote_desktop.active || s.access.active { sh.every("link_io", std.time.Duration { ns: 250000000 }, .Noop) }
+    if s.remote_desktop.active { sh.every("link_io", std.time.Duration { ns: 250000000 }, .Noop) }
     if std.os.macos() && (s.menu_enabled || s.nav is .Settings) { sh.every("menu", std.time.Duration { ns: 1_000_000_000 }, .Noop) }
     if std.os.macos() && s.theme_mode is .System { sh.every("theme", std.time.Duration { ns: 1_000_000_000 }, .Noop) }
     if s.account.is_some() && s.nav is .Devices { sh.every("system_domains", std.time.Duration { ns: 1_000_000_000 }, .Noop) }
@@ -54,7 +62,7 @@ priv fn apply_glass(mut r: ui.app.Runner<ui.app.Main, Msg>, theme: ui.tokens.The
     let knobs = ui.GlassKnobs {
         appearance: if theme is .Dark { .Dark } else { .Light }
         tint_rgb: if theme is .Dark { 0x05080du32 } else { 0x0077ccu32 }
-        tint_alpha: if theme is .Dark { 0.14 } else { 0.10 }
+        tint_alpha: 0.12
         ..ui.GlassKnobs.glass(.Regular, 0.0)
     }
     let _ = r.with_window(ui.app.MAIN) { mut w =>
@@ -230,6 +238,7 @@ priv fn run_desktop() -> u8 needs { ui.WindowHost, std.sys.Process, std.sys.Fs, 
         if menu_visible { sample_menu(mut meter) }
     }
     apply_glass(mut r, state.theme)
+    if std.os.macos() { state.native_controls = MenuBar.controls_open(r.window_handle(ui.app.MAIN)) != 0 }
     let glass_dark = state.theme is .Dark
     state.light_art = attach_art(mut r, false)
     state.dark_art = attach_art(mut r, true)
@@ -237,7 +246,6 @@ priv fn run_desktop() -> u8 needs { ui.WindowHost, std.sys.Process, std.sys.Fs, 
 
     let agent: Option<std.sys.IoChild> = .None
     let remote_desktop: Option<std.sys.IoChild> = .None
-    let access: Option<std.sys.IoChild> = .None
     let hosts: Option<std.sys.IoChild> = .None
     let probe: Option<std.sys.IoChild> = .None
     let hosting = LinkJob {}
@@ -257,6 +265,20 @@ priv fn run_desktop() -> u8 needs { ui.WindowHost, std.sys.Process, std.sys.Fs, 
             reduce(mut s, move msg, mut cmds)
         },
     ) {
+        if std.os.macos() && state.native_controls {
+            if sync_widgets(mut r, mut state) { r.invalidate(ui.app.MAIN); r.wake_now() }
+            let event = MenuBar.controls_event()
+            while event != 0 {
+                let action = native_action(state, event)
+                event = MenuBar.controls_event()
+                let .Some(msg) = move action else { continue }
+                let cmds = ui.Cmds.new<Msg>()
+                reduce(mut state, move msg, mut cmds)
+                r.invalidate(ui.app.MAIN)
+                r.wake_now()
+            }
+            sync_native_controls(mut r, state)
+        }
         if state.theme_mode != saved_theme_mode {
             let _ = save_theme_mode(theme_marker, state.theme_mode)
             saved_theme_mode = state.theme_mode
@@ -282,14 +304,6 @@ priv fn run_desktop() -> u8 needs { ui.WindowHost, std.sys.Process, std.sys.Fs, 
         let was_enabled = agent.is_some()
         let logging_out = state.pending is .Logout
         if !state.agent_enabled { stop_agent(agent.take()) }
-        if state.pending is .OpenWeb { url } {
-            if std.os.macos() && hosting.active && hosting.status == "ready" && hosts.is_some() {
-                MenuBar.open_web(url)
-            } else {
-                state.notice = .Some(Notice { tone: .Warn, title: "设备访问尚未就绪", detail: "请确认本机代理端口可用后重试。" })
-            }
-            state.pending = .None
-        }
         if state.pending is .Domains { .. } | .Traffic { .. } | .RefreshAll | .Logout | .PasteIntoLoginField {
             state.loading = .None
         }
@@ -320,9 +334,8 @@ priv fn run_desktop() -> u8 needs { ui.WindowHost, std.sys.Process, std.sys.Fs, 
                 changed = true
             }
         }
-        let before = "${state.remote_desktop.status}|${state.remote_desktop.route}|${state.access.status}|${state.access.route}"
+        let before = "${state.remote_desktop.status}|${state.remote_desktop.route}"
         if state.remote_desktop.active && (state.account.is_none() || !has_account_device(state.peers, state.remote_desktop.peer)) { state.remote_desktop = LinkJob {} }
-        if state.access.active && (state.account.is_none() || !has_account_device(state.peers, state.access.peer)) { state.access = LinkJob {} }
         let cli = state.cli_path.clone() ?? ""
         let host_args: Vec<str> = ["link", "up", "--attached"]
         if !udp_enabled { host_args.push("--no-udp") }
@@ -346,8 +359,7 @@ priv fn run_desktop() -> u8 needs { ui.WindowHost, std.sys.Process, std.sys.Fs, 
         if opening && !state.remote_desktop.active {
             state.notice = .Some(Notice { tone: .Warn, title: "无法连接 ${state.remote_desktop.host} 的桌面", detail: "请确认对方已登录新版 Tandem，并已允许录屏和辅助功能。" })
         }
-        access = sync_link(move access, mut state.access, cli)
-        if before != "${state.remote_desktop.status}|${state.remote_desktop.route}|${state.access.status}|${state.access.route}" { changed = true }
+        if before != "${state.remote_desktop.status}|${state.remote_desktop.route}" { changed = true }
         if std.os.macos() {
             if menu_visible != state.menu_enabled {
                 menu_visible = state.menu_enabled
@@ -375,7 +387,6 @@ priv fn run_desktop() -> u8 needs { ui.WindowHost, std.sys.Process, std.sys.Fs, 
     if move tab_load.child is .Some(child) { child.abort() }
     if move probe is .Some(child) { child.abort() }
     stop_link(move remote_desktop)
-    stop_link(move access)
     stop_link(move hosts)
     stop_agent(move agent)
     0u8

@@ -17,6 +17,7 @@ python3 relay/access.py
 )
 build/tandem demo
 if [ "$(uname -s)" = Darwin ]; then
+    sh scripts/test-controls.sh
     bin=build/Tandem.app/Contents/MacOS
     updater=build/Tandem.app/Contents/Helpers/Updater.app/Contents/MacOS/updater
     test -x "$updater"

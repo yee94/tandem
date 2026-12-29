@@ -17,7 +17,7 @@ test "custom suffix is validated before applying and used in quick access" {
 }
 
 test "quick access copies the HTTP URL and opens it in the default browser" {
-    let s = AppState { account: .Some("studio"), pending: .None, service_port: "39872", bind_port: "12000" }
+    let s = AppState { account: .Some("studio"), pending: .None }
     let cmds = ui.Cmds.new<Msg>()
     finish_discovery(mut s, parse_directory("ready $SAMPLE_PEER_CARD"))
     let scene = ui.Scene.open<Msg>(1280u64,740.0,580.0)
@@ -73,54 +73,20 @@ test "device access opens only the selected device service in the default browse
     assert s.domains.search.value == "unrelated" && s.domains.page == 2
 }
 
-test "assign from access selects the target and only uses its own mapped port" {
+test "assign from access selects the target with an empty service URL" {
     let .Ok(peer) = parse_card(SAMPLE_PEER_CARD) else { assert false; return }
-    let s = AppState { account: .Some("studio"), peers: [peer.clone()], service_port: "9999" }
+    let s = AppState { account: .Some("studio"), peers: [peer.clone()] }
     let cmds = ui.Cmds.new<Msg>()
-    for target in [SAMPLE_LOCAL_CARD,SAMPLE_PEER_CARD] {
-        s.access = LinkJob { active: true, peer: target.clone(), args: ["link","access",target.clone(),"3430","12345"] }
-        reduce(mut s,.ConnectDevice(peer.clone()),mut cmds)
-        let _ = take_pending(mut s)
-        let scene = ui.Scene.open<Msg>(1280u64,740.0,580.0)
-        let shell = ui.FakeShell {}
-        let _ = scene.step_outline_with(s,mut shell,ui.OutlineText {},draw_app)
-        let assign = ui.key("root").child("access").child("center").child("content").child("body").child("assign")
-        scene.input_with(mut s,.Activate { id: assign },draw_app,workspace_input)
-        assert s.nav is .Domains && s.modal is .DomainDrawer && s.domains.draft.device == .Some(peer.clone())
-        assert s.domains.draft.id.is_empty() && s.domains.draft.name.value.is_empty()
-        assert s.domains.draft.url.value == (if target == SAMPLE_PEER_CARD { "http://127.0.0.1:3430" } else { "" })
-        assert s.pending is .None
-    }
-}
-
-test "automatic machine domain opens the selected web service without a custom route" {
-    if !std.os.macos() { return }
-    let s = AppState { account: .Some("studio"), pending: .None, nav: .Domains }
-    let cmds = ui.Cmds.new<Msg>()
-    finish_discovery(mut s, parse_directory("ready $SAMPLE_PEER_CARD"))
-    let scene = ui.Scene.open<Msg>(1280u64, 740.0, 580.0)
+    reduce(mut s,.ConnectDevice(peer.clone()),mut cmds)
+    let _ = take_pending(mut s)
+    let scene = ui.Scene.open<Msg>(1280u64,740.0,580.0)
     let shell = ui.FakeShell {}
-    assert s.domains.rows.is_empty() && s.peers.len() == 1
-    reduce(mut s, .ConfigurePorts(s.peers[0].clone()), mut cmds)
-    assert s.modal is .Link { .. }
-    let _ = scene.step_outline_with(s, mut shell, ui.OutlineText {}, draw_app)
-    let body = ui.key("root").child("links").child("center").child("content").child("body")
-    scene.input_with(mut s, .Focus { id: body.child("ports").child("port").child("field") }, draw_app, workspace_input)
-    scene.input_with(mut s, .Commit { text: "39872" }, draw_app, workspace_input)
-    let _ = scene.step_outline_with(s, mut shell, ui.OutlineText {}, draw_app)
-    let actions = body.child("port_actions")
-    for scheme in ["http", "https"] {
-        let button = actions.child(scheme)
-        let .Some(rect) = scene.rect_of(button) else { assert false; return }
-        assert s.service_port == "39872"
-        assert rect.y + rect.h <= 580.0
-        assert rect.h > 0.0
-        scene.input_with(mut s, .Activate { id: button }, draw_app, workspace_input)
-        if scheme == "http" { assert s.pending is .OpenWeb { .. } }
-        let .OpenWeb { url } = take_pending(mut s) else { assert false; return }
-        assert url == "$scheme://studio-mini.tandem:39872/"
-        let _ = scene.step_outline_with(s, mut shell, ui.OutlineText {}, draw_app)
-    }
+    let _ = scene.step_outline_with(s,mut shell,ui.OutlineText {},draw_app)
+    let assign = ui.key("root").child("access").child("center").child("content").child("body").child("assign")
+    scene.input_with(mut s,.Activate { id: assign },draw_app,workspace_input)
+    assert s.nav is .Domains && s.modal is .DomainDrawer && s.domains.draft.device == .Some(peer.clone())
+    assert s.domains.draft.id.is_empty() && s.domains.draft.name.value.is_empty()
+    assert s.domains.draft.url.value.is_empty() && s.pending is .None
 }
 
 test "one click opens the account desktop without a dialog, port or host settings" {
@@ -151,11 +117,15 @@ priv fn check_route_filters(rows: Vec<TrafficItem>) {
         let _ = scene.step_outline_with(s, mut shell, ui.OutlineText {}, draw_app)
         let .Some(last) = scene.rect_of(routes.child("failed")) else { assert false; return }
         assert last.x + last.w <= width
+        let .Some(mark) = scene.rect_of(routes.child("all").child("thumb")) else { assert false; return }
+        assert mark.w > 0.0 && mark.h > 0.0
         assert scene.rect_of(routes.child("direct")).is_none()
         for route in ["lan", "ipv6", "udp", "relay"] {
             scene.input_with(mut s, .Activate { id: routes.child(route) }, draw_app, workspace_input)
             let _ = scene.step_outline_with(s, mut shell, ui.OutlineText {}, draw_app)
             let filtered = traffic_matches(s.traffic)
+            assert scene.rect_of(routes.child(route).child("thumb")).is_some()
+            assert scene.rect_of(routes.child("all").child("thumb")).is_none()
             assert filtered.len() == 1 && filtered[0].route == route
             if route == "udp" { assert transfer_speed(filtered[0]) == "579 B/s" }
             let job = LinkJob {}
@@ -165,38 +135,12 @@ priv fn check_route_filters(rows: Vec<TrafficItem>) {
     }
 }
 
-test "account links validate ports, preserve split output and stop independently" {
-    let .Ok(peer) = parse_card(SAMPLE_PEER_CARD) else { assert false; return }
-    let s = AppState { pending: .None, account: .Some("studio"), peers: [peer.clone()] }
-    let cmds = ui.Cmds.new<Msg>()
-    reduce(mut s, .ConfigurePorts(peer.clone()), mut cmds)
-    assert s.modal is .Link { .. }
-    for bad in ["", "0", "-1", "65536", "12:34", "00080"] { assert !valid_link_port(bad) }
-    reduce(mut s, .Link(.Start), mut cmds)
-    assert !s.access.active
-    reduce(mut s, .Link(.Service("3000")), mut cmds)
-    reduce(mut s, .Link(.Bind("13000")), mut cmds)
-    reduce(mut s, .Link(.Start), mut cmds)
-    assert s.access.args == ["link", "access", SAMPLE_PEER_CARD, "3000", "13000", "--attached"]
-    reduce(mut s, .OpenDesktop(peer.clone()), mut cmds)
-    assert s.remote_desktop.args == ["link", "desktop", SAMPLE_PEER_CARD, "--attached"]
-    link_output(mut s.access, "waiting\ndirect\nloc")
-    link_output(mut s.access, "al 13000\nrelay\n")
-    assert s.access.status == "127.0.0.1:13000" && s.access.route == "中继"
-    for width in [740.0f32,980.0f32] {
-        let scene = ui.Scene.open<Msg>(1280u64, width, 580.0)
-        let sh = ui.FakeShell {}
-        let _ = scene.step_outline_with(s, mut sh, ui.OutlineText {}, draw_app)
-        let dialog = ui.key("root").child("links").child("center").child("content")
-        let .Some(rect) = scene.rect_of(dialog) else { assert false; return }
-        assert rect.y >= 0.0 && rect.y+rect.h <= 580.0
-        scene.input_with(mut s, .Activate { id: dialog.child("body").child("in").child("stop") }, draw_app, workspace_input)
-        assert !s.access.active && s.remote_desktop.active
-        reduce(mut s, .Link(.Start), mut cmds)
-        assert s.access.args[1] == "access"
-    }
-    reduce(mut s, .CloseModal, mut cmds)
-    assert s.access.active && s.remote_desktop.active
+test "desktop status handles split output and route changes" {
+    let job = LinkJob {}
+    link_output(mut job,"waiting\ndirect\nscr")
+    assert job.status == "正在连接桌面…" && job.route == "UDP 直连"
+    link_output(mut job,"een\nrelay\n")
+    assert job.status == "远程桌面已连接" && job.route == "中继"
 }
 
 test "UDP preference affects new jobs only and LAN remains available" {
@@ -205,13 +149,13 @@ test "UDP preference affects new jobs only and LAN remains available" {
     let cmds = ui.Cmds.new<Msg>()
     assert s.udp_enabled
     reduce(mut s, .ToggleUdp, mut cmds)
-    reduce(mut s, .ConfigurePorts(peer.clone()), mut cmds)
     reduce(mut s, .OpenDesktop(peer.clone()), mut cmds)
     assert s.remote_desktop.args.contains("--no-udp")
     link_output(mut s.remote_desktop,"lan\nscreen\n")
     assert s.remote_desktop.route == "内网直连"
-    reduce(mut s,.Link(.Service("3000")),mut cmds)
     reduce(mut s, .ToggleUdp, mut cmds)
-    reduce(mut s, .Link(.Start), mut cmds)
-    assert s.remote_desktop.args.contains("--no-udp") && !s.access.args.contains("--no-udp")
+    assert s.remote_desktop.args.contains("--no-udp")
+    reduce(mut s,.DisconnectDesktop,mut cmds)
+    reduce(mut s,.OpenDesktop(peer.clone()),mut cmds)
+    assert !s.remote_desktop.args.contains("--no-udp")
 }

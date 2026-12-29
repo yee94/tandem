@@ -1,0 +1,11 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")/.."
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+contents="$tmp/Tandem.app/Contents"
+mkdir -p "$contents/MacOS"
+cp scripts/Info.plist "$contents/Info.plist"
+ditto build/Tandem.app/Contents/Frameworks "$contents/Frameworks"
+xcrun clang -fobjc-arc -framework AppKit scripts/controls-test.m -o "$contents/MacOS/tandem-ui"
+"$contents/MacOS/tandem-ui"

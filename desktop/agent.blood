@@ -6,31 +6,44 @@ priv fn agent_prompt(cli: str) -> str {
 }
 
 priv fn settings_switch(mut v: ui.View<Msg>, enabled: bool, t: shadcn.Theme, label: str, move event: Msg) {
+    if t.appkit {
+        shadcn.native_control(mut v, "toggle", "switch", if enabled { "1" } else { "0" }, label, false, .Fixed { pt: 44.0 }, 26.0, move event)
+        return
+    }
+    let response = motion.SNAP.enter
     let track = v.style(ui.Style {
-        bg: .Some(if enabled { t.primary } else if t.dark { ui.Color.from_rgb(0xffffffu32, 0.14) } else { ui.Color.from_rgb(0x0f172au32, 0.14) })
-        glass: .Pill
-        frost: 0.6
+        bg: .Some(if t.dark { ui.Color.srgb(255u8, 255u8, 255u8, 0.16) } else { ui.Color.srgb(15u8, 23u8, 42u8, 0.15) })
         corners: .Capsule
-        border_w: 0.75
-        border: .Some(ui.Color.from_rgb(0xffffffu32, if enabled { if t.dark { 0.24 } else { 0.40 } } else if t.dark { 0.14 } else { 0.65 }))
-        glass_rim: .Some(ui.GlassRim {
-            width: 0.9
-            glow_spread: 4.0
-            glow: if enabled { 0.08 } else { 0.03 }
-            prism: 0.10
-            sheen: 0.65
-            corner: 0.60
-            wash: 0.03
-        })
-        pad: ui.Insets.all(2.0)
+        border_w: 0.5
+        border: .Some(if t.dark { ui.Color.srgb(255u8, 255u8, 255u8, 0.10) } else { ui.Color.srgb(15u8, 23u8, 42u8, 0.08) })
     })
-    v.row("toggle", ui.Box { w: .Fixed { pt: 38.0 }, h: .Fixed { pt: 22.0 }, style: track, align: .Center, justify: if enabled { .End } else { .Start } }) { mut v =>
+    v.stack("toggle", ui.Box { w: .Fixed { pt: 38.0 }, h: .Fixed { pt: 22.0 }, style: track }) { mut v =>
         v.on_click(move event)
         v.describe_label(label)
         v.describe_switch(enabled)
-        let thumb = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0xffffffu32, 0.98)), radius: 9.0, corners: .Capsule, shadow_blur: 4.0, shadow_dy: 1.5, shadow_alpha: if t.dark { 0.36 } else { 0.20 } })
-        v.rect("thumb", ui.Box { w: .Fixed { pt: 18.0 }, h: .Fixed { pt: 18.0 }, style: thumb })
+        let accent = v.style(ui.Style {
+            corners: .Capsule
+            bg: .Some(t.primary)
+            opacity: if enabled { 1.0 } else { 0.0 }
+            transition: .Curve(response)
+        })
+        v.rect("accent", ui.Box { w: .Fill, h: .Fill, style: accent })
         v.decorative()
+        let rail_st = v.style(ui.Style {
+            pad: ui.Insets { left: if enabled { 18.0 } else { 2.0 }, top: 2.0, right: if enabled { 2.0 } else { 18.0 }, bottom: 2.0 }
+        })
+        v.row("rail", ui.Box { w: .Fill, h: .Fill, align: .Center, style: rail_st }) { mut v =>
+            let thumb = v.style(ui.Style {
+                bg: .Some(ui.Color.from_rgb(0xffffffu32, 0.99))
+                corners: .Capsule
+                shadow_blur: 4.0
+                shadow_dy: 1.0
+                shadow_alpha: if t.dark { 0.34 } else { 0.22 }
+                transition: .Curve(response)
+            })
+            v.rect("thumb", ui.Box { w: .Fixed { pt: 18.0 }, h: .Fixed { pt: 18.0 }, style: thumb })
+            v.decorative()
+        }
     }
 }
 
