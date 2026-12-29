@@ -1,0 +1,18 @@
+name: tandem-relay
+services:
+  relay:
+    image: ghcr.io/yee94/tandem-relay:${TANDEM_TAG:-latest}
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8080:8080"
+    volumes:
+      - data:/data
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m,mode=1777
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+volumes:
+  data:
+    name: tandem-relay-data

@@ -1,0 +1,72 @@
+name: Relay image
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+    paths: ['relay/**', 'cli/**', 'routes/**', 'workspace.blood', 'THIRD_PARTY_NOTICES.txt', '.github/workflows/relay.yml']
+  pull_request:
+    paths: ['relay/**', 'cli/**', 'routes/**', 'workspace.blood', 'THIRD_PARTY_NOTICES.txt', '.github/workflows/relay.yml']
+  workflow_dispatch:
+
+concurrency:
+  group: relay-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref_type == 'branch' }}
+
+permissions:
+  contents: read
+
+env:
+  IMAGE: ghcr.io/${{ github.repository }}-relay
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: ubuntu-24.04, arch: amd64 }
+          - { runner: ubuntu-24.04-arm, arch: arm64 }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Build and test native image
+        run: |
+          docker compose -f relay/compose.yaml config -q
+          docker build -f relay/Dockerfile --label "org.opencontainers.image.revision=$GITHUB_SHA" -t relay:test .
+          sh relay/test.sh relay:test
+      - name: Push tested architecture
+        if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref_type == 'tag')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker tag relay:test "$IMAGE:$GITHUB_SHA-$ARCH"
+          docker push "$IMAGE:$GITHUB_SHA-$ARCH"
+
+  publish:
+    needs: build
+    if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref_type == 'tag')
+    runs-on: ubuntu-24.04
+    permissions:
+      packages: write
+    steps:
+      - name: Publish multi-architecture manifest
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          tag=latest
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+            tag=$GITHUB_REF_NAME
+          fi
+          docker buildx imagetools create -t "$IMAGE:$tag" -t "$IMAGE:sha-$GITHUB_SHA" \
+            "$IMAGE:$GITHUB_SHA-amd64" "$IMAGE:$GITHUB_SHA-arm64"
+          docker buildx imagetools inspect "$IMAGE:$tag"

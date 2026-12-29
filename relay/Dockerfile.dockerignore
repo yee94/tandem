@@ -1,0 +1,9 @@
+**
+!workspace.blood
+!cli/
+!cli/*.blood
+!cli/windows.c
+!routes/
+!routes/*.blood
+!relay/httpd.conf
+!THIRD_PARTY_NOTICES.txt
