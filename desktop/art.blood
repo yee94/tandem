@@ -61,8 +61,8 @@ priv fn upload(mut runner: ui.app.Runner<ui.app.Main, Msg>, dir: str, name: str,
 
 priv fn attach_art(mut runner: ui.app.Runner<ui.app.Main, Msg>, dark: bool) -> Artwork needs { std.sys.Process, std.sys.Fs, ui.WindowHost } {
     let path = std.sys.Process.self_path() ?? ""
-    let base = std.path.parent(path) ?? ""
-    if !std.path.is_abs(base) { return Artwork {} }
+    let base = std.path.parent_in(std.path.host_flavor(), path) ?? ""
+    if !std.path.is_abs_in(std.path.host_flavor(), base) { return Artwork {} }
     let dir = if std.os.macos() && base.ends_with("/Contents/MacOS") { "$base/../Resources/svg" } else { std.path.join(base, "svg") }
     Artwork {
         brand: upload(mut runner, dir, "tandem", dark)

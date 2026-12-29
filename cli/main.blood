@@ -62,8 +62,9 @@ priv fn run(args: Vec<str>, lab: bool) -> u8 needs { Windows, std.sys.Fs, std.sy
         if args.len() != 1 && !(args.len() == 2 && card == "clear") { return error("用法  tandem traffic [clear]") }
     } else if op != "domain" && ((simple && args.len() != 1) || (!simple && (args.len() != 2 || !valid_card(card)))) { return error("参数或配对卡无效。") }
     let .Some(home) = std.sys.Env.var(if std.os.windows() { "LOCALAPPDATA" } else { "HOME" }) else { return error("无法定位用户目录。") }
-    if !std.path.is_abs(home) { return error("用户目录无效。") }
-    let root = std.path.join(home, ".tandem")
+    let flavor = std.path.host_flavor()
+    if !std.path.is_abs_in(flavor, home) || (std.os.windows() && !std.path.is_fully_qualified_win(home)) { return error("用户目录无效。") }
+    let root = std.path.join_in(flavor, home, ".tandem")
     let lock = lock_store(root)?
     defer { std.sys.Fs.close(move lock) ?? () }
     if op == "logout" { logout(root)?; return print_line("已退出并清空本机配对、域名与流量记录。")? }

@@ -162,7 +162,7 @@ pub fn main() -> u8 {
             if std.os.windows() && std.os.args() == ["--check-package"] {
                 let .Ok(path) = resolve_sibling_cli() else { return 3 }
                 if cli_identity(path).is_err() { return 4 }
-                let dir = std.path.join(std.path.parent(path) ?? "", "svg")
+                let dir = std.path.join_in(.Windows, std.path.parent_in(.Windows, path) ?? "", "svg")
                 if raster(dir, "tandem", false).is_none() { return 5 }
                 return 0
             }

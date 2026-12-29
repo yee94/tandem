@@ -96,8 +96,8 @@ pub fn resolve_sibling_cli() -> std.Result<str, CliError> needs { std.sys.Proces
     }
     let resolved_exe = std.path.resolve(raw_exe) catch {
         std.sys.IoError { kind, .. } => {
-            if std.path.is_abs(raw_exe) {
-                std.path.normalize(raw_exe)
+            if std.path.is_abs_in(std.path.host_flavor(), raw_exe) {
+                std.path.normalize_in(std.path.host_flavor(), raw_exe)
             } else {
                 return .Err(.ResolveSelf { detail: io_kind_label(kind) })
             }
@@ -122,7 +122,7 @@ pub fn resolve_sibling_cli() -> std.Result<str, CliError> needs { std.sys.Proces
 
 /// 构造直接执行的 `std.sys.Command`（参数数组、绝对路径、无 shell、捕获输出）。
 pub fn build_cli_command(cli_path: str, move args: Vec<str>, timeout_ns: u64) -> std.Result<std.sys.Command, CliError> {
-    if !std.path.is_abs(cli_path) || (std.os.windows() && !std.path.is_fully_qualified_win(cli_path)) {
+    if !std.path.is_abs_in(std.path.host_flavor(), cli_path) || (std.os.windows() && !std.path.is_fully_qualified_win(cli_path)) {
         return .Err(.NotAbsolute { path: cli_path.clone() })
     }
     let cmd = std.sys.command(cli_path)
