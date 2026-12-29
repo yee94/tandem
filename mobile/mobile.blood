@@ -1,0 +1,1026 @@
+/// Tandem Mobile entrypoint: state, messages, host bridge wiring, and Vein FFI exports.
+namespace tandem_mobile
+
+pub const HISTORY_LEN: u64 = 24
+
+pub enum Msg {
+    SharedLoaded
+    SharedChanged
+    TunnelStatusReplied
+    TunnelStartReplied
+    TunnelStopReplied
+    TunnelSyncReplied
+    OpenWebReplied
+    HostEvent(str, str)
+    SelectTab(u64)
+    OpenSettings
+    ToggleTunnel
+    SetMode(RouteMode)
+    Tick
+    RefreshDevices
+    ApprovePending(u64)
+    RejectPending(u64)
+    EditZone(str)
+    SaveZone
+    EditAliasLabel(str)
+    EditAliasHost(str)
+    EditAliasPort(str)
+    AddAlias
+    EditDnsQuery(str)
+    EditAccount(str)
+    ConnectAccount
+    JoinTrial
+    SetLogFilter(u64)
+    SetTheme(ThemeMode)
+    ToggleGlass
+    SetLang(Lang)
+    CopyText(str)
+    OpenDomain(str)
+    DismissToast
+    // Remote Desktop (Yuri-aligned adaptive viewport, Trackpad + 3-mode interaction)
+    OpenRemoteDesktop(u64)
+    CloseRemoteDesktop
+    RdRetry
+    RdSetMode(RdMode)
+    RdCycleMode
+    RdCycleCursorSize
+    RdCycleQuality
+    RdToggleBarFold
+    RdResetZoom
+    RdToggleKeyboard
+    RdToggleRotate
+    RdWakeRefresh
+    RdRightClickNow
+    RdToggleModifier(u8)
+    RdPressKey(str)
+    RdEditText(str)
+    RdSubmitText
+    RdCopyClipboard
+    RdPasteClipboard
+    RdPointer(vein.Pointer)
+    RdLongPress
+    RdPinch(vein.Gesture)
+    RdSurfaceEvent(str)
+    RdAnimTick
+    RdSyncViewport(f32, f32)
+    RdBridgeReplied
+    // Auto-Updater (GitHub Releases HTTPS + TestFlight / Android arm64 APK)
+    UpdaterInfoReplied
+    CheckUpdate(bool)
+    UpdateCheckReplied
+    ApplyUpdate
+    UpdateApplyReplied
+    SetUpdateChannel(UpdateChannel)
+    DismissUpdateBanner
+}
+
+pub struct State {
+    tab: u64 = 0
+    running: bool = false
+    starting: bool = false
+    backend: str = "sim"
+    status_error: str = ""
+    mode: RouteMode = .Split
+    zone: str = DEFAULT_ZONE
+    zone_draft: str = DEFAULT_ZONE
+    account: str = "trial@tandem.net · relay.tandem.dev"
+    account_draft: str = ""
+    theme: ThemeMode = .Dark
+    liquid_glass: bool = true
+    lang: Lang = .Zh
+    devices: Vec<DeviceEntry> = []
+    pending: Vec<PendingDevice> = []
+    aliases: Vec<AliasEntry> = []
+    routes: Vec<RouteEntry> = []
+    logs: Vec<TrafficLog> = []
+    log_filter: u64 = 0
+    stats: StatsSnapshot = StatsSnapshot {}
+    up_history: Vec<u64> = []
+    down_history: Vec<u64> = []
+    alias_label_draft: str = ""
+    alias_host_draft: str = "macbook"
+    alias_port_draft: str = "3000"
+    dns_query: str = "macbook.tandem"
+    toast: str = ""
+    next_id: u64 = 100
+    external_stats_seen: bool = false
+    tick_seq: u64 = 0
+    rd: RdSession = RdSession {}
+    updater: UpdaterState = UpdaterState {}
+}
+
+pub fn initial_state() -> State {
+    let devices: Vec<DeviceEntry> = [
+        DeviceEntry { id: 1, name: "MacBook Pro", host_label: "macbook", path: .Lan, online: true, latency_ms: 2, os: "macOS" }
+        DeviceEntry { id: 2, name: "Linux Dev Box", host_label: "linux-dev", path: .Ipv6, online: true, latency_ms: 14, os: "Linux" }
+        DeviceEntry { id: 3, name: "Home NAS", host_label: "nas", path: .Udp, online: true, latency_ms: 26, os: "Linux" }
+        DeviceEntry { id: 4, name: "Cloud Relay Node", host_label: "edge", path: .Relay, online: true, latency_ms: 42, os: "Linux" }
+    ]
+    let pending: Vec<PendingDevice> = [
+        PendingDevice { id: 10, name: "iPad Pro", fingerprint: "ED25519:7A9C-4E1F", os: "iPadOS" }
+    ]
+    let aliases: Vec<AliasEntry> = [
+        AliasEntry { id: 1, label: "ai", device_host: "macbook", target_port: 3000 }
+        AliasEntry { id: 2, label: "dev", device_host: "linux-dev", target_port: 8080 }
+    ]
+    let routes = build_route_table(DEFAULT_ZONE, devices, aliases)
+    let mac_ip = domain_ip_str("macbook.tandem")
+    let ai_ip = domain_ip_str("ai.tandem")
+    let dev_ip = domain_ip_str("dev.tandem")
+    let edge_ip = domain_ip_str("edge.tandem")
+    let logs: Vec<TrafficLog> = [
+        TrafficLog { time: "23:10:42", domain: "ai.tandem", path: .Lan, detail: "${ai_ip}:3000" }
+        TrafficLog { time: "23:10:15", domain: "dev.tandem", path: .Ipv6, detail: "${dev_ip}:8080" }
+        TrafficLog { time: "23:09:50", domain: "macbook.tandem", path: .Lan, detail: "${mac_ip}:80" }
+        TrafficLog { time: "23:09:12", domain: "edge.tandem", path: .Relay, detail: "${edge_ip}:443" }
+    ]
+    let up_history: Vec<u64> = []
+    let down_history: Vec<u64> = []
+    for _ in 0..HISTORY_LEN {
+        up_history.push(0)
+        down_history.push(0)
+    }
+    State {
+        devices: move devices
+        pending: move pending
+        aliases: move aliases
+        routes: move routes
+        logs: move logs
+        up_history: move up_history
+        down_history: move down_history
+    }
+}
+
+priv fn push_sample(mut ring: Vec<u64>, val: u64) {
+    if ring.len() >= HISTORY_LEN {
+        let _ = ring.try_remove(0)
+    }
+    ring.push(val)
+}
+
+priv fn rebuild_routes(mut s: State) {
+    s.routes = build_route_table(s.zone, s.devices, s.aliases)
+}
+
+priv fn sync_all(s: State, mut c: vein.Cmds<Msg>) {
+    let tsv = serialize_routes_tsv(s.routes)
+    let status = if s.starting { "starting" } else if s.running { "running" } else { "stopped" }
+    sync_shared_config(mut c, s.zone, s.mode, tsv, s.account, status, s.stats)
+    system.ask_swift(mut c, "tunnel.sync", tsv, .TunnelSyncReplied)
+}
+
+priv fn fetch_update_manifest(ch: UpdateChannel, mut c: vein.Cmds<Msg>) {
+    let url = update_manifest_url(ch)
+    let req = system.Request {
+        url: url
+        patience_ms: 12000
+        follow: true
+    }
+    system.fetch(mut c, "updater-manifest", req, [("User-Agent", "TandemMobile/1.0")], .UpdateCheckReplied)
+}
+
+pub fn init(mut s: State, mut c: vein.Cmds<Msg>) {
+    if c.env.platform == .Android { s.backend = "android" }
+    let app: system.Appearance = match s.theme {
+        .Light => .Light
+        .Dark => .Dark
+        .PureBlack => .Dark
+        .System => .System
+    }
+    system.appear_kept(mut c, app)
+    system.get_shared(mut c, .SharedLoaded)
+    system.ask_swift(mut c, "tunnel.status", "", .TunnelStatusReplied)
+    if c.env.platform == .Ios || c.env.platform == .Mac {
+        system.ask_swift(mut c, "updater.info", "", .UpdaterInfoReplied)
+    }
+}
+
+pub fn view(s: State, mut v: vein.View<Msg>) {
+    system.on_shared(mut v, .SharedChanged)
+    system.on_host(mut v) { name, text => .HostEvent(name.clone(), text.clone()) }
+    if s.running { v.every("tick", 1000, .Tick) }
+
+    let e = v.env
+    let pal = palette(s.theme, e.dark)
+    if s.rd.open {
+        let kb_h: f32 = if s.rd.keyboard_open { 104.0 + std.f32.max(e.safe.b, 10.0) } else { 0.0 }
+        let stage_w = std.f32.max(200.0, e.w)
+        let stage_h = std.f32.max(200.0, e.h - kb_h)
+        if std.f32.abs(stage_w - s.rd.gesture.view_w) >= 1.0 || std.f32.abs(stage_h - s.rd.gesture.view_h) >= 1.0 {
+            v.send(.RdSyncViewport(stage_w, stage_h))
+        }
+        remote_desktop_page(s, pal, mut v)
+        return
+    }
+
+    let side = std.f32.max((e.w - 520.0) * 0.5, 16.0)
+    let card_w = std.f32.max(e.w - side * 2.0, 280.0)
+    let bottom_pad = std.f32.max(e.safe.b, 14.0) + 92.0
+
+    v.stack("root", vein.Style { w: .Fill, h: .Fill, bg: pal.page }) { mut v =>
+        v.scroll("page", vein.Style {
+            w: .Fill
+            h: .Fill
+            gap: 14.0
+            pad: vein.Insets { l: side, t: e.safe.t + 12.0, r: side, b: bottom_pad }
+        }) { mut v =>
+            if s.tab == 0 { dashboard_page(s, pal, card_w, mut v) }
+            else if s.tab == 1 { devices_page(s, pal, mut v) }
+            else if s.tab == 2 { domains_page(s, pal, mut v) }
+            else { tools_page(s, pal, mut v) }
+        }
+
+        if s.toast.len() > 0 {
+            v.row("toast", vein.Style {
+                pad: vein.xy(16.0, 10.0)
+                gap: 8.0
+                align: .Center
+                bg: pal.card
+                border: pal.accent
+                border_w: 1.0
+                radius: 20.0
+            }) { mut v =>
+                v.pin(vein.PIN_L | vein.PIN_R | vein.PIN_T, vein.Insets { l: side + 12.0, t: e.safe.t + 8.0, r: side + 12.0 })
+                smooth_card(mut v, 20.0)
+                v.on_press(.DismissToast)
+                v.icon("checkmark.circle.fill", vein.Style { font: vein.font(14.0, 600), fg: pal.accent })
+                v.text(s.toast, vein.Style { w: .Fill, font: vein.font(13.0, 600), fg: pal.text, lines: 1 })
+            }
+        }
+
+        navigation_dock(s, pal, mut v)
+    }
+}
+
+pub fn on(mut s: State, move msg: Msg, mut c: vein.Cmds<Msg>) {
+    match move msg {
+        .SharedLoaded => {
+            if system.done(c.reply) {
+                let all = system.settings(c.reply)
+                if all.get_view("tandem.zone") is .Some(z) {
+                    let clean = valid_zone(z)
+                    if !clean.is_empty() {
+                        s.zone = clean.clone()
+                        s.zone_draft = clean
+                        rebuild_routes(mut s)
+                    }
+                }
+                if all.get_view("tandem.mode") is .Some(m) { s.mode = parse_route_mode(m) }
+                if all.get_view("tandem.account") is .Some(a) { if !a.trim().is_empty() { s.account = a.to_owned() } }
+                if all.get_view("tandem.status") is .Some(st) {
+                    if st == "running" { s.running = true; s.starting = false }
+                    else if st == "stopped" { s.running = false; s.starting = false }
+                }
+                if all.get_view("tandem.stats") is .Some(raw) {
+                    if parse_stats_tsv(raw) is .Some(snap) { s.stats = snap }
+                }
+                if all.get_view("tandem.update_channel") is .Some(ch) {
+                    s.updater.channel = parse_update_channel(ch)
+                }
+                if all.get_view("tandem.update_dismissed") is .Some(ver) {
+                    s.updater.dismissed_version = ver.to_owned()
+                }
+            }
+            if !s.updater.checked_once {
+                s.updater.checked_once = true
+                fetch_update_manifest(s.updater.channel, mut c)
+            }
+        }
+        .SharedChanged => system.get_shared(mut c, .SharedLoaded)
+        .TunnelStatusReplied => {
+            if system.done(c.reply) {
+                let cols = c.reply.text().trim().split("\t")
+                if cols.len() >= 2 {
+                    s.running = cols[0] == "running"
+                    s.starting = cols[0] == "starting"
+                    if !cols[1].is_empty() { s.backend = cols[1].clone() }
+                }
+                if cols.len() >= 7 {
+                    s.stats.uptime_sec = std.num.parse_u64(cols[2]) ?? s.stats.uptime_sec
+                    s.stats.up_bps = std.num.parse_u64(cols[3]) ?? s.stats.up_bps
+                    s.stats.down_bps = std.num.parse_u64(cols[4]) ?? s.stats.down_bps
+                    s.stats.up_total = std.num.parse_u64(cols[5]) ?? s.stats.up_total
+                    s.stats.down_total = std.num.parse_u64(cols[6]) ?? s.stats.down_total
+                }
+            }
+        }
+        .ToggleTunnel => {
+            system.haptic(mut c, .Medium)
+            if s.running || s.starting {
+                s.running = false
+                s.starting = false
+                s.stats.up_bps = 0
+                s.stats.down_bps = 0
+                s.stats.uptime_sec = 0
+                s.external_stats_seen = false
+                let tsv = serialize_routes_tsv(s.routes)
+                sync_shared_config(mut c, s.zone, s.mode, tsv, s.account, "stopped", s.stats)
+                system.ask_swift(mut c, "tunnel.stop", "", .TunnelStopReplied)
+            } else {
+                s.running = true
+                s.starting = false
+                s.status_error = ""
+                s.stats.uptime_sec = 0
+                s.external_stats_seen = false
+                if c.env.platform == .Android { s.backend = "android" }
+                let tsv = serialize_routes_tsv(s.routes)
+                sync_shared_config(mut c, s.zone, s.mode, tsv, s.account, "running", s.stats)
+                system.ask_swift(mut c, "tunnel.sync", tsv, .TunnelSyncReplied)
+                system.ask_swift(mut c, "tunnel.start", "${s.zone}\t${s.mode.wire()}", .TunnelStartReplied)
+            }
+        }
+        .TunnelStartReplied => {
+            if system.done(c.reply) {
+                let txt = c.reply.text().trim()
+                if txt.starts_with("ok:") {
+                    s.backend = txt[3..].clone()
+                }
+                s.running = true
+                s.starting = false
+            } else if system.outcome(c.reply) == .Unsupported {
+                // Android or desktop stand-in without Swift host bridge keeps local split-tunnel simulation active.
+                s.backend = if c.env.platform == .Android { "android" } else { "sim" }
+                s.running = true
+                s.starting = false
+            } else {
+                s.running = false
+                s.starting = false
+                s.status_error = system.words(c.reply)
+                s.toast = if s.status_error.len() > 0 { s.status_error.clone() } else { tr(s.lang, "隧道启动失败", "Failed to start tunnel") }
+            }
+        }
+        .TunnelStopReplied => {
+            s.running = false
+            s.starting = false
+        }
+        .TunnelSyncReplied => {}
+        .OpenWebReplied => {}
+        .HostEvent(name, text) => {
+            if name == "tunnel.state" {
+                let cols = text.trim().split("\t")
+                if cols.len() >= 1 {
+                    s.running = cols[0] == "running"
+                    s.starting = cols[0] == "starting"
+                }
+                if cols.len() >= 2 && !cols[1].is_empty() {
+                    s.backend = cols[1].clone()
+                }
+            } else if name == "tunnel.stats" {
+                if parse_stats_tsv(text) is .Some(snap) {
+                    s.stats = snap
+                    s.external_stats_seen = true
+                    push_sample(mut s.up_history, snap.up_bps)
+                    push_sample(mut s.down_history, snap.down_bps)
+                }
+            } else if name == "tunnel.log" {
+                if parse_log_tsv(text) is .Some(entry) {
+                    s.logs.insert(0, move entry) catch { _ => {} }
+                    if s.logs.len() > 40 { s.logs.truncate(40) }
+                }
+            } else if name == "rd.event" {
+                handle_rd_host_event(mut s, text)
+            }
+        }
+        .Tick => {
+            if !s.running { return }
+            s.tick_seq += 1
+            s.stats.uptime_sec += 1
+            if !s.external_stats_seen {
+                // Smooth deterministic telemetry wave while local/sim tunnel is active without host stats pushes.
+                let wave = (s.tick_seq * 7 + 3) % 11
+                let up: u64 = 1800 + wave * 640
+                let dn: u64 = 6400 + ((s.tick_seq * 13 + 5) % 17) * 1450
+                s.stats.up_bps = up
+                s.stats.down_bps = dn
+                s.stats.up_total += up
+                s.stats.down_total += dn
+                s.stats.active_conns = std.num.max<u64>(s.devices.len(), 1)
+                push_sample(mut s.up_history, up)
+                push_sample(mut s.down_history, dn)
+            }
+            system.set_shared(mut c, "tandem.stats", serialize_stats_tsv(s.stats))
+        }
+        .SelectTab(idx) => {
+            s.tab = idx
+            s.toast = ""
+            system.haptic(mut c, .Selection)
+        }
+        .OpenSettings => {
+            s.tab = 3
+            s.toast = ""
+            system.haptic(mut c, .Light)
+        }
+        .SetMode(mode) => {
+            s.mode = mode
+            system.haptic(mut c, .Selection)
+            system.set_shared(mut c, "tandem.mode", mode.wire())
+            if s.running {
+                system.ask_swift(mut c, "tunnel.start", "${s.zone}\t${s.mode.wire()}", .TunnelStartReplied)
+            }
+        }
+        .RefreshDevices => {
+            system.haptic(mut c, .Light)
+            rebuild_routes(mut s)
+            sync_all(s, mut c)
+            s.toast = tr(s.lang, "已同步 ${s.routes.len()} 条分流路由", "Synced ${s.routes.len()} split routes")
+        }
+        .ApprovePending(id) => {
+            let found_idx: u64 = s.pending.len()
+            for i in 0..s.pending.len() {
+                if s.pending[i].id == id { found_idx = i; break }
+            }
+            if found_idx < s.pending.len() {
+                let p = s.pending[found_idx]
+                let label = std.text.lower(p.name.trim()).replace(" ", "-")
+                if !valid_dns_name(label) { label = "device-$id" }
+                s.devices.push(DeviceEntry {
+                    id: s.next_id
+                    name: p.name.clone()
+                    host_label: label
+                    path: .Lan
+                    online: true
+                    latency_ms: 8
+                    os: p.os.clone()
+                })
+                s.next_id += 1
+                let _ = s.pending.try_remove(found_idx)
+                rebuild_routes(mut s)
+                sync_all(s, mut c)
+                system.haptic(mut c, .Success)
+                s.toast = tr(s.lang, "已批准设备加入账号", "Device approved")
+            }
+        }
+        .RejectPending(id) => {
+            s.pending.retain { p => p.id != id }
+            system.haptic(mut c, .Warning)
+            s.toast = tr(s.lang, "已拒绝接入请求", "Device request rejected")
+        }
+        .EditZone(t) => s.zone_draft = move t
+        .SaveZone => {
+            let clean = valid_zone(s.zone_draft)
+            if clean.is_empty() {
+                system.haptic(mut c, .Error)
+                s.toast = tr(s.lang, "根域名无效（禁用 local / arpa 等保留后缀）", "Invalid root zone")
+                return
+            }
+            s.zone = clean.clone()
+            s.zone_draft = clean
+            s.dns_query = "macbook.${s.zone}"
+            rebuild_routes(mut s)
+            sync_all(s, mut c)
+            system.haptic(mut c, .Success)
+            s.toast = tr(s.lang, "根域名已更新为 .${s.zone}", "Root zone updated to .${s.zone}")
+        }
+        .EditAliasLabel(t) => s.alias_label_draft = move t
+        .EditAliasHost(t) => s.alias_host_draft = move t
+        .EditAliasPort(t) => s.alias_port_draft = move t
+        .AddAlias => {
+            let label = normalize_domain(s.alias_label_draft)
+            let host = normalize_domain(s.alias_host_draft)
+            let port = (std.num.parse_u64(s.alias_port_draft.trim()) ?? 80).to_u16()
+            if label.is_empty() || !valid_dns_name(label) || host.is_empty() || port == 0 {
+                system.haptic(mut c, .Error)
+                s.toast = tr(s.lang, "请填写有效的别名、目标设备与端口", "Enter a valid alias, host, and port")
+                return
+            }
+            s.aliases.push(AliasEntry {
+                id: s.next_id
+                label: label.clone()
+                device_host: host
+                target_port: port
+            })
+            s.next_id += 1
+            s.alias_label_draft = ""
+            rebuild_routes(mut s)
+            let fqdn = qualified(label, s.zone)
+            s.dns_query = fqdn.clone()
+            sync_all(s, mut c)
+            system.haptic(mut c, .Success)
+            s.toast = tr(s.lang, "已添加 $fqdn", "Added $fqdn")
+        }
+        .EditDnsQuery(t) => s.dns_query = move t
+        .EditAccount(t) => s.account_draft = move t
+        .ConnectAccount => {
+            let line = s.account_draft.trim()
+            if line.is_empty() {
+                system.haptic(mut c, .Error)
+                return
+            }
+            s.account = line
+            s.account_draft = ""
+            system.set_shared(mut c, "tandem.account", s.account)
+            system.haptic(mut c, .Success)
+            s.toast = tr(s.lang, "账号已更新并同步", "Account connected")
+        }
+        .JoinTrial => {
+            s.account = "trial@tandem.net · relay.tandem.dev"
+            system.set_shared(mut c, "tandem.account", s.account)
+            system.haptic(mut c, .Success)
+            s.toast = tr(s.lang, "已接入 Tandem 试用中继节点", "Connected to Tandem trial relay")
+        }
+        .SetLogFilter(idx) => {
+            s.log_filter = idx
+            system.haptic(mut c, .Selection)
+        }
+        .SetTheme(mode) => {
+            s.theme = mode
+            system.haptic(mut c, .Selection)
+            let app: system.Appearance = match mode {
+                .Light => .Light
+                .Dark => .Dark
+                .PureBlack => .Dark
+                .System => .System
+            }
+            system.appear_kept(mut c, app)
+        }
+        .ToggleGlass => {
+            s.liquid_glass = !s.liquid_glass
+            system.haptic(mut c, .Selection)
+        }
+        .SetLang(lang) => {
+            s.lang = lang
+            system.haptic(mut c, .Selection)
+        }
+        .CopyText(txt) => {
+            system.copy(mut c, system.Clip { text: txt })
+            system.haptic(mut c, .Light)
+            s.toast = tr(s.lang, "已复制 $txt", "Copied $txt")
+        }
+        .OpenDomain(domain) => {
+            let url = "http://$domain"
+            if c.env.platform == .Ios || c.env.platform == .Mac {
+                system.ask_swift(mut c, "tunnel.open_web", url, .OpenWebReplied)
+            } else {
+                system.open(mut c, url, .OpenWebReplied)
+            }
+            system.haptic(mut c, .Light)
+            s.toast = tr(s.lang, "正在打开 $url", "Opening $url")
+        }
+        .DismissToast => s.toast = ""
+        .OpenRemoteDesktop(dev_id) => {
+            let found_idx: u64 = s.devices.len()
+            for i in 0..s.devices.len() {
+                if s.devices[i].id == dev_id { found_idx = i; break }
+            }
+            if found_idx >= s.devices.len() && s.devices.len() > 0 { found_idx = 0 }
+            if found_idx < s.devices.len() {
+                let d = s.devices[found_idx]
+                s.rd.open = true
+                s.rd.phase = .Live
+                s.rd.error_code = ""
+                s.rd.peer_id = d.id
+                s.rd.peer_name = d.name.clone()
+                s.rd.peer_host = qualified(d.host_label, s.zone)
+                s.rd.peer_os = d.os.clone()
+                s.rd.path = d.path
+                s.rd.rtt_ms = d.latency_ms
+                s.rd.fps = 60
+                s.rd.bitrate_kbps = if d.path == .Lan { 6400 } else { 3200 }
+                s.rd.video_active = false
+                s.rd.owner = "rd-${d.id}-${s.next_id}"
+                s.next_id += 1
+                s.rd.keyboard_open = false
+                s.rd.modifiers = 0
+                s.rd.rotated_landscape = false
+                s.rd.last_resize_key = ""
+                s.rd.scroll_offset_y = 0.0
+                s.rd.packets_sent = 0
+                s.rd.gesture = RdGestureEngine {}
+                let _ = s.rd.sync_viewport(c.env.platform, c.env.w, c.env.h, rd_default_scale(c.env.platform))
+                s.rd.bar_place = rd_bar_standard(c.env.w > c.env.h || s.rd.device_kind == .Desktop)
+                s.rd.mode_banner = s.rd.mode.hint(s.lang)
+                s.rd.mode_banner_ticks = 140
+                s.rd.last_action = "connected (${s.rd.viewport.width}×${s.rd.viewport.height})"
+                let open_payload = "${s.rd.owner}\t${s.rd.peer_host}\t${s.rd.device_kind.code()}\t${s.rd.viewport.width}\t${s.rd.viewport.height}\t${s.rd.viewport.scale}\t${s.rd.quality.code()}\t${s.rd.mode.cursor_mode_code()}"
+                system.ask_swift(mut c, "rd.open", open_payload, .RdBridgeReplied)
+                system.haptic(mut c, .Medium)
+            }
+        }
+        .CloseRemoteDesktop => {
+            let out: Vec<RdInput> = []
+            s.rd.gesture.reset(mut out)
+            dispatch_rd_inputs(mut s, out, mut c)
+            if s.rd.owner.len() > 0 {
+                system.ask_swift(mut c, "rd.close", s.rd.owner.clone(), .RdBridgeReplied)
+            }
+            s.rd.open = false
+            s.rd.phase = .Idle
+            s.rd.video_active = false
+            s.rd.keyboard_open = false
+            s.rd.modifiers = 0
+            s.rd.owner = ""
+            system.haptic(mut c, .Light)
+        }
+        .RdRetry => {
+            s.rd.phase = .Live
+            s.rd.error_code = ""
+            s.rd.last_resize_key = ""
+            let _ = s.rd.sync_viewport(c.env.platform, c.env.w, c.env.h, rd_default_scale(c.env.platform))
+            let open_payload = "${s.rd.owner}\t${s.rd.peer_host}\t${s.rd.device_kind.code()}\t${s.rd.viewport.width}\t${s.rd.viewport.height}\t${s.rd.viewport.scale}\t${s.rd.quality.code()}\t${s.rd.mode.cursor_mode_code()}"
+            system.ask_swift(mut c, "rd.open", open_payload, .RdBridgeReplied)
+            system.haptic(mut c, .Light)
+        }
+        .RdSetMode(next_mode) => {
+            apply_rd_mode(mut s, next_mode, mut c)
+        }
+        .RdCycleMode => {
+            apply_rd_mode(mut s, s.rd.mode.next(), mut c)
+        }
+        .RdCycleCursorSize => {
+            s.rd.cursor_size = s.rd.cursor_size.next()
+            s.rd.last_action = "cursor size ${s.rd.cursor_size.tag()}"
+            system.haptic(mut c, .Selection)
+        }
+        .RdCycleQuality => {
+            s.rd.quality = s.rd.quality.next()
+            let _ = s.rd.sync_viewport(c.env.platform, c.env.w, c.env.h, rd_default_scale(c.env.platform))
+            let out: Vec<RdInput> = [.Resize(s.rd.device_kind, s.rd.viewport.width, s.rd.viewport.height, s.rd.viewport.scale, s.rd.quality)]
+            dispatch_rd_inputs(mut s, out, mut c)
+            s.rd.last_action = "quality ${s.rd.quality.wire()} (${s.rd.viewport.pixels_w}×${s.rd.viewport.pixels_h})"
+            system.haptic(mut c, .Selection)
+        }
+        .RdToggleBarFold => {
+            s.rd.bar_folded = !s.rd.bar_folded
+            system.haptic(mut c, .Light)
+        }
+        .RdResetZoom => {
+            let out: Vec<RdInput> = []
+            s.rd.gesture.reset(mut out)
+            dispatch_rd_inputs(mut s, out, mut c)
+            s.rd.last_action = "fit 100%"
+            system.haptic(mut c, .Light)
+        }
+        .RdToggleKeyboard => {
+            s.rd.keyboard_open = !s.rd.keyboard_open
+            if !s.rd.keyboard_open { s.rd.modifiers = 0 }
+            system.haptic(mut c, .Selection)
+        }
+        .RdToggleRotate => {
+            s.rd.rotated_landscape = !s.rd.rotated_landscape
+            let out: Vec<RdInput> = []
+            s.rd.gesture.reset(mut out)
+            s.rd.last_resize_key = ""
+            if s.rd.sync_viewport(c.env.platform, c.env.w, c.env.h, rd_default_scale(c.env.platform)) {
+                out.push(.Resize(s.rd.device_kind, s.rd.viewport.width, s.rd.viewport.height, s.rd.viewport.scale, s.rd.quality))
+            }
+            s.rd.bar_place = rd_bar_standard(s.rd.rotated_landscape || c.env.w > c.env.h || s.rd.device_kind == .Desktop)
+            dispatch_rd_inputs(mut s, out, mut c)
+            s.rd.last_action = if s.rd.rotated_landscape { "landscape ${s.rd.viewport.width}×${s.rd.viewport.height}" } else { "portrait ${s.rd.viewport.width}×${s.rd.viewport.height}" }
+            system.haptic(mut c, .Selection)
+        }
+        .RdWakeRefresh => {
+            let out: Vec<RdInput> = [.Wake, .ForceKeyframe]
+            dispatch_rd_inputs(mut s, out, mut c)
+            s.rd.last_action = "wake + keyframe"
+            system.haptic(mut c, .Light)
+        }
+        .RdRightClickNow => {
+            let out: Vec<RdInput> = [.PointerRightClick(s.rd.gesture.cursor.x, s.rd.gesture.cursor.y)]
+            dispatch_rd_inputs(mut s, out, mut c)
+            system.haptic(mut c, .Light)
+        }
+        .RdToggleModifier(bit) => {
+            s.rd.modifiers = s.rd.modifiers ^ bit
+            system.haptic(mut c, .Selection)
+        }
+        .RdPressKey(kname) => {
+            let code = rd_key_code(kname)
+            let mods = s.rd.modifiers
+            s.rd.modifiers = 0
+            let out: Vec<RdInput> = [.KeyCombo(code, mods)]
+            dispatch_rd_inputs(mut s, out, mut c)
+            s.rd.last_action = "key $kname (mods=$mods)"
+            system.haptic(mut c, .Light)
+        }
+        .RdEditText(t) => s.rd.text_draft = move t
+        .RdSubmitText => {
+            let txt = s.rd.text_draft.clone()
+            if txt.len() > 0 {
+                let out: Vec<RdInput> = []
+                if s.rd.modifiers > 0 && txt.len() == 1 {
+                    let up = std.text.upper(txt)
+                    let code = rd_key_code("Key$up")
+                    out.push(.KeyCombo(code, s.rd.modifiers))
+                    s.rd.modifiers = 0
+                } else {
+                    out.push(.Text(txt.clone()))
+                }
+                s.rd.text_draft = ""
+                dispatch_rd_inputs(mut s, out, mut c)
+                s.rd.last_action = "text ($txt)"
+                system.haptic(mut c, .Light)
+            }
+        }
+        .RdCopyClipboard => {
+            let is_win = s.rd.host_is_windows()
+            let out: Vec<RdInput> = [.ClipboardCopy(is_win)]
+            dispatch_rd_inputs(mut s, out, mut c)
+            s.rd.last_action = if is_win { "Ctrl+C synced" } else { "⌘C synced" }
+            system.haptic(mut c, .Light)
+        }
+        .RdPasteClipboard => {
+            let is_win = s.rd.host_is_windows()
+            let out: Vec<RdInput> = [.ClipboardPaste(is_win)]
+            dispatch_rd_inputs(mut s, out, mut c)
+            s.rd.last_action = if is_win { "Ctrl+V pasted" } else { "⌘V pasted" }
+            system.haptic(mut c, .Light)
+        }
+        .RdPointer(pt) => {
+            if !s.rd.open || s.rd.phase != .Live { return }
+            if pt.w > 1.0 && pt.h > 1.0 {
+                s.rd.gesture.view_w = pt.w
+                s.rd.gesture.view_h = pt.h
+            }
+            s.rd.clock_ms += 16
+            let now = s.rd.clock_ms
+            let out: Vec<RdInput> = []
+            if pt.phase == vein.POINT_WHEEL {
+                let sdx = (pt.dx * RD_SCROLL_SCALE).to_i32()
+                let sdy = (pt.dy * RD_SCROLL_SCALE).to_i32()
+                if sdx != 0 || sdy != 0 {
+                    out.push(.Scroll(sdx, sdy, s.rd.gesture.cursor.x, s.rd.gesture.cursor.y))
+                }
+            } else if pt.phase == vein.POINT_DOWN {
+                s.rd.gesture.pointer_down(s.rd.mode, pt.x, pt.y, now, mut out)
+            } else if pt.phase == vein.POINT_MOVE {
+                s.rd.gesture.pointer_move(s.rd.mode, pt.x, pt.y, now, mut out)
+            } else if pt.phase == vein.POINT_UP {
+                s.rd.gesture.pointer_up(s.rd.mode, pt.x, pt.y, now, false, mut out)
+            } else if pt.phase == vein.POINT_CANCEL {
+                s.rd.gesture.pointer_up(s.rd.mode, pt.x, pt.y, now, true, mut out)
+            }
+            dispatch_rd_inputs(mut s, out, mut c)
+        }
+        .RdLongPress => {
+            if !s.rd.open || s.rd.phase != .Live { return }
+            let out: Vec<RdInput> = []
+            s.rd.gesture.on_hold(s.rd.mode, s.rd.gesture.start_x, s.rd.gesture.start_y, mut out)
+            dispatch_rd_inputs(mut s, out, mut c)
+        }
+        .RdPinch(g) => {
+            if !s.rd.open || s.rd.phase != .Live { return }
+            let out: Vec<RdInput> = []
+            s.rd.gesture.apply_pinch_delta(s.rd.mode, g.delta, g.phase, g.x, g.y, mut out)
+            dispatch_rd_inputs(mut s, out, mut c)
+        }
+        .RdSurfaceEvent(ev) => {
+            if !s.rd.open || s.rd.phase != .Live { return }
+            handle_rd_surface_event(mut s, ev, mut c)
+        }
+        .RdAnimTick => {
+            if !s.rd.open { return }
+            s.rd.clock_ms += 16
+            let out: Vec<RdInput> = []
+            s.rd.gesture.tick_inertia(s.rd.clock_ms, mut out)
+            if s.rd.ripple_ticks > 0 { s.rd.ripple_ticks -= 1 }
+            if s.rd.mode_banner_ticks > 0 { s.rd.mode_banner_ticks -= 1 }
+            dispatch_rd_inputs(mut s, out, mut c)
+        }
+        .RdSyncViewport(vw, vh) => {
+            if !s.rd.open { return }
+            let changed = s.rd.sync_viewport(c.env.platform, vw, vh, rd_default_scale(c.env.platform))
+            let out: Vec<RdInput> = []
+            s.rd.gesture.refit(s.rd.mode, mut out)
+            if changed {
+                out.push(.Resize(s.rd.device_kind, s.rd.viewport.width, s.rd.viewport.height, s.rd.viewport.scale, s.rd.quality))
+            }
+            dispatch_rd_inputs(mut s, out, mut c)
+        }
+        .RdBridgeReplied => {}
+        .UpdaterInfoReplied => {
+            if system.done(c.reply) {
+                let cols = c.reply.text().trim().split("\t")
+                // Keep prerelease suffix from compiled APP_VERSION (Apple CFBundleShortVersionString strips -beta.N)
+                if !s.updater.current_version.contains("-") && cols.len() >= 1 && parse_mobile_version(cols[0]).is_some() {
+                    s.updater.current_version = cols[0].trim()
+                }
+                if cols.len() >= 2 {
+                    let b = std.num.parse_u64(cols[1].trim()) ?? 0
+                    if b > 0 && b <= 999_999_999 { s.updater.current_build = b.to_u32() }
+                }
+            }
+        }
+        .CheckUpdate(manual) => {
+            s.updater.manual_check = manual
+            s.updater.phase = .Checking
+            s.updater.error = ""
+            if manual { system.haptic(mut c, .Light) }
+            fetch_update_manifest(s.updater.channel, mut c)
+        }
+        .UpdateCheckReplied => {
+            if system.done(c.reply) {
+                let ans = system.answer(c.reply)
+                if ans.ok() {
+                    let found = apply_manifest_result(mut s.updater, ans.text())
+                    if s.updater.manual_check {
+                        if found {
+                            s.updater.dismissed_version = ""
+                            system.haptic(mut c, .Success)
+                            s.toast = tr(s.lang, "发现新版本 v${s.updater.offer.version}", "Found v${s.updater.offer.version}")
+                        } else if s.updater.phase == .UpToDate {
+                            system.haptic(mut c, .Light)
+                            s.toast = tr(s.lang, "当前已是最新版本", "Already up to date")
+                        }
+                    }
+                } else if s.updater.manual_check {
+                    s.updater.phase = .Failed
+                    s.updater.error = tr(s.lang, "更新服务返回 HTTP ${ans.status}", "Update feed returned HTTP ${ans.status}")
+                    system.haptic(mut c, .Warning)
+                } else {
+                    s.updater.phase = .Idle
+                }
+            } else {
+                if s.updater.manual_check {
+                    s.updater.phase = .Failed
+                    let reason = system.words(c.reply)
+                    s.updater.error = if reason.len() > 0 { reason } else { tr(s.lang, "暂未检测到新版本或网络不可用", "Unable to reach release feed") }
+                    system.haptic(mut c, .Warning)
+                } else {
+                    s.updater.phase = .Idle
+                }
+            }
+            s.updater.manual_check = false
+        }
+        .ApplyUpdate => {
+            if !s.updater.has_offer { return }
+            let url = if c.env.platform == .Android {
+                s.updater.offer.android_url.clone()
+            } else {
+                s.updater.offer.ios_url.clone()
+            }
+            if !valid_https_url(url) {
+                s.updater.phase = .Failed
+                s.updater.error = tr(s.lang, "更新链接无效", "Invalid update URL")
+                return
+            }
+            system.haptic(mut c, .Medium)
+            if c.env.platform == .Ios || c.env.platform == .Mac {
+                system.ask_swift(mut c, "updater.apply", url.clone(), .UpdateApplyReplied)
+                s.toast = tr(s.lang, "正在打开 TestFlight 更新…", "Opening TestFlight…")
+            } else {
+                system.open(mut c, url, .UpdateApplyReplied)
+                s.toast = tr(s.lang, "正在下载 Android arm64 安装包…", "Downloading Android arm64 APK…")
+            }
+        }
+        .UpdateApplyReplied => {}
+        .SetUpdateChannel(ch) => {
+            s.updater.channel = ch
+            s.updater.phase = .Idle
+            s.updater.has_offer = false
+            s.updater.error = ""
+            system.set_shared(mut c, "tandem.update_channel", ch.wire())
+            system.haptic(mut c, .Selection)
+            s.updater.manual_check = true
+            s.updater.phase = .Checking
+            fetch_update_manifest(ch, mut c)
+        }
+        .DismissUpdateBanner => {
+            if s.updater.has_offer {
+                s.updater.dismissed_version = s.updater.offer.version.clone()
+                system.set_shared(mut c, "tandem.update_dismissed", s.updater.dismissed_version)
+            }
+            system.haptic(mut c, .Light)
+        }
+    }
+}
+
+priv fn apply_rd_mode(mut s: State, next_mode: RdMode, mut c: vein.Cmds<Msg>) {
+    let out: Vec<RdInput> = []
+    s.rd.gesture.cancel(mut out)
+    s.rd.mode = next_mode
+    out.push(.CursorMode(next_mode.cursor_mode_code()))
+    s.rd.mode_banner = next_mode.hint(s.lang)
+    s.rd.mode_banner_ticks = 140
+    s.rd.last_action = "mode -> ${next_mode.wire()} (cursor=${if next_mode == .Trackpad { "local" } else { "host" }})"
+    dispatch_rd_inputs(mut s, out, mut c)
+    system.haptic(mut c, .Selection)
+}
+
+priv fn dispatch_rd_inputs(mut s: State, inputs: Vec<RdInput>, mut c: vein.Cmds<Msg>) {
+    for inp in inputs {
+        let tsv = rd_input_tsv(inp)
+        s.rd.packets_sent += 1
+        match inp {
+            .PointerClick(x, y) => {
+                s.rd.ripple_x = x
+                s.rd.ripple_y = y
+                s.rd.ripple_right = false
+                s.rd.ripple_ticks = 8
+                s.rd.last_action = "click (${(x * 100.0).to_u32()}%, ${(y * 100.0).to_u32()}%)"
+                system.haptic(mut c, .Light)
+            }
+            .PointerRightClick(x, y) => {
+                s.rd.ripple_x = x
+                s.rd.ripple_y = y
+                s.rd.ripple_right = true
+                s.rd.ripple_ticks = 8
+                s.rd.last_action = "right-click (${(x * 100.0).to_u32()}%, ${(y * 100.0).to_u32()}%)"
+                system.haptic(mut c, .Medium)
+            }
+            .PointerDown(x, y, _) => {
+                s.rd.last_action = "drag start (${(x * 100.0).to_u32()}%, ${(y * 100.0).to_u32()}%)"
+                system.haptic(mut c, .Medium)
+            }
+            .PointerUp(x, y, _) => {
+                s.rd.last_action = "drag end (${(x * 100.0).to_u32()}%, ${(y * 100.0).to_u32()}%)"
+                system.haptic(mut c, .Light)
+            }
+            .Scroll(_, dy, _, _) => {
+                s.rd.scroll_offset_y = std.f32.clamp(s.rd.scroll_offset_y + dy.to_f32() * 0.5, -160.0, 160.0)
+                s.rd.last_action = "scroll dy=$dy"
+            }
+            .CursorMode(m) => {
+                system.ask_swift(mut c, "rd.cursor_mode", "${s.rd.owner}\t$m", .RdBridgeReplied)
+                continue
+            }
+            .Resize(dev, w, h, scale, q) => {
+                system.ask_swift(mut c, "rd.resize", "${s.rd.owner}\t${dev.code()}\t$w\t$h\t$scale\t${q.code()}", .RdBridgeReplied)
+                continue
+            }
+            .ForceKeyframe => {
+                system.ask_swift(mut c, "rd.keyframe", s.rd.owner.clone(), .RdBridgeReplied)
+                continue
+            }
+            .Wake => {
+                system.ask_swift(mut c, "rd.wake", s.rd.owner.clone(), .RdBridgeReplied)
+                continue
+            }
+            .ClipboardCopy(is_win) => {
+                system.ask_swift(mut c, "rd.clipboard", "${s.rd.owner}\tcopy\t${if is_win { "win" } else { "mac" }}", .RdBridgeReplied)
+                continue
+            }
+            .ClipboardPaste(is_win) => {
+                system.ask_swift(mut c, "rd.clipboard", "${s.rd.owner}\tpaste\t${if is_win { "win" } else { "mac" }}", .RdBridgeReplied)
+                continue
+            }
+            _ => {}
+        }
+        system.ask_swift(mut c, "rd.input", "${s.rd.owner}\t$tsv", .RdBridgeReplied)
+    }
+}
+
+priv fn handle_rd_surface_event(mut s: State, ev: str, mut c: vein.Cmds<Msg>) {
+    let cols = ev.trim().split("\t")
+    if cols.is_empty() { return }
+    let kind = cols[0]
+    let out: Vec<RdInput> = []
+    s.rd.clock_ms += 16
+    if kind == "two_down" && cols.len() >= 4 {
+        let mx = std.num.parse_f64(cols[1]) ?? 0.0
+        let my = std.num.parse_f64(cols[2]) ?? 0.0
+        let dist = std.num.parse_f64(cols[3]) ?? 40.0
+        s.rd.gesture.two_finger_down(s.rd.mode, mx.to_f32(), my.to_f32(), dist.to_f32(), s.rd.clock_ms, mut out)
+    } else if kind == "two_move" && cols.len() >= 4 {
+        let mx = std.num.parse_f64(cols[1]) ?? 0.0
+        let my = std.num.parse_f64(cols[2]) ?? 0.0
+        let dist = std.num.parse_f64(cols[3]) ?? 40.0
+        s.rd.gesture.two_finger_move(s.rd.mode, mx.to_f32(), my.to_f32(), dist.to_f32(), s.rd.clock_ms, mut out)
+    } else if kind == "two_up" {
+        let cancelled = cols.len() >= 2 && cols[1] == "1"
+        s.rd.gesture.two_finger_up(s.rd.mode, s.rd.clock_ms, cancelled, mut out)
+    } else if kind == "first_frame" && cols.len() >= 3 {
+        let rw = (std.num.parse_u64(cols[1]) ?? 1280).to_u32()
+        let rh = (std.num.parse_u64(cols[2]) ?? 720).to_u32()
+        if rw > 0 && rh > 0 {
+            s.rd.gesture.remote_w = rw.to_f32()
+            s.rd.gesture.remote_h = rh.to_f32()
+            s.rd.video_active = true
+        }
+    }
+    dispatch_rd_inputs(mut s, out, mut c)
+}
+
+priv fn handle_rd_host_event(mut s: State, text: str) {
+    let cols = text.trim().split("\t")
+    if cols.len() < 2 { return }
+    let kind = cols[0]
+    if kind == "state" {
+        if cols[1] == "live" { s.rd.phase = .Live; s.rd.error_code = "" }
+        else if cols[1] == "connecting" { s.rd.phase = .Connecting }
+        else if cols[1] == "paused" { s.rd.phase = .Paused }
+        else if cols[1] == "closed" {
+            s.rd.phase = .Closed
+            s.rd.video_active = false
+            if cols.len() >= 3 { s.rd.error_code = cols[2].clone() }
+        }
+    } else if kind == "stats" && cols.len() >= 4 {
+        s.rd.fps = (std.num.parse_u64(cols[1]) ?? 60).to_u32()
+        s.rd.rtt_ms = (std.num.parse_u64(cols[2]) ?? 12).to_u32()
+        s.rd.bitrate_kbps = (std.num.parse_u64(cols[3]) ?? 4200).to_u32()
+    } else if kind == "video" && cols.len() >= 4 {
+        let rw = (std.num.parse_u64(cols[1]) ?? 1280).to_u32()
+        let rh = (std.num.parse_u64(cols[2]) ?? 720).to_u32()
+        if rw > 0 && rh > 0 {
+            s.rd.gesture.remote_w = rw.to_f32()
+            s.rd.gesture.remote_h = rh.to_f32()
+            s.rd.video_active = true
+        }
+        s.rd.codec = if cols[3] == "jpeg" { .Jpeg } else { .H264 }
+    }
+}
+
+@export("vein_open") pub fn vein_open() -> u64 { vein.open<State, Msg>(initial_state()) }
+@export("vein_take") pub fn vein_take(app: u64, mut out: [u8]) -> u64 { vein.take<State, Msg>(app, mut out) }
+@export("vein_send") pub fn vein_send(app: u64, events: [u8]) -> u64 {
+    provide { vein.HostText, vein.Measure.Native } { vein.send<State, Msg>(app, events, init, view, on) }
+}

@@ -1,0 +1,558 @@
+/// Full-screen Remote Desktop viewer UI modeled after Yuri:
+/// - Adaptive layout across desktop windows, tablets, portrait phones, and landscape phones.
+/// - Native zero-copy hardware video surface (`tandem_rd_surface`) layered with an interactive
+///   high-DPI virtual desktop canvas preview and zero-latency vector local cursor (Trackpad mode).
+/// - Quick 3-mode switcher pill (`触控板` / `直点` / `拖拽`) + Yuri-style collapsible Liquid Glass
+///   floating control bar (fold, health dot, mode cycle, cursor size L/M/S, quality A/HD/SD,
+///   fit-to-screen, keyboard & modifier accessory bar, rotate portrait/landscape, wake/refresh, close).
+namespace tandem_mobile
+
+priv fn rd_health_color(r: RdSession, pal: Palette) -> vein.Color {
+    if r.phase == .Live {
+        pal.ok_fg
+    } else if r.error_code.len() > 0 || r.phase == .Closed {
+        pal.warn_fg
+    } else {
+        pal.idle_fg
+    }
+}
+
+/// Draws the Yuri-style dark-fill crisp-white-outline pointer cursor with Ocean Blue click pulse ring.
+priv fn draw_local_cursor(mut c: vein.Canvas, px: f32, py: f32, size: f32, pressed: bool, accent: vein.Color) {
+    let s = (if pressed { size * 0.86 } else { size }) / 32.0
+    let ox = px - 4.2 * s
+    let oy = py - 3.2 * s
+
+    if pressed {
+        let pulse = cookie_path(px, py, 9.5 * s, 1, 0.0, 24, 0.0)
+        c.begin()
+        c.path(pulse)
+        c.fill_path(vein.argb(0x4638_BDF8, 0x4638_BDF8), .NonZero)
+        c.line_style(1.5, .Round, .Round)
+        c.stroke_path(accent)
+    }
+
+    // Soft drop shadow
+    c.begin()
+    c.move_to(ox + 5.4 * s, oy + 4.8 * s)
+    c.line_to(ox + 5.4 * s, oy + 26.8 * s)
+    c.line_to(ox + 11.8 * s, oy + 21.0 * s)
+    c.line_to(ox + 15.9 * s, oy + 29.0 * s)
+    c.line_to(ox + 19.5 * s, oy + 27.2 * s)
+    c.line_to(ox + 15.5 * s, oy + 19.4 * s)
+    c.line_to(ox + 23.9 * s, oy + 19.0 * s)
+    c.close()
+    c.fill_path(vein.argb(0x6600_0000, 0x6600_0000), .NonZero)
+
+    // Crisp pointer body + border
+    c.begin()
+    c.move_to(ox + 4.2 * s, oy + 3.2 * s)
+    c.line_to(ox + 4.2 * s, oy + 25.2 * s)
+    c.line_to(ox + 10.6 * s, oy + 19.4 * s)
+    c.line_to(ox + 14.7 * s, oy + 27.4 * s)
+    c.line_to(ox + 18.3 * s, oy + 25.6 * s)
+    c.line_to(ox + 14.3 * s, oy + 17.8 * s)
+    c.line_to(ox + 22.7 * s, oy + 17.4 * s)
+    c.close()
+    c.fill_path(vein.rgb(0x111114), .NonZero)
+    c.line_style(std.f32.max(1.8, 2.2 * s), .Round, .Round)
+    c.stroke_path(if pressed { accent } else { vein.rgb(0xFFFFFF) })
+}
+
+/// Renders the adaptive virtual desktop canvas (transformed by zoom & pan) + click ripple + local cursor.
+priv fn draw_remote_stage(mut c: vein.Canvas, r: RdSession, stage_w: f32, stage_h: f32, pal: Palette, lang: Lang) {
+    let fitted = rd_fit_rect(stage_w, stage_h, r.gesture.remote_w, r.gesture.remote_h)
+    let tr = r.gesture.transform
+    let fx = fitted.x * tr.scale + tr.x
+    let fy = fitted.y * tr.scale + tr.y
+    let fw = fitted.w * tr.scale
+    let fh = fitted.h * tr.scale
+
+    // Pure black letterbox background
+    c.fill(0.0, 0.0, stage_w, stage_h, 0.0, vein.rgb(0x05070B))
+
+    // When native H.264 video frames are live, only render overlay cursor/ripple on top of the surface.
+    if !r.video_active {
+        // Ocean-blue adaptive desktop wallpaper frame
+        c.begin()
+        c.move_to(fx, fy)
+        c.line_to(fx + fw, fy)
+        c.line_to(fx + fw, fy + fh)
+        c.line_to(fx, fy + fh)
+        c.close()
+        c.gradient(.Linear(fx, fy, fx + fw, fy + fh), [
+            vein.Stop { color: vein.rgb(0x0C1A33), at: 0.0 }
+            vein.Stop { color: vein.rgb(0x112B52), at: 0.55 }
+            vein.Stop { color: vein.rgb(0x0B1526), at: 1.0 }
+        ], false)
+
+        // Subtle remote desktop frame border
+        c.begin()
+        c.move_to(fx, fy)
+        c.line_to(fx + fw, fy)
+        c.line_to(fx + fw, fy + fh)
+        c.line_to(fx, fy + fh)
+        c.close()
+        c.line_style(1.0, .Round, .Round)
+        c.stroke_path(vein.argb(0x3858_9CFF, 0x3858_9CFF))
+
+        // macOS / Windows top bar inside the virtual desktop
+        let bar_h = std.f32.max(18.0, std.f32.min(28.0, fh * 0.055))
+        c.fill(fx, fy, fw, bar_h, 0.0, vein.argb(0xC009_0E17, 0xC009_0E17))
+        let top_info = "${r.peer_name}  ·  ${r.viewport.width}×${r.viewport.height}@${r.viewport.scale}x  ·  ${r.device_kind.label(lang)}"
+        c.text(top_info, fx + 12.0, fy + bar_h * 0.22, vein.font(std.f32.max(10.0, bar_h * 0.44), 600), vein.rgb(0xDCEBFF), .Start, std.f32.max(120.0, fw - 24.0))
+
+        // Interactive mock workspace window (reacts to scroll_offset_y & clicks)
+        let pad_x = fw * 0.07
+        let pad_y = bar_h + fh * 0.07
+        let win_w = fw - pad_x * 2.0
+        let win_h = std.f32.max(60.0, fh - pad_y - fh * 0.14)
+        let wx = fx + pad_x
+        let wy = fy + pad_y
+        c.fill(wx, wy, win_w, win_h, 12.0, vein.argb(0xD812_1822, 0xD812_1822))
+
+        // Window titlebar + traffic lights
+        let th = std.f32.max(22.0, std.f32.min(32.0, win_h * 0.12))
+        c.fill(wx, wy, win_w, th, 10.0, vein.argb(0xE01A_2230, 0xE01A_2230))
+        c.fill(wx + 12.0, wy + th * 0.34, 8.0, 8.0, 4.0, vein.rgb(0xFF5F57))
+        c.fill(wx + 25.0, wy + th * 0.34, 8.0, 8.0, 4.0, vein.rgb(0xFEBC2E))
+        c.fill(wx + 38.0, wy + th * 0.34, 8.0, 8.0, 4.0, vein.rgb(0x28C840))
+        c.text("tandem://screen-v1 · ${r.peer_host}", wx + 56.0, wy + th * 0.24, vein.Font { size: 11.0, weight: 600, mono: true }, vein.rgb(0x9FB7D8), .Start, std.f32.max(80.0, win_w - 68.0))
+
+        // Scrollable workspace content rows inside the remote window
+        let body_y = wy + th + 12.0
+        let row_h: f32 = 22.0
+        let scroll_shift = std.f32.clamp(r.scroll_offset_y, -120.0, 120.0)
+        let lines: [str] = [
+            "● Virtual Display: ${r.viewport.width}×${r.viewport.height} (${r.viewport.pixels_w}×${r.viewport.pixels_h}px)"
+            "● Stream: ${r.codec.label()} · ${r.fps} fps · ${r.rtt_ms} ms · ${r.path.label(lang)}"
+            "● Mode: ${r.mode.label(lang)} · Cursor: ${if r.mode == .Trackpad { "local" } else { "host" }}"
+            "● Zoom: ${(tr.scale * 100.0 + 0.5).to_u32()}% · Packets: ${r.packets_sent}"
+            "● Last Input: ${if r.last_action.len() > 0 { r.last_action } else { "ready" }}"
+        ]
+        for idx in 0..lines.len() {
+            let ry = body_y + idx.to_f32() * row_h + scroll_shift * 0.25
+            if ry >= wy + th + 4.0 && ry + 16.0 <= wy + win_h - 8.0 {
+                c.text(lines[idx], wx + 14.0, ry, vein.Font { size: 11.5, weight: 500, mono: true }, if idx == 4 { pal.accent } else { vein.rgb(0xD7E3F4) }, .Start, std.f32.max(80.0, win_w - 28.0))
+            }
+        }
+
+        // Bottom dock indicator inside the virtual desktop
+        let dock_w = std.f32.min(fw * 0.52, 220.0)
+        let dock_h = std.f32.max(14.0, fh * 0.045)
+        c.fill(fx + (fw - dock_w) * 0.5, fy + fh - dock_h - 8.0, dock_w, dock_h, dock_h * 0.5, vein.argb(0x7025_344B, 0x7025_344B))
+    }
+
+    // Visual click / right-click ripple feedback
+    if r.ripple_ticks > 0 {
+        let rp = rd_project_cursor(RdPoint { x: r.ripple_x, y: r.ripple_y }, stage_w, stage_h, r.gesture.remote_w, r.gesture.remote_h, tr)
+        let radius = 10.0 + (8 - std.num.min<u32>(r.ripple_ticks, 8)).to_f32() * 2.4
+        let ring = cookie_path(rp.x, rp.y, radius, 1, 0.0, 28, 0.0)
+        c.begin()
+        c.path(ring)
+        c.line_style(2.2, .Round, .Round)
+        c.stroke_path(if r.ripple_right { pal.warn_fg } else { pal.accent })
+    }
+
+    // Zero-latency local vector cursor (Trackpad mode)
+    if r.phase == .Live && r.mode == .Trackpad {
+        let pos = rd_project_cursor(RdPoint { x: r.gesture.cursor.x, y: r.gesture.cursor.y }, stage_w, stage_h, r.gesture.remote_w, r.gesture.remote_h, tr)
+        draw_local_cursor(mut c, pos.x, pos.y, r.cursor_size.px(), r.gesture.cursor.pressed, pal.accent)
+    }
+}
+
+priv fn rd_bar_btn(mut v: vein.View<Msg>, key: str, icon: str, text_badge: str, label: str, selected: bool, disabled: bool, pal: Palette, move msg: Msg) {
+    v.stack(key, vein.Style {
+        w: .Fixed(38.0)
+        h: .Fixed(38.0)
+        align: .Center
+        justify: .Center
+        bg: if selected { vein.argb(0x404C_8DFF, 0x404C_8DFF) } else { vein.CLEAR }
+        radius: 19.0
+        opacity: if disabled { 0.42 } else { 1.0 }
+    }) { mut v =>
+        if !disabled { v.on_press(move msg) }
+        v.states(vein.States { pressed: vein.Look { scale: 0.90, opacity: 0.78 }, fade: 0.1 })
+        v.access(label, vein.Access { role: .Button, selected })
+        if text_badge.len() > 0 {
+            v.text(text_badge, vein.Style { font: vein.font(12.0, 800), fg: if selected { pal.accent } else { vein.rgb(0xFFFFFF) }, lines: 1 })
+        } else {
+            v.icon(icon, vein.Style { font: vein.font(16.0, 600), fg: if selected { pal.accent } else { vein.rgb(0xFFFFFF) } })
+        }
+    }
+}
+
+priv fn rd_mode_chip(mut v: vein.View<Msg>, mode: RdMode, active: RdMode, lang: Lang, pal: Palette) {
+    let is_on = mode == active
+    v.row("rd-mode-${mode.wire()}", vein.Style {
+        h: .Fixed(30.0)
+        pad: vein.xy(10.0, 0.0)
+        gap: 5.0
+        align: .Center
+        justify: .Center
+        bg: if is_on { pal.accent } else { vein.CLEAR }
+        radius: 15.0
+    }) { mut v =>
+        v.on_press(.RdSetMode(mode))
+        v.states(vein.States { pressed: vein.Look { scale: 0.94, opacity: 0.85 }, fade: 0.1 })
+        v.access(mode.label(lang), vein.Access { role: .Button, selected: is_on })
+        v.icon(mode.icon(), vein.Style { font: vein.font(12.0, 700), fg: if is_on { pal.accent_fg } else { vein.rgb(0xDCE6F5) } })
+        v.text(mode.label(lang), vein.Style { font: vein.font(12.0, 700), fg: if is_on { pal.accent_fg } else { vein.rgb(0xDCE6F5) }, lines: 1 })
+    }
+}
+
+priv fn rd_glass_hud<Msg>(mut v: vein.View<Msg>, enabled: bool) {
+    if enabled {
+        v.backdrop(vein.Backdrop {
+            material: .Hud
+            blur: 18.0
+            tone: .Dark
+        })
+    }
+}
+
+priv fn rd_keyboard_accessory(r: RdSession, pal: Palette, lang: Lang, mut v: vein.View<Msg>) {
+    let is_win = r.host_is_windows()
+    v.col("rd-keyboard-footer", vein.Style {
+        w: .Fill
+        pad: vein.Insets { l: 10.0, t: 8.0, r: 10.0, b: std.f32.max(v.env.safe.b, 10.0) }
+        gap: 8.0
+        bg: vein.argb(0xF212_161E, 0xF212_161E)
+        border: vein.argb(0x28FF_FFFF, 0x28FF_FFFF)
+        border_w: 0.5
+    }) { mut v =>
+        // Row 1: Horizontally scrollable sticky modifiers + Clipboard Copy/Paste + Special keys (Yuri parity)
+        v.scroll_x("rd-key-strip", vein.Style { w: .Fill, h: .Fixed(38.0), gap: 6.0, align: .Center }) { mut v =>
+            let mod_specs: [(u8, str, str)] = if is_win {
+                [(RD_MOD_CTRL, "ctrl", "Ctrl"), (RD_MOD_META, "meta", "Win"), (RD_MOD_ALT, "alt", "Alt"), (RD_MOD_SHIFT, "shift", "Shift")]
+            } else {
+                [(RD_MOD_CTRL, "ctrl", "⌃"), (RD_MOD_ALT, "alt", "⌥"), (RD_MOD_META, "meta", "⌘"), (RD_MOD_SHIFT, "shift", "⇧")]
+            }
+            for (bit, id, lbl) in mod_specs {
+                let on = (r.modifiers & bit) != 0
+                v.stack("rd-mod-$id", vein.Style {
+                    min_w: 36.0
+                    h: .Fixed(34.0)
+                    pad: vein.xy(9.0, 0.0)
+                    align: .Center
+                    justify: .Center
+                    bg: if on { pal.accent } else { vein.rgb(0x272C36) }
+                    radius: 10.0
+                }) { mut v =>
+                    v.on_press(.RdToggleModifier(bit))
+                    v.access(lbl, vein.Access { role: .Button, selected: on })
+                    v.text(lbl, vein.Style { font: vein.font(13.0, 700), fg: if on { pal.accent_fg } else { vein.rgb(0xFFFFFF) }, lines: 1 })
+                }
+            }
+
+            // Clipboard Copy / Paste (aligned with Yuri ⌘C / ⌘V)
+            v.stack("rd-clip-copy", vein.Style {
+                h: .Fixed(34.0)
+                pad: vein.xy(10.0, 0.0)
+                align: .Center
+                justify: .Center
+                bg: vein.rgb(0x272C36)
+                radius: 10.0
+            }) { mut v =>
+                v.on_press(.RdCopyClipboard)
+                v.access(tr(lang, "复制", "Copy"), vein.Access { role: .Button })
+                v.text(if is_win { "^C" } else { "⌘C" }, vein.Style { font: vein.font(12.0, 700), fg: vein.rgb(0xFFFFFF), lines: 1 })
+            }
+            v.stack("rd-clip-paste", vein.Style {
+                h: .Fixed(34.0)
+                pad: vein.xy(10.0, 0.0)
+                align: .Center
+                justify: .Center
+                bg: vein.rgb(0x272C36)
+                radius: 10.0
+            }) { mut v =>
+                v.on_press(.RdPasteClipboard)
+                v.access(tr(lang, "粘贴", "Paste"), vein.Access { role: .Button })
+                v.text(if is_win { "^V" } else { "⌘V" }, vein.Style { font: vein.font(12.0, 700), fg: vein.rgb(0xFFFFFF), lines: 1 })
+            }
+
+            // Accessory keys missing on mobile keyboards
+            let specials: [(str, str)] = [
+                ("Escape", "esc")
+                ("Tab", "tab")
+                ("ArrowLeft", "←")
+                ("ArrowDown", "↓")
+                ("ArrowUp", "↑")
+                ("ArrowRight", "→")
+            ]
+            for (kname, klbl) in specials {
+                v.stack("rd-key-$kname", vein.Style {
+                    min_w: 36.0
+                    h: .Fixed(34.0)
+                    pad: vein.xy(9.0, 0.0)
+                    align: .Center
+                    justify: .Center
+                    bg: vein.rgb(0x272C36)
+                    radius: 10.0
+                }) { mut v =>
+                    v.on_press(.RdPressKey(kname.clone()))
+                    v.access(kname, vein.Access { role: .Button })
+                    v.text(klbl, vein.Style { font: vein.font(13.0, 600), fg: vein.rgb(0xFFFFFF), lines: 1 })
+                }
+            }
+        }
+
+        // Row 2: Styled text entry + Send button
+        v.row("rd-text-row", vein.Style { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
+            styled_field(
+                mut v, pal, "rd-text-box", "rd-text-input"
+                "keyboard", "", "", r.text_draft, tr(lang, "输入要发送到远端桌面的文字…", "Type text to send to remote desktop…")
+                14.0, .Fill, false, .Text, .Send
+            ) { move t => .RdEditText(move t) }
+            v.row("rd-text-send", vein.Style {
+                h: .Fixed(44.0)
+                pad: vein.xy(16.0, 0.0)
+                align: .Center
+                justify: .Center
+                bg: pal.accent
+                radius: 14.0
+            }) { mut v =>
+                smooth_card(mut v, 14.0)
+                v.on_press(.RdSubmitText)
+                v.states(vein.States { pressed: vein.Look { scale: 0.95, opacity: 0.85 }, fade: 0.1 })
+                v.access(tr(lang, "发送文本", "Send text"), vein.Access { role: .Button })
+                v.text(tr(lang, "发送", "Send"), vein.Style { font: vein.font(13.0, 700), fg: pal.accent_fg })
+            }
+        }
+    }
+}
+
+/// Full-screen Remote Desktop page rendered above the main tabs when `s.rd.open == true`.
+pub fn remote_desktop_page(s: State, pal: Palette, mut v: vein.View<Msg>) {
+    let r = s.rd
+    let e = v.env
+    let wide = e.w > e.h || r.rotated_landscape
+    let kb_h: f32 = if r.keyboard_open { 108.0 + std.f32.max(e.safe.b, 10.0) } else { 0.0 }
+    let stage_w = std.f32.max(200.0, e.w)
+    let stage_h = std.f32.max(200.0, e.h - kb_h)
+
+    // 16ms inertia & click-pulse driver while gesture inertia or click pulse/ripple is active.
+    if r.gesture.inertia_active || r.gesture.pulse_until_ms > 0 || r.ripple_ticks > 0 || r.mode_banner_ticks > 0 {
+        v.every("rd-anim", 16, .RdAnimTick)
+    }
+
+    v.stack("rd-page", vein.Style { w: .Fill, h: .Fill, bg: vein.rgb(0x05070B) }) { mut v =>
+        // 1. Main interactive remote desktop stage (Video surface + Canvas + Pointer/Pinch/Hold handlers)
+        v.col("rd-stage-wrap", vein.Style {
+            w: .Fill
+            h: .Fill
+            pad: vein.Insets { l: 0.0, t: 0.0, r: 0.0, b: kb_h }
+        }) { mut v =>
+            v.stack("rd-screen", vein.Style { w: .Fill, h: .Fill, bg: vein.rgb(0x05070B) }) { mut v =>
+                // Native Swift/UIKit/AppKit zero-copy H.264 AVSampleBufferDisplayLayer & multi-touch bridge
+                let live_flag: u32 = if r.phase == .Live { 1 } else { 0 }
+                let surface_cfg = "${r.owner}\t$live_flag\t${r.mode.wire()}\t${r.viewport.width}\t${r.viewport.height}"
+                native.swift(mut v, "rd-native-surface", "tandem_rd_surface", surface_cfg, vein.Style {
+                    w: .Fill
+                    h: .Fill
+                    opacity: if r.video_active { 1.0 } else { 0.01 }
+                }) { ev => .RdSurfaceEvent(ev.clone()) }
+
+                // Adaptive virtual desktop canvas + click ripples + zero-latency local cursor
+                v.canvas(vein.Style { w: .Fill, h: .Fill }) { mut c =>
+                    draw_remote_stage(mut c, r, stage_w, stage_h, pal, s.lang)
+                }
+
+                // Single-finger / trackpad / wheel pointer handler (cross-platform iOS, Android, macOS)
+                if v.pointer(vein.POINT_DOWN | vein.POINT_MOVE | vein.POINT_UP | vein.POINT_CANCEL | vein.POINT_WHEEL, 0) is .Some(pt) {
+                    v.send(.RdPointer(pt))
+                }
+                // Long press (Cursor mode right-click / Trackpad tap-and-half-drag)
+                if v.hold(RD_LONG_PRESS_MS.to_u32()) {
+                    v.send(.RdLongPress)
+                }
+                // Two-finger pinch zoom across all 3 interaction modes
+                if v.pinch() is .Some(g) {
+                    v.send(.RdPinch(g))
+                }
+            }
+        }
+
+        // 2. Top floating status + 3-mode quick switcher pill (Trackpad / Direct / Pan)
+        v.col("rd-top-overlay", vein.Style {
+            gap: 8.0
+            align: .Center
+        }) { mut v =>
+            v.pin(vein.PIN_L | vein.PIN_R | vein.PIN_T, vein.Insets { l: 12.0, t: e.safe.t + 8.0, r: 12.0 })
+
+            v.row("rd-top-bar", vein.Style {
+                pad: vein.xy(6.0, 5.0)
+                gap: 6.0
+                align: .Center
+                bg: vein.argb(0xEA14_1922, 0xEA14_1922)
+                border: vein.argb(0x32FF_FFFF, 0x32FF_FFFF)
+                border_w: 0.75
+                radius: 22.0
+            }) { mut v =>
+                rd_glass_hud(mut v, s.liquid_glass)
+                // Three-mode direct switcher pill: 触控板 | 直点 | 拖拽
+                rd_mode_chip(mut v, .Trackpad, r.mode, s.lang, pal)
+                rd_mode_chip(mut v, .Cursor, r.mode, s.lang, pal)
+                rd_mode_chip(mut v, .Drag, r.mode, s.lang, pal)
+
+                // Compact live telemetry badge on wider viewports
+                if stage_w >= 460.0 {
+                    v.row("rd-meta-pill", vein.Style {
+                        pad: vein.xy(8.0, 4.0)
+                        gap: 5.0
+                        align: .Center
+                        bg: vein.argb(0x30FF_FFFF, 0x30FF_FFFF)
+                        radius: 12.0
+                    }) { mut v =>
+                        v.rect(vein.Style { w: .Fixed(6.0), h: .Fixed(6.0), bg: rd_health_color(r, pal), radius: 3.0 })
+                        v.text("${r.codec.label()} · ${r.viewport.width}×${r.viewport.height} · ${r.fps}fps", vein.Style { font: vein.Font { size: 11.0, weight: 600, mono: true }, fg: vein.rgb(0xE2ECFF), lines: 1 })
+                    }
+                }
+            }
+
+            // Brief mode/gesture instruction banner after switching interaction mode
+            if r.mode_banner.len() > 0 && r.mode_banner_ticks > 0 {
+                v.row("rd-mode-hint", vein.Style {
+                    pad: vein.xy(12.0, 6.0)
+                    bg: vein.argb(0xCC11_1620, 0xCC11_1620)
+                    border: pal.accent
+                    border_w: 0.8
+                    radius: 14.0
+                }) { mut v =>
+                    v.text(r.mode_banner, vein.Style { font: vein.font(11.5, 600), fg: vein.rgb(0xEAF2FF), lines: 1 })
+                }
+            }
+        }
+
+        // 3. Connecting / Closed status scrim
+        if r.phase != .Live {
+            v.col("rd-status", vein.Style {
+                w: .Fill
+                h: .Fill
+                pad: vein.all(24.0)
+                gap: 12.0
+                align: .Center
+                justify: .Center
+                bg: vein.argb(0xD605_070B, 0xD605_070B)
+            }) { mut v =>
+                if r.phase == .Connecting {
+                    v.spinner()
+                    v.text(tr(s.lang, "正在连接 ${r.peer_name}…", "Connecting to ${r.peer_name}…"), vein.Style { font: vein.font(16.0, 700), fg: vein.rgb(0xFFFFFF) })
+                    v.text("${r.path.label(s.lang)} · ${r.viewport.width}×${r.viewport.height}@${r.viewport.scale}x", vein.Style { font: vein.Font { size: 12.0, weight: 500, mono: true }, fg: pal.muted })
+                } else {
+                    v.icon("wifi.exclamationmark", vein.Style { font: vein.font(26.0, 600), fg: pal.warn_fg })
+                    v.text(if r.error_code.len() > 0 { r.error_code } else { tr(s.lang, "远程桌面连接已断开", "Remote desktop disconnected") }, vein.Style { font: vein.font(16.0, 700), fg: vein.rgb(0xFFFFFF) })
+                    v.row("rd-retry", vein.Style {
+                        h: .Fixed(40.0)
+                        pad: vein.xy(20.0, 0.0)
+                        align: .Center
+                        justify: .Center
+                        bg: pal.accent
+                        radius: 20.0
+                    }) { mut v =>
+                        v.on_press(.RdRetry)
+                        v.text(tr(s.lang, "重新连接", "Reconnect"), vein.Style { font: vein.font(14.0, 700), fg: pal.accent_fg })
+                    }
+                }
+            }
+        }
+
+        // 4. Yuri-style collapsible dark HUD floating control bar
+        //    Snaps to bottom in portrait or trailing-edge vertical in landscape/wide windows.
+        let bar_vertical = wide
+        let bar_pin: u32 = if bar_vertical { vein.PIN_R | vein.PIN_B } else { vein.PIN_R | vein.PIN_B }
+        let bar_insets = vein.Insets {
+            l: 12.0
+            t: e.safe.t + 62.0
+            r: std.f32.max(e.safe.r, 12.0)
+            b: kb_h + std.f32.max(e.safe.b, 14.0) + 6.0
+        }
+
+        if r.bar_folded {
+            v.stack("rd-unfold", vein.Style {
+                w: .Fixed(44.0)
+                h: .Fixed(44.0)
+                align: .Center
+                justify: .Center
+                bg: vein.argb(0xEC16_1C26, 0xEC16_1C26)
+                border: vein.argb(0x36FF_FFFF, 0x36FF_FFFF)
+                border_w: 0.75
+                radius: 22.0
+            }) { mut v =>
+                v.pin(bar_pin, bar_insets)
+                rd_glass_hud(mut v, s.liquid_glass)
+                v.on_press(.RdToggleBarFold)
+                v.access(tr(s.lang, "展开控制栏", "Expand controls"), vein.Access { role: .Button })
+                v.rect(vein.Style { w: .Fixed(10.0), h: .Fixed(10.0), bg: rd_health_color(r, pal), radius: 5.0 })
+            }
+        } else {
+            let live = r.phase == .Live
+            let bar_style = vein.Style {
+                pad: vein.all(4.0)
+                gap: 2.0
+                align: .Center
+                bg: vein.argb(0xEC16_1C26, 0xEC16_1C26)
+                border: vein.argb(0x36FF_FFFF, 0x36FF_FFFF)
+                border_w: 0.75
+                radius: 23.0
+            }
+            if bar_vertical {
+                v.col("rd-bar", bar_style) { mut v =>
+                    v.pin(bar_pin, bar_insets)
+                    rd_glass_hud(mut v, s.liquid_glass)
+                    rd_bar_btn(mut v, "rd-fold", "arrow.down.right.and.arrow.up.left", "", tr(s.lang, "收起控制栏", "Hide controls"), false, false, pal, .RdToggleBarFold)
+                    v.stack("rd-health", vein.Style { w: .Fixed(26.0), h: .Fixed(18.0), align: .Center, justify: .Center }) { mut v =>
+                        v.rect(vein.Style { w: .Fixed(7.0), h: .Fixed(7.0), bg: rd_health_color(r, pal), radius: 3.5 })
+                    }
+                    rd_bar_btn(mut v, "rd-cycle-mode", r.mode.icon(), "", r.mode.label(s.lang), r.mode == .Trackpad, !live, pal, .RdCycleMode)
+                    if r.mode == .Trackpad && live {
+                        rd_bar_btn(mut v, "rd-cursor-size", "", r.cursor_size.tag(), tr(s.lang, "光标大小", "Cursor size"), false, false, pal, .RdCycleCursorSize)
+                    }
+                    if live {
+                        rd_bar_btn(mut v, "rd-quality", "", r.quality.badge(), r.quality.label(s.lang), r.quality == .High, false, pal, .RdCycleQuality)
+                    }
+                    if r.gesture.transform.scale > 1.01 {
+                        rd_bar_btn(mut v, "rd-fit", "viewfinder", "", tr(s.lang, "适应屏幕", "Fit screen"), false, false, pal, .RdResetZoom)
+                    }
+                    if r.mode == .Trackpad && live {
+                        rd_bar_btn(mut v, "rd-right-click", "contextualmenu.and.cursorarrow", "", tr(s.lang, "右键点击", "Right click"), false, false, pal, .RdRightClickNow)
+                    }
+                    rd_bar_btn(mut v, "rd-keyboard", "keyboard", "", tr(s.lang, "键盘与快捷键", "Keyboard"), r.keyboard_open, !live, pal, .RdToggleKeyboard)
+                    rd_bar_btn(mut v, "rd-rotate", "rotate.right", "", tr(s.lang, "旋转画面", "Rotate"), r.rotated_landscape, false, pal, .RdToggleRotate)
+                    rd_bar_btn(mut v, "rd-wake", "sun.max", "", tr(s.lang, "唤醒并刷新画面", "Wake & refresh"), false, !live, pal, .RdWakeRefresh)
+                    rd_bar_btn(mut v, "rd-close", "xmark", "", tr(s.lang, "断开远程桌面", "Close"), false, false, pal, .CloseRemoteDesktop)
+                }
+            } else {
+                v.row("rd-bar", bar_style) { mut v =>
+                    v.pin(bar_pin, bar_insets)
+                    rd_glass_hud(mut v, s.liquid_glass)
+                    rd_bar_btn(mut v, "rd-fold", "arrow.down.right.and.arrow.up.left", "", tr(s.lang, "收起控制栏", "Hide controls"), false, false, pal, .RdToggleBarFold)
+                    v.stack("rd-health", vein.Style { w: .Fixed(18.0), h: .Fixed(26.0), align: .Center, justify: .Center }) { mut v =>
+                        v.rect(vein.Style { w: .Fixed(7.0), h: .Fixed(7.0), bg: rd_health_color(r, pal), radius: 3.5 })
+                    }
+                    rd_bar_btn(mut v, "rd-cycle-mode", r.mode.icon(), "", r.mode.label(s.lang), r.mode == .Trackpad, !live, pal, .RdCycleMode)
+                    if r.mode == .Trackpad && live {
+                        rd_bar_btn(mut v, "rd-cursor-size", "", r.cursor_size.tag(), tr(s.lang, "光标大小", "Cursor size"), false, false, pal, .RdCycleCursorSize)
+                    }
+                    if live {
+                        rd_bar_btn(mut v, "rd-quality", "", r.quality.badge(), r.quality.label(s.lang), r.quality == .High, false, pal, .RdCycleQuality)
+                    }
+                    if r.gesture.transform.scale > 1.01 {
+                        rd_bar_btn(mut v, "rd-fit", "viewfinder", "", tr(s.lang, "适应屏幕", "Fit screen"), false, false, pal, .RdResetZoom)
+                    }
+                    rd_bar_btn(mut v, "rd-keyboard", "keyboard", "", tr(s.lang, "键盘与快捷键", "Keyboard"), r.keyboard_open, !live, pal, .RdToggleKeyboard)
+                    rd_bar_btn(mut v, "rd-rotate", "rotate.right", "", tr(s.lang, "旋转画面", "Rotate"), r.rotated_landscape, false, pal, .RdToggleRotate)
+                    rd_bar_btn(mut v, "rd-close", "xmark", "", tr(s.lang, "断开远程桌面", "Close"), false, false, pal, .CloseRemoteDesktop)
+                }
+            }
+        }
+
+        // 5. Bottom keyboard & modifier accessory bar
+        if r.keyboard_open {
+            v.col("rd-kb-pin", vein.Style { w: .Fill }) { mut v =>
+                v.pin(vein.PIN_L | vein.PIN_R | vein.PIN_B, vein.Insets {})
+                rd_keyboard_accessory(r, pal, s.lang, mut v)
+            }
+        }
+    }
+}

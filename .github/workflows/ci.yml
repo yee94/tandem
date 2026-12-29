@@ -83,3 +83,70 @@ jobs:
           path: build/Tandem-macOS-arm64.zip*
           if-no-files-found: error
           retention-days: 14
+
+  mobile:
+    runs-on: macos-26
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: anomalyco/blood/.github/actions/setup-blood@5e39bf1df33b6f948a10ad29dc8060682bf0233d # v0.0.26
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Ensure Android SDK & NDK for arm64 build
+        run: |
+          set -euo pipefail
+          sdk="${ANDROID_HOME:-$HOME/Library/Android/sdk}"
+          if [ ! -d "$sdk/platforms" ] || [ ! -d "$sdk/build-tools" ]; then
+            echo "Android SDK missing on runner; installing via sdkmanager"
+            sdkmanager --sdk_root="$sdk" "platforms;android-35" "build-tools;35.0.0" >/dev/null
+          fi
+          ndk="${ANDROID_NDK_HOME:-}"
+          if [ -z "$ndk" ] || [ ! -d "$ndk/toolchains/llvm/prebuilt/darwin-x86_64/bin" ]; then
+            ndk=$(ls -d "$sdk"/ndk/* 2>/dev/null | sort -V | tail -1 || true)
+          fi
+          if [ -z "$ndk" ] || [ ! -d "$ndk/toolchains/llvm/prebuilt/darwin-x86_64/bin" ]; then
+            yes | sdkmanager --sdk_root="$sdk" --licenses >/dev/null || true
+            sdkmanager --sdk_root="$sdk" "ndk;27.2.12479018" >/dev/null
+            ndk="$sdk/ndk/27.2.12479018"
+          fi
+          echo "ANDROID_HOME=$sdk" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_HOME=$ndk" >> "$GITHUB_ENV"
+      - name: Run full mobile integration suite (Blood, Swift, Java, iOS .app, Android arm64 APK)
+        run: sh scripts/test-mobile.sh
+      - name: Verify mobile manifest generator
+        run: |
+          node -e "
+            import { execFileSync } from 'node:child_process';
+            import { readFileSync } from 'node:fs';
+            execFileSync('node', ['scripts/write-mobile-manifest.mjs'], {
+              env: {
+                ...process.env,
+                MOBILE_VERSION: '0.5.0-beta.1',
+                MOBILE_BUILD: '1',
+                MOBILE_CHANNEL: 'beta',
+                MOBILE_ANDROID_URL: 'https://github.com/yee94/tandem/releases/download/mobile-beta-latest/Tandem-0.5.0-beta.1-android-arm64.apk',
+                MOBILE_ANDROID_SHA256: '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
+                MOBILE_IOS_URL: 'https://testflight.apple.com/join/3tHM4kr7',
+                MOBILE_MANIFEST_OUT: 'build/ci-manifest-check.tsv',
+              },
+              stdio: 'inherit',
+            });
+            const cols = readFileSync('build/ci-manifest-check.tsv', 'utf8').trim().split('\t');
+            if (cols.length !== 7 || cols[0] !== '0.5.0-beta.1' || cols[2] !== 'beta') throw new Error('Bad manifest');
+          " --input-type=module
+          rm -f build/ci-manifest-check.tsv
+      - name: Stage debug Android arm64 APK artifact
+        run: |
+          mkdir -p build/ci-mobile
+          cp build/vein-3fee6eb22f62ae3824d7347c3058fb757c69441c/build/tandem_mobile-android/Tandem.apk \
+            build/ci-mobile/Tandem-debug-android-arm64.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Tandem-Mobile-Android-arm64-debug
+          path: build/ci-mobile/Tandem-debug-android-arm64.apk
+          if-no-files-found: error
+          retention-days: 7

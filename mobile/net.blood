@@ -1,0 +1,495 @@
+/// Deterministic Split-Tunnel DNS mapping (198.18.0.0/16), wire DNS packet engine, TSV protocol, and host bridge helpers.
+namespace tandem_mobile
+
+pub const VIRTUAL_CIDR: str = "198.18.0.0/16"
+pub const VIRTUAL_DNS_IP: str = "198.18.0.1"
+pub const VIRTUAL_DNS_U32: u32 = 0xC6120001
+pub const TUNNEL_IF_IP: str = "198.18.0.2"
+pub const TUNNEL_IF_U32: u32 = 0xC6120002
+pub const VIRTUAL_BASE_U32: u32 = 0xC6120000
+pub const VIRTUAL_SLOT_MIN: u32 = 16
+pub const VIRTUAL_SLOT_COUNT: u32 = 65500
+pub const DEFAULT_ZONE: str = "tandem"
+
+pub const DNS_TYPE_A: u16 = 1
+pub const DNS_TYPE_AAAA: u16 = 28
+pub const DNS_CLASS_IN: u16 = 1
+pub const DNS_RCODE_NOERROR: u8 = 0
+pub const DNS_RCODE_NXDOMAIN: u8 = 3
+pub const DNS_RCODE_REFUSED: u8 = 5
+
+@derive(Copy, Eq)
+pub enum RouteMode { Split, Direct, Relay }
+
+pub fn RouteMode.wire(m: RouteMode) -> str {
+    match m { .Split => "split", .Direct => "direct", .Relay => "relay" }
+}
+
+pub fn parse_route_mode(s: str) -> RouteMode {
+    let low = std.text.lower(s.trim())
+    if low == "direct" { .Direct } else if low == "relay" { .Relay } else { .Split }
+}
+
+/// Four Tandem connection paths in priority order (P0 LAN > P1 IPv6 > P2 UDP > P3 Relay).
+@derive(Copy, Eq)
+pub enum PathKind { Lan, Ipv6, Udp, Relay }
+
+pub fn PathKind.wire(p: PathKind) -> str {
+    match p { .Lan => "lan", .Ipv6 => "ipv6", .Udp => "udp", .Relay => "relay" }
+}
+
+pub fn PathKind.label(p: PathKind, lang: Lang) -> str {
+    match p {
+        .Lan => tr(lang, "内网直连", "LAN Direct")
+        .Ipv6 => tr(lang, "IPv6 直连", "IPv6 Direct")
+        .Udp => tr(lang, "UDP 直连", "UDP Direct")
+        .Relay => tr(lang, "中继", "Relay")
+    }
+}
+
+pub fn parse_path_kind(s: str) -> PathKind {
+    let low = std.text.lower(s.trim())
+    if low == "ipv6" { .Ipv6 } else if low == "udp" { .Udp } else if low == "relay" { .Relay } else { .Lan }
+}
+
+pub struct DeviceEntry {
+    id: u64
+    name: str
+    host_label: str
+    path: PathKind
+    online: bool
+    latency_ms: u32
+    os: str
+}
+
+pub struct PendingDevice {
+    id: u64
+    name: str
+    fingerprint: str
+    os: str
+}
+
+pub struct AliasEntry {
+    id: u64
+    label: str
+    device_host: str
+    target_port: u16
+}
+
+pub struct RouteEntry {
+    domain: str
+    virtual_ip: str
+    ip_u32: u32
+    device_host: str
+    target_port: u16
+    route_kind: PathKind
+}
+
+pub struct TrafficLog {
+    time: str
+    domain: str
+    path: PathKind
+    detail: str
+}
+
+@derive(Copy, Eq)
+pub struct StatsSnapshot {
+    up_bps: u64 = 0
+    down_bps: u64 = 0
+    up_total: u64 = 0
+    down_total: u64 = 0
+    uptime_sec: u64 = 0
+    active_conns: u64 = 0
+}
+
+@derive(Copy, Eq)
+pub struct DnsResponseMeta {
+    id: u16
+    rcode: u8
+    ancount: u16
+    answer_ip: Option<u32>
+    ttl: u32
+}
+
+// Domain validation (aligned with routes/names.blood)
+
+pub fn normalize_domain(input: str) -> str {
+    let low = std.text.lower(input.trim())
+    while low.ends_with(".") { low = low[..low.len() - 1].clone() }
+    low
+}
+
+pub fn valid_dns_name(name: str) -> bool {
+    if name.is_empty() || name.len() > 253 || name.starts_with(".") || name.ends_with(".") || name.contains("..") { return false }
+    for label in name.split(".") {
+        if label.is_empty() || label.len() > 63 || label.starts_with("-") || label.ends_with("-") { return false }
+        for c in label.chars() {
+            if !(c >= 97 && c <= 122 || c >= 48 && c <= 57 || c == 45) { return false }
+        }
+    }
+    true
+}
+
+pub fn valid_zone(input: str) -> str {
+    let name = normalize_domain(input)
+    if name.len() > 189 || !valid_dns_name(name) { return "" }
+    let labels = name.split(".")
+    let last = labels[labels.len() - 1]
+    if last == "local" || last == "localhost" || last == "arpa" || last == "onion" { return "" }
+    for c in last.chars() { if c >= 97 && c <= 122 { return name } }
+    ""
+}
+
+pub fn qualified(input: str, zone: str) -> str {
+    let name = normalize_domain(input)
+    if !valid_dns_name(name) { return "" }
+    if name.ends_with(".$zone") { return name }
+    if name.contains(".") { return "" }
+    "$name.$zone"
+}
+
+pub fn domain_in_zone(domain: str, zone: str) -> bool {
+    let d = normalize_domain(domain)
+    let z = normalize_domain(zone)
+    if d.is_empty() || z.is_empty() { return false }
+    d == z || d.ends_with(".$z")
+}
+
+// Deterministic FNV-1a 32-bit -> 198.18.0.0/16 mapping (CONTRACT.md Section 2)
+
+pub fn fnv1a_32(text: str) -> u32 {
+    let hash: u64 = 2166136261
+    for i in 0..text.len() {
+        hash = ((hash ^ text.byte(i).to_u64()) * 16777619) & 0xFFFF_FFFF
+    }
+    hash.to_u32()
+}
+
+pub fn domain_slot(domain: str) -> u32 {
+    let norm = normalize_domain(domain)
+    (fnv1a_32(norm) % VIRTUAL_SLOT_COUNT) + VIRTUAL_SLOT_MIN
+}
+
+pub fn next_slot(slot: u32) -> u32 {
+    ((slot - VIRTUAL_SLOT_MIN + 1) % VIRTUAL_SLOT_COUNT) + VIRTUAL_SLOT_MIN
+}
+
+pub fn resolve_slot(initial: u32, used: Set<u32>) -> u32 {
+    let slot = initial
+    while used.contains(slot) {
+        slot = next_slot(slot)
+    }
+    slot
+}
+
+pub fn slot_to_ipv4(slot: u32) -> u32 {
+    VIRTUAL_BASE_U32 + slot
+}
+
+pub fn domain_ipv4(domain: str) -> u32 {
+    slot_to_ipv4(domain_slot(domain))
+}
+
+pub fn format_ipv4(ip: u32) -> str {
+    "${(ip >> 24) & 255}.${(ip >> 16) & 255}.${(ip >> 8) & 255}.${ip & 255}"
+}
+
+pub fn domain_ip_str(domain: str) -> str {
+    format_ipv4(domain_ipv4(domain))
+}
+
+priv fn try_u64(s: str) -> Option<u64> {
+    let v: Option<u64> = try std.num.parse_u64(s)
+    v
+}
+
+pub fn parse_ipv4(text: str) -> Option<u32> {
+    let parts = text.trim().split(".")
+    if parts.len() != 4 { return .None }
+    let out: u32 = 0
+    for i in 0..4u64 {
+        let .Some(v) = try_u64(parts[i]) else { return .None }
+        if v > 255 { return .None }
+        out = (out << 8) | v.to_u32()
+    }
+    .Some(out)
+}
+
+/// Builds the full deterministic route table for devices and service aliases with collision avoidance.
+pub fn build_route_table(zone: str, devices: Vec<DeviceEntry>, aliases: Vec<AliasEntry>) -> Vec<RouteEntry> {
+    let out: Vec<RouteEntry> = []
+    let seen_domains = Set.new<str>()
+    let used_slots = Set.new<u32>()
+    for d in devices {
+        let dom = qualified(d.host_label, zone)
+        if dom.is_empty() || !seen_domains.insert(dom.clone()) { continue }
+        let slot = resolve_slot(domain_slot(dom), used_slots)
+        let _ = used_slots.insert(slot)
+        let ip = slot_to_ipv4(slot)
+        out.push(RouteEntry {
+            domain: dom
+            virtual_ip: format_ipv4(ip)
+            ip_u32: ip
+            device_host: d.host_label.clone()
+            target_port: 80
+            route_kind: d.path
+        })
+    }
+    for a in aliases {
+        let dom = qualified(a.label, zone)
+        if dom.is_empty() || !seen_domains.insert(dom.clone()) { continue }
+        let slot = resolve_slot(domain_slot(dom), used_slots)
+        let _ = used_slots.insert(slot)
+        let ip = slot_to_ipv4(slot)
+        let path: PathKind = .Lan
+        for d in devices {
+            if d.host_label == a.device_host { path = d.path; break }
+        }
+        out.push(RouteEntry {
+            domain: dom
+            virtual_ip: format_ipv4(ip)
+            ip_u32: ip
+            device_host: a.device_host.clone()
+            target_port: a.target_port
+            route_kind: path
+        })
+    }
+    move out
+}
+
+// TSV serialization/parsing (CONTRACT.md Section 3)
+
+pub fn serialize_routes_tsv(routes: Vec<RouteEntry>) -> str {
+    let lines: Vec<str> = []
+    for r in routes {
+        lines.push("${r.domain}\t${r.virtual_ip}\t${r.device_host}\t${r.target_port}\t${r.route_kind.wire()}")
+    }
+    std.text.join(lines, "\n")
+}
+
+pub fn parse_routes_tsv(tsv: str) -> Vec<RouteEntry> {
+    let out: Vec<RouteEntry> = []
+    for raw in tsv.lines() {
+        let line = raw.trim()
+        if line.is_empty() { continue }
+        let cols = line.split("\t")
+        if cols.len() < 5 { continue }
+        let domain = normalize_domain(cols[0])
+        if domain.is_empty() { continue }
+        let .Some(ip) = parse_ipv4(cols[1]) else { continue }
+        let port = (std.num.parse_u64(cols[3]) ?? 80).to_u16()
+        out.push(RouteEntry {
+            domain
+            virtual_ip: format_ipv4(ip)
+            ip_u32: ip
+            device_host: cols[2].clone()
+            target_port: port
+            route_kind: parse_path_kind(cols[4])
+        })
+    }
+    move out
+}
+
+pub fn serialize_stats_tsv(st: StatsSnapshot) -> str {
+    "${st.up_bps}\t${st.down_bps}\t${st.up_total}\t${st.down_total}\t${st.uptime_sec}\t${st.active_conns}"
+}
+
+pub fn parse_stats_tsv(tsv: str) -> Option<StatsSnapshot> {
+    let cols = tsv.trim().split("\t")
+    if cols.len() < 6 { return .None }
+    let .Some(up_bps) = try_u64(cols[0]) else { return .None }
+    let .Some(down_bps) = try_u64(cols[1]) else { return .None }
+    let .Some(up_total) = try_u64(cols[2]) else { return .None }
+    let .Some(down_total) = try_u64(cols[3]) else { return .None }
+    let .Some(uptime_sec) = try_u64(cols[4]) else { return .None }
+    let .Some(active_conns) = try_u64(cols[5]) else { return .None }
+    .Some(StatsSnapshot { up_bps, down_bps, up_total, down_total, uptime_sec, active_conns })
+}
+
+pub fn parse_log_tsv(tsv: str) -> Option<TrafficLog> {
+    let cols = tsv.trim().split("\t")
+    if cols.len() < 4 { return .None }
+    .Some(TrafficLog {
+        time: cols[0].clone()
+        domain: cols[1].clone()
+        path: parse_path_kind(cols[2])
+        detail: cols[3].clone()
+    })
+}
+
+// Pure Blood wire-level DNS packet builder & responder (RFC 1035, CONTRACT.md Section 2)
+
+pub fn build_dns_query(id: u16, domain: str, qtype: u16) -> std.bytes.Bytes {
+    let norm = normalize_domain(domain)
+    let out = std.bytes.Bytes.new()
+    out.push_u16_be(id)
+    out.push_u16_be(0x0100) // Standard query, RD=1
+    out.push_u16_be(1)      // QDCOUNT=1
+    out.push_u16_be(0)      // ANCOUNT
+    out.push_u16_be(0)      // NSCOUNT
+    out.push_u16_be(0)      // ARCOUNT
+    for label in norm.split(".") {
+        if label.len() == 0 || label.len() > 63 { continue }
+        out.push_byte(label.len().to_u8())
+        out.push_str(label)
+    }
+    out.push_byte(0)
+    out.push_u16_be(qtype)
+    out.push_u16_be(DNS_CLASS_IN)
+    move out
+}
+
+pub fn answer_dns_packet(zone: str, routes: Vec<RouteEntry>, query: [u8]) -> Option<std.bytes.Bytes> {
+    if query.len() < 17 || query.len() > 1024 { return .None }
+    if (query[2] & 0xF8) != 0 { return .None } // Must be standard query (QR=0, OPCODE=0)
+    if std.bytes.load_u16_be(query, 4) != 1 { return .None }
+    let p: u64 = 12
+    let labels: Vec<str> = []
+    while p < query.len() && query[p] != 0 {
+        let n = query[p].to_u64()
+        p += 1
+        if n > 63 || p + n > query.len() || p + n > 266 { return .None }
+        let label = std.text.from_utf8_lossy(query[p..p + n])
+        labels.push(std.text.lower(label))
+        p += n
+    }
+    if labels.is_empty() || p + 5 > query.len() { return .None }
+    let qtype = std.bytes.load_u16_be(query, p + 1)
+    let qclass = std.bytes.load_u16_be(query, p + 3)
+    if qclass != DNS_CLASS_IN { return .None }
+
+    let qname = std.text.join(labels, ".")
+    let in_zone = domain_in_zone(qname, zone)
+    let matched_ip: u32 = 0
+    if in_zone {
+        for r in routes {
+            if r.domain == qname { matched_ip = r.ip_u32; break }
+        }
+    }
+
+    let rcode: u8 = if !in_zone {
+        DNS_RCODE_REFUSED
+    } else if matched_ip == 0 {
+        DNS_RCODE_NXDOMAIN
+    } else {
+        DNS_RCODE_NOERROR
+    }
+    let has_answer = matched_ip != 0 && qtype == DNS_TYPE_A
+
+    let resp = std.bytes.Bytes.with_capacity(p + 21)
+    resp.push_bytes(query[0..2])
+    // QR=1, AA=1, RD copied from query; RA=0, RCODE
+    resp.push_byte(0x84u8 | (query[2] & 0x01u8))
+    resp.push_byte(rcode)
+    resp.push_u16_be(1)
+    resp.push_u16_be(if has_answer { 1u16 } else { 0u16 })
+    resp.push_u32_be(0)
+    resp.push_bytes(query[12..p + 5])
+    if has_answer {
+        // Pointer to QNAME at offset 12, TYPE=A, CLASS=IN, TTL=2s, RDLENGTH=4
+        resp.push_bytes([0xC0u8, 0x0Cu8, 0x00u8, 0x01u8, 0x00u8, 0x01u8, 0x00u8, 0x00u8, 0x00u8, 0x02u8, 0x00u8, 0x04u8])
+        resp.push_u32_be(matched_ip)
+    }
+    .Some(move resp)
+}
+
+pub fn inspect_dns_response(pkt: [u8]) -> Option<DnsResponseMeta> {
+    if pkt.len() < 12 { return .None }
+    let id = std.bytes.load_u16_be(pkt, 0)
+    let rcode = pkt[3] & 0x0Fu8
+    let ancount = std.bytes.load_u16_be(pkt, 6)
+    let p: u64 = 12
+    while p < pkt.len() && pkt[p] != 0 {
+        let n = pkt[p].to_u64()
+        p += 1 + n
+    }
+    if p + 5 > pkt.len() { return .None }
+    p += 5
+    let answer_ip: Option<u32> = .None
+    let ttl: u32 = 0
+    if ancount > 0 && p + 16 <= pkt.len() {
+        let atype = std.bytes.load_u16_be(pkt, p + 2)
+        ttl = std.bytes.load_u32_be(pkt, p + 6)
+        let rdlen = std.bytes.load_u16_be(pkt, p + 10)
+        if atype == DNS_TYPE_A && rdlen == 4 {
+            answer_ip = .Some(std.bytes.load_u32_be(pkt, p + 12))
+        }
+    }
+    .Some(DnsResponseMeta { id, rcode, ancount, answer_ip, ttl })
+}
+
+// Formatting helpers
+
+pub fn format_decimal_1(whole: u64, rem: u64, base: u64) -> str {
+    let tenth = (rem * 10) / base
+    "${whole}.${tenth}"
+}
+
+pub fn format_speed(bps: u64) -> (str, str) {
+    if bps < 1024 { return ("$bps", "B/s") }
+    if bps < 1024 * 1024 {
+        let kb = bps / 1024
+        if kb >= 100 { return ("$kb", "KB/s") }
+        return (format_decimal_1(kb, bps % 1024, 1024), "KB/s")
+    }
+    let mb = bps / (1024 * 1024)
+    if mb >= 100 { return ("$mb", "MB/s") }
+    (format_decimal_1(mb, bps % (1024 * 1024), 1024 * 1024), "MB/s")
+}
+
+pub fn format_bytes(bytes: u64) -> str {
+    if bytes < 1024 { return "$bytes B" }
+    if bytes < 1024 * 1024 { return "${format_decimal_1(bytes / 1024, bytes % 1024, 1024)} KB" }
+    if bytes < 1024 * 1024 * 1024 { return "${format_decimal_1(bytes / (1024 * 1024), bytes % (1024 * 1024), 1024 * 1024)} MB" }
+    "${format_decimal_1(bytes / (1024 * 1024 * 1024), bytes % (1024 * 1024 * 1024), 1024 * 1024 * 1024)} GB"
+}
+
+fn two_digits(n: u64) -> str {
+    if n < 10 { "0$n" } else { "$n" }
+}
+
+pub fn format_uptime(secs: u64) -> str {
+    let h = secs / 3600
+    let m = (secs % 3600) / 60
+    let s = secs % 60
+    "${two_digits(h)}:${two_digits(m)}:${two_digits(s)}"
+}
+
+fn ascii_upper_byte(b: u8) -> u8 {
+    if b >= 97 && b <= 122 { b - 32 } else { b }
+}
+
+pub fn zone_badge_code(zone: str) -> str {
+    let z = normalize_domain(zone)
+    if z == "tandem" || z.is_empty() { return "TD" }
+    let out = std.bytes.Bytes.new()
+    let count: u64 = 0
+    for i in 0..z.len() {
+        let b = z.byte(i)
+        if (b >= 97 && b <= 122) || (b >= 48 && b <= 57) {
+            out.push_byte(ascii_upper_byte(b))
+            count += 1
+            if count == 2 { break }
+        }
+    }
+    if count == 0 { "TD" } else { std.text.from_utf8_lossy(out.view_of()) }
+}
+
+// App Group / SharedPreferences sync helper (CONTRACT.md Section 3)
+
+pub fn sync_shared_config<Msg>(
+    mut c: vein.Cmds<Msg>
+    zone: str
+    mode: RouteMode
+    routes_tsv: str
+    account: str
+    status: str
+    stats: StatsSnapshot
+) {
+    system.set_shared(mut c, "tandem.zone", zone)
+    system.set_shared(mut c, "tandem.mode", mode.wire())
+    system.set_shared(mut c, "tandem.routes", routes_tsv)
+    system.set_shared(mut c, "tandem.account", account)
+    system.set_shared(mut c, "tandem.status", status)
+    system.set_shared(mut c, "tandem.stats", serialize_stats_tsv(stats))
+}

@@ -1,0 +1,150 @@
+/// Custom vector shapes & charts drawn with vein.Canvas:
+/// - Material 3 Cookie paths (fixed 72 points for smooth Circle <-> 9-lobed Cookie v.morph)
+/// - 10-lobed Cookie brand badge
+/// - Organic ocean-blue radial GlowBackdrop
+/// - Play / Pause glyph
+/// - Smooth monotone sparkline area chart
+namespace tandem_mobile
+
+pub const MORPH_SEGMENTS: u32 = 72
+
+/// Builds a closed polar super-cookie path with a fixed vertex count (`segments`)
+/// so that Circle (amp=0) and 9-lobed Cookie (amp=0.085) morph seamlessly via `v.morph`.
+pub fn cookie_path(cx: f32, cy: f32, radius: f32, lobes: u32, amp: f32, segments: u32, phase: f32) -> vein.Path {
+    let p = vein.Path.new()
+    let n = if segments < 12 { 12 } else { segments }
+    let two_pi = 2.0 * std.f32.PI
+    for i in 0..n {
+        let t = i.to_f32() / n.to_f32() * two_pi
+        let r = radius * (1.0 + amp * std.f32.cos(lobes.to_f32() * t + phase))
+        let x = cx + r * std.f32.cos(t)
+        let y = cy + r * std.f32.sin(t)
+        if i == 0 { p.move_to(x, y) } else { p.line_to(x, y) }
+    }
+    p.close()
+    p
+}
+
+/// Draws the 88x88 morphing hero toggle button shape (single-path fill for CAShapeLayer morphing).
+pub fn draw_toggle_shape(mut c: vein.Canvas, size: f32, running: bool, fill: vein.Color) {
+    let half = size * 0.5
+    let radius = if running { size * 0.445 } else { size * 0.46 }
+    let amp: f32 = if running { 0.085 } else { 0.0 }
+    let phase: f32 = if running { 0.35 } else { 0.0 }
+    let path = cookie_path(half, half, radius, 9, amp, MORPH_SEGMENTS, phase)
+    c.begin()
+    c.path(path)
+    c.fill_path(fill, .NonZero)
+}
+
+/// Draws the centered Play triangle (stopped) or Pause bars (running) inside the 88x88 hero button.
+pub fn draw_toggle_glyph(mut c: vein.Canvas, size: f32, running: bool, fg: vein.Color) {
+    let cx = size * 0.5
+    let cy = size * 0.5
+    if running {
+        let bar_w = size * 0.095
+        let bar_h = size * 0.31
+        let gap = size * 0.085
+        let r = bar_w * 0.45
+        c.fill(cx - gap * 0.5 - bar_w, cy - bar_h * 0.5, bar_w, bar_h, r, fg)
+        c.fill(cx + gap * 0.5, cy - bar_h * 0.5, bar_w, bar_h, r, fg)
+    } else {
+        // Rounded right-pointing play triangle slightly optical-shifted right.
+        let r = size * 0.165
+        let ox = cx + size * 0.025
+        c.begin()
+        c.move_to(ox - r * 0.72, cy - r * 0.92)
+        c.line_to(ox + r * 0.98, cy)
+        c.line_to(ox - r * 0.72, cy + r * 0.92)
+        c.close()
+        c.line_style(3.2, .Round, .Round)
+        c.fill_path(fg, .NonZero)
+        c.stroke_path(fg)
+    }
+}
+
+/// Draws the left-side 10-lobed Cookie badge (48x48) with 2-letter uppercase zone badge.
+pub fn draw_cookie_badge(mut c: vein.Canvas, size: f32, fill: vein.Color, fg: vein.Color, code: str) {
+    let half = size * 0.5
+    let path = cookie_path(half, half, size * 0.43, 10, 0.078, 60, 0.0)
+    c.begin()
+    c.path(path)
+    c.fill_path(fill, .NonZero)
+    c.text(code, half, half - 9.0, vein.font(14.0, 700), fg, .Center, size)
+}
+
+/// Draws the right-side organic ocean-blue radial glow behind the start/stop button (FlClash GlowBackdrop).
+pub fn draw_glow_backdrop(mut c: vein.Canvas, w: f32, h: f32, running: bool, pal: Palette) {
+    let cx = w - 62.0
+    let cy = h * 0.52
+    let base_r = if running { h * 0.76 } else { 54.0 }
+    let amp: f32 = if running { 0.11 } else { 0.0 }
+    let path = cookie_path(cx, cy, base_r, 6, amp, 48, if running { -0.48 } else { 0.0 })
+    c.begin()
+    c.path(path)
+    c.gradient(.Radial(cx, cy, base_r * 0.92), [
+        vein.Stop { color: pal.glow_inner, at: 0.0 }
+        vein.Stop { color: pal.glow_outer, at: 1.0 }
+    ], false)
+}
+
+/// Draws a smooth ocean-blue sparkline curve + vertical gradient area fill from a 24-sample history ring.
+pub fn draw_sparkline(
+    mut c: vein.Canvas
+    w: f32
+    h: f32
+    samples: Vec<u64>
+    line_color: vein.Color
+    fill_top: vein.Color
+    fill_bot: vein.Color
+) {
+    let n = samples.len()
+    if n < 2 || w <= 4.0 || h <= 4.0 { return }
+    let has_data = false
+    let peak: f32 = 8192.0 // 8 KB/s minimum scale matching FlClash
+    for s in samples {
+        if s > 0 { has_data = true }
+        let v = s.to_f32() * 1.18
+        if v > peak { peak = v }
+    }
+    if !has_data { return }
+    let step = w / (n - 1).to_f32()
+    let top_pad: f32 = 4.0
+    let usable = std.f32.max(h - top_pad - 2.0, 2.0)
+
+    // Precompute points
+    let xs: Vec<f32> = []
+    let ys: Vec<f32> = []
+    for i in 0..n {
+        let x = i.to_f32() * step
+        let ratio = std.f32.clamp(samples[i].to_f32() / peak, 0.0, 1.0)
+        let y = h - 2.0 - ratio * usable
+        xs.push(x)
+        ys.push(y)
+    }
+
+    // Area fill under the smooth curve
+    c.begin()
+    c.move_to(xs[0], h)
+    c.line_to(xs[0], ys[0])
+    for i in 0..(n - 1) {
+        let mx = (xs[i] + xs[i + 1]) * 0.5
+        c.cubic_to(mx, ys[i], mx, ys[i + 1], xs[i + 1], ys[i + 1])
+    }
+    c.line_to(xs[n - 1], h)
+    c.close()
+    c.gradient(.Linear(0.0, 0.0, 0.0, h), [
+        vein.Stop { color: fill_top, at: 0.0 }
+        vein.Stop { color: fill_bot, at: 1.0 }
+    ], false)
+
+    // Top stroke curve
+    c.begin()
+    c.move_to(xs[0], ys[0])
+    for i in 0..(n - 1) {
+        let mx = (xs[i] + xs[i + 1]) * 0.5
+        c.cubic_to(mx, ys[i], mx, ys[i + 1], xs[i + 1], ys[i + 1])
+    }
+    c.line_style(2.2, .Round, .Round)
+    c.stroke_path(line_color)
+}

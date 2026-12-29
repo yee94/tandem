@@ -1,0 +1,63 @@
+/// Floating bottom NavigationDock with native iOS 26 Liquid Glass and spring shared-element pill.
+namespace tandem_mobile
+
+pub fn navigation_dock(s: State, pal: Palette, mut v: vein.View<Msg>) {
+    let e = v.env
+    let side = std.f32.max((e.w - 420.0) * 0.5, 16.0)
+    let bottom = std.f32.max(e.safe.b, 14.0)
+
+    v.row("dock", vein.Style {
+        h: .Fixed(68.0)
+        pad: vein.xy(8.0, 6.0)
+        gap: 4.0
+        align: .Center
+        bg: if s.liquid_glass { pal.dock_tint } else { pal.dock_bg }
+        border: pal.dock_border
+        border_w: 1.0
+        radius: DOCK_RADIUS
+    }) { mut v =>
+        v.pin(vein.PIN_L | vein.PIN_R | vein.PIN_B, vein.Insets { l: side, r: side, b: bottom })
+        smooth_card(mut v, DOCK_RADIUS)
+        apply_glass(mut v, pal, s.liquid_glass, 24.0)
+        v.shadows([vein.SHADOW_LG])
+
+        dock_item(s, pal, mut v, 0, "tab-dashboard", "square.grid.2x2.fill", tr(s.lang, "仪表盘", "Dashboard"))
+        dock_item(s, pal, mut v, 1, "tab-devices", "desktopcomputer", tr(s.lang, "设备", "Devices"))
+        dock_item(s, pal, mut v, 2, "tab-domains", "globe", tr(s.lang, "域名", "Domains"))
+        dock_item(s, pal, mut v, 3, "tab-tools", "briefcase.fill", tr(s.lang, "工具", "Tools"))
+    }
+}
+
+priv fn dock_item(s: State, pal: Palette, mut v: vein.View<Msg>, idx: u64, key: str, icon: str, label: str) {
+    let active = s.tab == idx
+    let fg = if active { pal.accent } else { pal.muted }
+    v.stack(key, vein.Style {
+        w: .Fill
+        h: .Fixed(56.0)
+        align: .Center
+        justify: .Center
+    }) { mut v =>
+        v.on_press(.SelectTab(idx))
+        v.states(vein.States { pressed: vein.Look { scale: 0.95 }, fade: 0.1 })
+        v.access(label, vein.Access { role: .Tab, selected: active })
+
+        if active {
+            v.rect(vein.Style {
+                w: .Fill
+                h: .Fill
+                bg: pal.dock_pill
+                radius: 26.0
+            })
+            v.on_last { mut v =>
+                smooth_card(mut v, 26.0)
+                v.shared_element("dock-pill")
+                v.motion(vein.Motion { curve: .Spring(0.42, 0.22) })
+            }
+        }
+
+        v.col("content", vein.Style { gap: 3.0, align: .Center, justify: .Center }) { mut v =>
+            v.icon(icon, vein.Style { font: vein.font(19.0, if active { 600 } else { 500 }), fg })
+            v.text(label, vein.Style { font: vein.font(11.0, if active { 700 } else { 500 }), fg, lines: 1 })
+        }
+    }
+}

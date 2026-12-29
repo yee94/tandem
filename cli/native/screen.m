@@ -572,6 +572,7 @@ int32_t td_screen_apply(const uint8_t *b,size_t n) {
                 copyUntil=CACurrentMediaTime()+2;
                 tandem_rd_session_inject_key_event(capture,1,b[1],b[2],0); break;
             case 22: sendBoard(OSReadLittleInt32(b,1),0); break;
+            case 23: tandem_rd_session_set_cursor_mode(capture,b[1]); break;
             default: return 0;
         }
         return 1;

@@ -3458,6 +3458,16 @@ void tandem_rd_session_set_zoomed(void *handle, uint8_t zoomed) {
     }
 }
 
+void tandem_rd_session_set_cursor_mode(void *handle, uint8_t cursor_mode) {
+    if (!handle) return;
+    @autoreleasepool {
+        if (@available(macOS 12.3, *)) {
+            TandemRemoteDesktopSession *session = (__bridge TandemRemoteDesktopSession *)handle;
+            [session setCursorMode:(cursor_mode != 0 ? 1 : 0)];
+        }
+    }
+}
+
 void tandem_rd_session_ack(void *handle, double rtt_ms) {
     if (!handle) return;
     @autoreleasepool {

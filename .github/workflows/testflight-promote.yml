@@ -1,0 +1,58 @@
+name: TestFlight Promote
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Release version already uploaded to TestFlight (e.g., 0.5.0-beta.1 or 0.5.0)
+        required: true
+        type: string
+      build_number:
+        description: Existing TestFlight build number (promotes without rebuilding/uploading IPA)
+        required: true
+        type: string
+      distribution:
+        description: Target TestFlight visibility (external = public beta + Beta App Review, both = internal + external)
+        type: choice
+        options: [external, both, internal]
+        default: external
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  promote:
+    concurrency:
+      group: tandem-testflight-promote
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    timeout-minutes: 65
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Promote existing TestFlight build to ${{ inputs.distribution }}
+        env:
+          APP_STORE_CONNECT_KEY_ID: ${{ secrets.APP_STORE_CONNECT_KEY_ID }}
+          APP_STORE_CONNECT_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
+          APP_STORE_CONNECT_PRIVATE_KEY_BASE64: ${{ secrets.APP_STORE_CONNECT_PRIVATE_KEY_BASE64 }}
+          TESTFLIGHT_DISTRIBUTION: ${{ inputs.distribution }}
+          TESTFLIGHT_BUNDLE_ID: dev.yee94.tandem.mobile
+          TESTFLIGHT_VERSION: ${{ inputs.version }}
+          TESTFLIGHT_BUILD_NUMBER: ${{ inputs.build_number }}
+          TESTFLIGHT_INTERNAL_BETA_GROUP_ID: ${{ vars.TANDEM_TESTFLIGHT_INTERNAL_BETA_GROUP_ID }}
+          TESTFLIGHT_EXTERNAL_BETA_GROUP_ID: ${{ vars.TANDEM_TESTFLIGHT_EXTERNAL_BETA_GROUP_ID }}
+          TESTFLIGHT_PUBLIC_URL: ${{ vars.TANDEM_IOS_TESTFLIGHT_PUBLIC_URL || 'https://testflight.apple.com/join/3tHM4kr7' }}
+        run: |
+          set -euo pipefail
+          umask 077
+          asc_dir=$(mktemp -d "$RUNNER_TEMP/tandem-asc.XXXXXX")
+          export APP_STORE_CONNECT_PRIVATE_KEY_PATH="$asc_dir/AuthKey.p8"
+          trap 'rm -rf "$asc_dir"' EXIT
+          printf '%s' "$APP_STORE_CONNECT_PRIVATE_KEY_BASE64" | base64 --decode > "$APP_STORE_CONNECT_PRIVATE_KEY_PATH"
+          unset APP_STORE_CONNECT_PRIVATE_KEY_BASE64
+          node scripts/publish-testflight.mjs

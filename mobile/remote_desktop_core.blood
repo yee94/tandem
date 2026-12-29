@@ -1,0 +1,1220 @@
+/// Remote Desktop core engine for Tandem Mobile & Desktop (Vein):
+/// - Adaptive virtual display viewport sizing for Desktop, Tablet, and Phone (portrait & landscape),
+///   byte-compatible with `transport/screen.blood` (`screen-v1` type=10).
+/// - Three interaction modes modeled after Yuri:
+///   1. Trackpad (relative cursor with nonlinear acceleration, tap-click, tap-and-half-drag,
+///      two-finger right-click, two-finger scroll with inertia, two-finger pinch zoom, edge auto-follow,
+///      and host cursor suppression `cursorMode = local`).
+///   2. Cursor (direct touch pointer mapping, tap-click, press-drag, long-press right-click, pinch zoom,
+///      `cursorMode = host`).
+///   3. Drag (pan zoomed viewport without sending remote mouse clicks, double-tap 2.5x zoom toggle,
+///      pinch zoom, `cursorMode = host`).
+/// - Edge-snapping floating control bar geometry, H.264 sequence gap detector, IME keyboard queue,
+///   and Tandem `screen-v1` binary wire encoders.
+namespace tandem_mobile
+
+// ============================================================
+// Constants (aligned with Yuri gestures.ts & Tandem screen-v1)
+// ============================================================
+
+pub const RD_TAP_MAX_MS: u64 = 260
+pub const RD_LONG_PRESS_MS: u64 = 550
+pub const RD_DOUBLE_TAP_MS: u64 = 320
+pub const RD_DOUBLE_TAP_DIST_PX: f32 = 34.0
+pub const RD_TAP_HALF_DRAG_MS: u64 = 380
+pub const RD_TAP_HALF_DRAG_HOLD_MS: u64 = 200
+pub const RD_MOVE_SLOP_PX: f32 = 10.0
+pub const RD_TWO_FINGER_DISAMBIG_PX: f32 = 12.0
+pub const RD_EDGE_FOLLOW_MARGIN_PX: f32 = 32.0
+pub const RD_SCROLL_SCALE: f32 = 2.5
+pub const RD_INERTIA_INTERVAL_MS: f32 = 16.0
+pub const RD_INERTIA_MIN_SPEED: f32 = 0.18
+pub const RD_INERTIA_STOP_SPEED: f32 = 0.03
+pub const RD_INERTIA_DECAY: f32 = 0.88
+pub const RD_INERTIA_MAX_TICKS: u32 = 30
+pub const RD_CLICK_PULSE_MS: u64 = 90
+pub const RD_MIN_PINCH_SCALE: f32 = 0.5
+pub const RD_MAX_ZOOM_SCALE: f32 = 5.0
+pub const RD_DOUBLE_TAP_ZOOM: f32 = 2.5
+
+// Modifier bitmasks (aligned with Tandem screen-v1 & Yuri)
+pub const RD_MOD_SHIFT: u8 = 1
+pub const RD_MOD_CTRL: u8 = 2
+pub const RD_MOD_ALT: u8 = 4
+pub const RD_MOD_META: u8 = 8
+
+// ============================================================
+// Enums & Data Models
+// ============================================================
+
+/// Viewer device class matching `transport/screen.blood` (`0=desktop, 1=tablet, 2=phone`).
+@derive(Copy, Eq)
+pub enum RdDeviceKind { Desktop, Tablet, Phone }
+
+pub fn RdDeviceKind.code(d: RdDeviceKind) -> u8 {
+    match d { .Desktop => 0, .Tablet => 1, .Phone => 2 }
+}
+
+pub fn RdDeviceKind.label(d: RdDeviceKind, lang: Lang) -> str {
+    match d {
+        .Desktop => tr(lang, "电脑", "Desktop")
+        .Tablet => tr(lang, "平板", "Tablet")
+        .Phone => tr(lang, "手机", "Phone")
+    }
+}
+
+/// Automatically detects viewer form factor from platform and viewport dimensions.
+pub fn rd_detect_device_kind(platform: vein.Platform, width: f32, height: f32) -> RdDeviceKind {
+    if platform == .Mac || platform == .Windows || platform == .Linux {
+        return .Desktop
+    }
+    let shortest = std.f32.min(std.f32.max(width, 1.0), std.f32.max(height, 1.0))
+    if shortest >= 600.0 { .Tablet } else { .Phone }
+}
+
+/// Default HiDPI scale factor for a Vein platform (`2.0` desktop/tablet, `3.0` phones).
+pub fn rd_default_scale(platform: vein.Platform) -> f32 {
+    if platform == .Ios || platform == .Android { 3.0 } else { 2.0 }
+}
+
+/// Video quality preset matching `transport/screen.blood` (`0=auto, 1=high, 2=saver`).
+@derive(Copy, Eq)
+pub enum RdQuality { Auto, High, Saver }
+
+pub fn RdQuality.code(q: RdQuality) -> u8 {
+    match q { .Auto => 0, .High => 1, .Saver => 2 }
+}
+
+pub fn RdQuality.next(q: RdQuality) -> RdQuality {
+    match q { .Auto => .High, .High => .Saver, .Saver => .Auto }
+}
+
+pub fn RdQuality.wire(q: RdQuality) -> str {
+    match q { .Auto => "auto", .High => "high", .Saver => "saver" }
+}
+
+pub fn RdQuality.label(q: RdQuality, lang: Lang) -> str {
+    match q {
+        .Auto => tr(lang, "自动", "Auto")
+        .High => tr(lang, "高清", "HD")
+        .Saver => tr(lang, "省流", "Saver")
+    }
+}
+
+pub fn RdQuality.badge(q: RdQuality) -> str {
+    match q { .Auto => "A", .High => "HD", .Saver => "SD" }
+}
+
+/// Three Yuri-aligned interaction modes.
+@derive(Copy, Eq)
+pub enum RdMode { Trackpad, Cursor, Drag }
+
+pub fn RdMode.next(m: RdMode) -> RdMode {
+    match m { .Trackpad => .Cursor, .Cursor => .Drag, .Drag => .Trackpad }
+}
+
+pub fn RdMode.wire(m: RdMode) -> str {
+    match m { .Trackpad => "trackpad", .Cursor => "cursor", .Drag => "drag" }
+}
+
+/// Returns `1` (`local`) for Trackpad mode (client draws zero-latency cursor and hides host cursor),
+/// and `0` (`host`) for Cursor/Drag modes.
+pub fn RdMode.cursor_mode_code(m: RdMode) -> u8 {
+    match m { .Trackpad => 1, .Cursor => 0, .Drag => 0 }
+}
+
+pub fn RdMode.label(m: RdMode, lang: Lang) -> str {
+    match m {
+        .Trackpad => tr(lang, "触控板", "Trackpad")
+        .Cursor => tr(lang, "直点", "Direct")
+        .Drag => tr(lang, "拖拽", "Pan")
+    }
+}
+
+pub fn RdMode.hint(m: RdMode, lang: Lang) -> str {
+    match m {
+        .Trackpad => tr(lang, "触控板：单指移光标 · 轻点左键 · 轻点按住拖拽 · 双指右键/滚动", "Trackpad: slide cursor · tap click · tap-drag · 2-finger right/scroll")
+        .Cursor => tr(lang, "直点模式：触点即左键 · 按住拖拽 · 长按右键 · 双指缩放", "Direct: tap to click · drag to select · long-press right-click · pinch zoom")
+        .Drag => tr(lang, "拖拽模式：单指平移画面 · 双击缩放 2.5× · 双指捏合缩放", "Pan: drag to pan · double-tap 2.5× zoom · pinch to zoom")
+    }
+}
+
+pub fn RdMode.icon(m: RdMode) -> str {
+    match m {
+        .Trackpad => "cursorarrow.motionlines"
+        .Cursor => "hand.point.up.left"
+        .Drag => "hand.draw"
+    }
+}
+
+/// Local cursor size presets in Trackpad mode (aligned with Yuri: L=36, M=28, S=22).
+@derive(Copy, Eq)
+pub enum RdCursorSize { Large, Medium, Small }
+
+pub fn RdCursorSize.next(c: RdCursorSize) -> RdCursorSize {
+    match c { .Large => .Medium, .Medium => .Small, .Small => .Large }
+}
+
+pub fn RdCursorSize.px(c: RdCursorSize) -> f32 {
+    match c { .Large => 36.0, .Medium => 28.0, .Small => 22.0 }
+}
+
+pub fn RdCursorSize.tag(c: RdCursorSize) -> str {
+    match c { .Large => "L", .Medium => "M", .Small => "S" }
+}
+
+/// Connection lifecycle phase.
+@derive(Copy, Eq)
+pub enum RdPhase { Idle, Connecting, Live, Paused, Closed }
+
+/// Video codec active on the link.
+@derive(Copy, Eq)
+pub enum RdCodec { H264, Jpeg }
+
+pub fn RdCodec.label(c: RdCodec) -> str {
+    match c { .H264 => "H.264", .Jpeg => "JPEG" }
+}
+
+/// Recommended virtual display dimensions & encoding pixel budget.
+@derive(Copy, Eq)
+pub struct RdViewport {
+    pub width: u32
+    pub height: u32
+    pub scale: u32
+    pub pixels_w: u32
+    pub pixels_h: u32
+}
+
+@derive(Copy)
+pub struct RdPoint {
+    pub x: f32 = 0.0
+    pub y: f32 = 0.0
+}
+
+@derive(Copy)
+pub struct RdFitRect {
+    pub x: f32 = 0.0
+    pub y: f32 = 0.0
+    pub w: f32 = 1.0
+    pub h: f32 = 1.0
+}
+
+@derive(Copy)
+pub struct RdTransform {
+    pub scale: f32 = 1.0
+    pub x: f32 = 0.0
+    pub y: f32 = 0.0
+}
+
+@derive(Copy)
+pub struct RdCursor {
+    pub x: f32 = 0.5
+    pub y: f32 = 0.5
+    pub pressed: bool = false
+}
+
+/// Floating control bar snapped edge & normalized offset along that edge (0..1).
+@derive(Copy, Eq)
+pub enum RdBarEdge { Top, Bottom, Leading, Trailing }
+
+@derive(Copy)
+pub struct RdBarPlace {
+    pub edge: RdBarEdge = .Bottom
+    pub along: f32 = 1.0
+}
+
+/// Two-finger gesture disambiguation state in Trackpad mode.
+@derive(Copy, Eq)
+pub enum RdTwoFingerIntent { Undecided, Scroll, Pinch }
+
+/// Structured remote input event emitted by `RdGestureEngine` or toolbar/keyboard actions.
+pub enum RdInput {
+    PointerMove(f32, f32)
+    PointerDown(f32, f32, u8)
+    PointerUp(f32, f32, u8)
+    PointerClick(f32, f32)
+    PointerRightClick(f32, f32)
+    Scroll(i32, i32, f32, f32)
+    KeyCombo(u8, u8)
+    Text(str)
+    Release
+    Resize(RdDeviceKind, u32, u32, u32, RdQuality)
+    CursorMode(u8)
+    SetZoomed(bool)
+    ForceKeyframe
+    Wake
+    ClipboardCopy(bool)
+    ClipboardPaste(bool)
+}
+
+// ============================================================
+// Adaptive Virtual Viewport Computation (byte-exact with transport/screen.blood)
+// ============================================================
+
+priv fn rd_even(n: u32, lo: u32, hi: u32) -> u32 {
+    if n < lo { return lo }
+    if n > hi { return hi }
+    n - n % 2
+}
+
+/// Computes even-dimensioned virtual display logical size, HiDPI scale factor, and pixel budget.
+/// Matches `transport.viewport(device, width, height, scale, quality)` identically across
+/// Desktop (`0`), Tablet (`1`), and Phone (`2`, both portrait and landscape).
+pub fn rd_recommended_viewport(device: RdDeviceKind, width: u32, height: u32, scale_x100: u32, quality: RdQuality) -> RdViewport {
+    let dev = device.code()
+    let q = quality.code()
+    let w = rd_even(width, 1024, 3840)
+    let h = rd_even(height, 640, 2160)
+    let bw = if q == 2 { 1920u32 } else if q == 1 && dev == 0 { 3840u32 } else { 2560u32 }
+    let bh = if q == 2 { 1080u32 } else if q == 1 && dev == 0 { 2160u32 } else if dev == 1 { 1600u32 } else { 1440u32 }
+    if dev == 1 {
+        w = rd_even(width, 1024, 2048)
+        h = rd_even(height, 768, 1536)
+    } else if dev == 2 {
+        let x = rd_even(width, 2, 16384)
+        let y = rd_even(height, 2, 16384)
+        if x >= y {
+            w = rd_even((720 * x + y / 2) / y, 1080, 1280)
+            h = 720
+        } else {
+            w = 800
+            h = rd_even((800 * y + x / 2) / x, 1080, 1280)
+            bw = if q == 2 { 1080 } else { 1600 }
+            bh = if q == 2 { 1920 } else { 2560 }
+        }
+    }
+    let factor = if scale_x100 >= 150 && (dev != 0 || (w <= 2560 && h <= 1440)) { 2u32 } else { 1u32 }
+    let pw = w * factor
+    let ph = h * factor
+    if pw > bw {
+        ph = rd_even(ph * bw / pw, 2, bh * 4)
+        pw = bw
+    }
+    if ph > bh {
+        pw = rd_even(pw * bh / ph, 2, bw)
+        ph = bh
+    }
+    RdViewport { width: w, height: h, scale: factor, pixels_w: pw, pixels_h: ph }
+}
+
+// ============================================================
+// Geometry, Coordinate Mapping, Trackpad Gain & Edge-Follow
+// ============================================================
+
+pub fn rd_clamp01(v: f32) -> f32 {
+    std.f32.max(0.0, std.f32.min(1.0, v))
+}
+
+priv fn rd_clamp_f32(v: f32, lo: f32, hi: f32) -> f32 {
+    std.f32.max(lo, std.f32.min(hi, v))
+}
+
+priv fn rd_hypot(dx: f32, dy: f32) -> f32 {
+    std.f32.sqrt(dx * dx + dy * dy)
+}
+
+priv fn rd_smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
+    let span = std.f32.max(0.000001, edge1 - edge0)
+    let t = rd_clamp01((x - edge0) / span)
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// Screens/Yuri-style nonlinear trackpad acceleration:
+/// low gain for precision aiming, smooth boost on fast flicks, scaled to remote canvas width.
+pub fn rd_trackpad_gain(remote_w: f32, speed_px_per_ms: f32) -> f32 {
+    let rw = if remote_w > 0.0 { remote_w } else { 1280.0 }
+    let width_scale = rd_clamp_f32(rw / 1280.0, 0.85, 2.2)
+    let spd = std.f32.max(0.0, speed_px_per_ms)
+    let accel = rd_smoothstep(0.12, 1.4, spd)
+    (0.9 + accel * 2.4) * width_scale
+}
+
+/// Aspect-fit rectangle of the remote display inside the local stage viewport.
+pub fn rd_fit_rect(view_w: f32, view_h: f32, remote_w: f32, remote_h: f32) -> RdFitRect {
+    if view_w <= 0.0 || view_h <= 0.0 || remote_w <= 0.0 || remote_h <= 0.0 {
+        return RdFitRect { x: 0.0, y: 0.0, w: 1.0, h: 1.0 }
+    }
+    let ratio = std.f32.min(view_w / remote_w, view_h / remote_h)
+    let w = remote_w * ratio
+    let h = remote_h * ratio
+    RdFitRect { x: (view_w - w) * 0.5, y: (view_h - h) * 0.5, w, h }
+}
+
+/// Maps a stage-local pointer position to normalized remote desktop coordinates (0..1, 0..1).
+/// Returns None if the point falls outside the active letterboxed frame.
+pub fn rd_desktop_point(px: f32, py: f32, view_w: f32, view_h: f32, remote_w: f32, remote_h: f32, tr: RdTransform) -> Option<RdPoint> {
+    if view_w <= 0.0 || view_h <= 0.0 || remote_w <= 0.0 || remote_h <= 0.0 || tr.scale <= 0.0 {
+        return .None
+    }
+    let fitted = rd_fit_rect(view_w, view_h, remote_w, remote_h)
+    let nx = ((px - tr.x) / tr.scale - fitted.x) / fitted.w
+    let ny = ((py - tr.y) / tr.scale - fitted.y) / fitted.h
+    if nx >= 0.0 && nx <= 1.0 && ny >= 0.0 && ny <= 1.0 {
+        .Some(RdPoint { x: nx, y: ny })
+    } else {
+        .None
+    }
+}
+
+/// Inverse of `rd_desktop_point`: projects normalized remote cursor coordinates into local viewport coordinates.
+pub fn rd_project_cursor(cursor: RdPoint, view_w: f32, view_h: f32, remote_w: f32, remote_h: f32, tr: RdTransform) -> RdPoint {
+    let fitted = rd_fit_rect(view_w, view_h, remote_w, remote_h)
+    RdPoint {
+        x: (fitted.x + rd_clamp01(cursor.x) * fitted.w) * tr.scale + tr.x
+        y: (fitted.y + rd_clamp01(cursor.y) * fitted.h) * tr.scale + tr.y
+    }
+}
+
+priv fn rd_clamp_axis(offset: f32, start: f32, size: f32, viewport: f32, scale: f32) -> f32 {
+    if size * scale <= viewport {
+        (viewport - size * scale) * 0.5 - start * scale
+    } else {
+        rd_clamp_f32(offset, viewport - (start + size) * scale, -start * scale)
+    }
+}
+
+/// Clamps zoom scale and translation so the remote desktop never drifts off-screen.
+pub fn rd_clamp_transform(tr: RdTransform, view_w: f32, view_h: f32, remote_w: f32, remote_h: f32, min_scale: f32) -> RdTransform {
+    let scale = rd_clamp_f32(tr.scale, min_scale, RD_MAX_ZOOM_SCALE)
+    let fitted = rd_fit_rect(view_w, view_h, remote_w, remote_h)
+    RdTransform {
+        scale
+        x: rd_clamp_axis(tr.x, fitted.x, fitted.w, view_w, scale)
+        y: rd_clamp_axis(tr.y, fitted.y, fitted.h, view_h, scale)
+    }
+}
+
+/// Pans a zoomed viewport automatically when the Trackpad cursor approaches within 32pt of any edge.
+pub fn rd_auto_follow_cursor_edge(cursor: RdPoint, view_w: f32, view_h: f32, remote_w: f32, remote_h: f32, tr: RdTransform) -> RdTransform {
+    if tr.scale <= 1.0 { return tr }
+    let screen = rd_project_cursor(cursor, view_w, view_h, remote_w, remote_h, tr)
+    let mx = std.f32.min(RD_EDGE_FOLLOW_MARGIN_PX, view_w * 0.25)
+    let my = std.f32.min(RD_EDGE_FOLLOW_MARGIN_PX, view_h * 0.25)
+    let dx: f32 = if screen.x < mx { mx - screen.x } else if screen.x > view_w - mx { view_w - mx - screen.x } else { 0.0 }
+    let dy: f32 = if screen.y < my { my - screen.y } else if screen.y > view_h - my { view_h - my - screen.y } else { 0.0 }
+    if dx == 0.0 && dy == 0.0 { return tr }
+    rd_clamp_transform(RdTransform { scale: tr.scale, x: tr.x + dx, y: tr.y + dy }, view_w, view_h, remote_w, remote_h, 1.0)
+}
+
+/// Keeps the Trackpad cursor inside the currently visible sub-rect after a zoom or refit.
+pub fn rd_clamp_cursor_into_viewport(cursor: RdPoint, view_w: f32, view_h: f32, remote_w: f32, remote_h: f32, tr: RdTransform) -> RdPoint {
+    if tr.scale <= 1.0 || view_w <= 0.0 || view_h <= 0.0 || remote_w <= 0.0 || remote_h <= 0.0 {
+        return RdPoint { x: rd_clamp01(cursor.x), y: rd_clamp01(cursor.y) }
+    }
+    let fitted = rd_fit_rect(view_w, view_h, remote_w, remote_h)
+    let min_x = rd_clamp01(((0.0 - tr.x) / tr.scale - fitted.x) / fitted.w)
+    let max_x = rd_clamp01(((view_w - tr.x) / tr.scale - fitted.x) / fitted.w)
+    let min_y = rd_clamp01(((0.0 - tr.y) / tr.scale - fitted.y) / fitted.h)
+    let max_y = rd_clamp01(((view_h - tr.y) / tr.scale - fitted.y) / fitted.h)
+    RdPoint { x: rd_clamp_f32(cursor.x, min_x, max_x), y: rd_clamp_f32(cursor.y, min_y, max_y) }
+}
+
+/// Unrotates normalized 0..65535 screen coordinates by `turns` (0=0°, 1=90°CW, 2=180°, 3=270°CW).
+pub fn rd_unrotate(x: u32, y: u32, turns: u8) -> Option<(u32, u32)> {
+    if x > 65535 || y > 65535 { return .None }
+    match turns {
+        0 => .Some((x, y))
+        1 => .Some((y, 65535 - x))
+        2 => .Some((65535 - x, 65535 - y))
+        3 => .Some((65535 - y, x))
+        _ => .None
+    }
+}
+
+// ============================================================
+// Floating Control Bar Edge-Snapping Geometry (Yuri geometry.ts)
+// ============================================================
+
+pub fn rd_bar_standard(wide: bool) -> RdBarPlace {
+    if wide { RdBarPlace { edge: .Trailing, along: 1.0 } }
+    else { RdBarPlace { edge: .Bottom, along: 1.0 } }
+}
+
+pub fn rd_bar_vertical(place: RdBarPlace) -> bool {
+    place.edge == .Leading || place.edge == .Trailing
+}
+
+pub fn rd_bar_nearest(px: f32, py: f32, area_x: f32, area_y: f32, area_w: f32, area_h: f32) -> RdBarPlace {
+    let w = std.f32.max(1.0, area_w)
+    let h = std.f32.max(1.0, area_h)
+    let x = rd_clamp_f32(px - area_x, 0.0, w)
+    let y = rd_clamp_f32(py - area_y, 0.0, h)
+    let d_top = y
+    let d_bot = h - y
+    let d_lead = x
+    let d_trail = w - x
+    let best_edge: RdBarEdge = .Top
+    let best_d = d_top
+    if d_bot < best_d { best_d = d_bot; best_edge = .Bottom }
+    if d_lead < best_d { best_d = d_lead; best_edge = .Leading }
+    if d_trail < best_d { best_edge = .Trailing }
+    let along = if best_edge == .Top || best_edge == .Bottom {
+        rd_clamp01(x / w)
+    } else {
+        rd_clamp01(y / h)
+    }
+    RdBarPlace { edge: best_edge, along }
+}
+
+// ============================================================
+// Tandem screen-v1 Binary Wire Encoders & H.264 Decoder
+// ============================================================
+
+priv fn rd_norm_u32(v: f32) -> u32 {
+    let clamped = rd_clamp01(v)
+    let scaled = (clamped * 65535.0 + 0.5).to_u32()
+    if scaled > 65535 { 65535 } else { scaled }
+}
+
+/// Encodes `type=10` adaptive viewport resize packet (12 bytes).
+pub fn rd_encode_resize(device: RdDeviceKind, scale: u8, quality: RdQuality, width: u32, height: u32) -> std.bytes.Bytes {
+    let s = if scale < 1 { 1u8 } else if scale > 4 { 4u8 } else { scale }
+    let w = if width == 0 { 1u32 } else { width }
+    let h = if height == 0 { 1u32 } else { height }
+    let b = std.bytes.Bytes.with_capacity(12)
+    b.push_byte(10)
+    b.push_byte(device.code())
+    b.push_byte(s)
+    b.push_byte(quality.code())
+    b.push_u32_le(w)
+    b.push_u32_le(h)
+    move b
+}
+
+/// Encodes `type=11` pointer packet (`action`: 0=move, 1=down, 2=up; `button`: 0=left, 1=middle, 2=right).
+pub fn rd_encode_pointer(action: u8, button: u8, mods: u8, nx: f32, ny: f32) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.with_capacity(12)
+    b.push_byte(11)
+    b.push_byte(if action > 2 { 0u8 } else { action })
+    b.push_byte(if button > 2 { 0u8 } else { button })
+    b.push_byte(mods & 31)
+    b.push_u32_le(rd_norm_u32(nx))
+    b.push_u32_le(rd_norm_u32(ny))
+    move b
+}
+
+/// Encodes `type=12` key event packet (`down`: 0/1, `key_code`: 0..127, `mods`: 0..31, `repeat`: 0/1).
+pub fn rd_encode_key(down: bool, key_code: u8, mods: u8, repeat: bool) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.with_capacity(5)
+    b.push_byte(12)
+    b.push_byte(if down { 1 } else { 0 })
+    b.push_byte(key_code & 127)
+    b.push_byte(mods & 31)
+    b.push_byte(if repeat { 1 } else { 0 })
+    move b
+}
+
+priv fn rd_clamp_i8(v: i32) -> u8 {
+    let c = if v < -127 { -127i32 } else if v > 127 { 127i32 } else { v }
+    (c & 0xFF).to_u8()
+}
+
+/// Encodes `type=13` scroll packet (12 bytes).
+pub fn rd_encode_scroll(mods: u8, dx: i32, dy: i32, nx: f32, ny: f32) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.with_capacity(12)
+    b.push_byte(13)
+    b.push_byte(mods & 31)
+    b.push_byte(rd_clamp_i8(dx))
+    b.push_byte(rd_clamp_i8(dy))
+    b.push_u32_le(rd_norm_u32(nx))
+    b.push_u32_le(rd_norm_u32(ny))
+    move b
+}
+
+/// Encodes `type=14` UTF-8 text injection packet.
+pub fn rd_encode_text(text: str) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.with_capacity(1 + text.len())
+    b.push_byte(14)
+    b.push_str(text)
+    move b
+}
+
+/// Encodes `type=15` release-all-inputs packet.
+pub fn rd_encode_release() -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.with_capacity(1)
+    b.push_byte(15)
+    move b
+}
+
+/// Encodes `type=17` force-keyframe packet.
+pub fn rd_encode_keyframe() -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.with_capacity(1)
+    b.push_byte(17)
+    move b
+}
+
+/// Encodes `type=18` zoomed-state packet.
+pub fn rd_encode_zoomed(zoomed: bool) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.with_capacity(2)
+    b.push_byte(18)
+    b.push_byte(if zoomed { 1 } else { 0 })
+    move b
+}
+
+/// Encodes `type=19` wake display packet.
+pub fn rd_encode_wake() -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.with_capacity(1)
+    b.push_byte(19)
+    move b
+}
+
+/// Encodes `type=23` host/local cursor mode packet (`0=host`, `1=local`).
+pub fn rd_encode_cursor_mode(local_cursor: bool) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.with_capacity(2)
+    b.push_byte(23)
+    b.push_byte(if local_cursor { 1 } else { 0 })
+    move b
+}
+
+/// Sequence gap detector matching `transport.Decoder`.
+@derive(Copy, Eq)
+pub enum RdDecodeAction { Show, RequestKey, Skip }
+
+@derive(Copy)
+pub struct RdDecoder {
+    pub sequence: u64 = 0
+    pub waiting: bool = false
+}
+
+pub fn RdDecoder.receive(mut d: RdDecoder, sequence: u64, keyframe: bool) -> RdDecodeAction {
+    if sequence == 0 || sequence <= d.sequence { return .Skip }
+    if !keyframe && (d.waiting || d.sequence == 0 || sequence != d.sequence + 1) {
+        if d.waiting { return .Skip }
+        d.waiting = true
+        return .RequestKey
+    }
+    d.waiting = false
+    d.sequence = sequence
+    .Show
+}
+
+// ============================================================
+// Three-Mode Gesture State Machine (Yuri gestures.ts parity)
+// ============================================================
+
+pub struct RdGestureEngine {
+    pub view_w: f32 = 390.0
+    pub view_h: f32 = 640.0
+    pub remote_w: f32 = 1280.0
+    pub remote_h: f32 = 720.0
+    pub transform: RdTransform = RdTransform {}
+    pub cursor: RdCursor = RdCursor {}
+    pub zoomed: bool = false
+
+    // Single-pointer tracking
+    pub primary_active: bool = false
+    pub start_x: f32 = 0.0
+    pub start_y: f32 = 0.0
+    pub prev_x: f32 = 0.0
+    pub prev_y: f32 = 0.0
+    pub down_at_ms: u64 = 0
+    pub last_move_ms: u64 = 0
+    pub ema_speed: f32 = 0.0
+    pub moved: bool = false
+    pub dragging: bool = false
+    pub context_clicked: bool = false
+
+    // Tap-and-half-drag (Trackpad) & Double-tap zoom (Drag)
+    pub last_single_tap_ms: u64 = 0
+    pub tap_hold_pending: bool = false
+    pub tap_hold_drag: bool = false
+    pub last_drag_tap_x: f32 = 0.0
+    pub last_drag_tap_y: f32 = 0.0
+    pub last_drag_tap_ms: u64 = 0
+    pub pulse_until_ms: u64 = 0
+
+    // Two-finger tracking (Scroll / Pinch / Two-finger right click)
+    pub two_active: bool = false
+    pub two_intent: RdTwoFingerIntent = .Undecided
+    pub two_start_mid_x: f32 = 0.0
+    pub two_start_mid_y: f32 = 0.0
+    pub two_last_mid_x: f32 = 0.0
+    pub two_last_mid_y: f32 = 0.0
+    pub two_start_dist: f32 = 1.0
+    pub two_down_ms: u64 = 0
+    pub two_last_ms: u64 = 0
+    pub two_vx: f32 = 0.0
+    pub two_vy: f32 = 0.0
+    pub two_max_move: f32 = 0.0
+    pub pinch_base_scale: f32 = 1.0
+    pub pinch_base_x: f32 = 0.0
+    pub pinch_base_y: f32 = 0.0
+    pub pinch_mid_x: f32 = 0.0
+    pub pinch_mid_y: f32 = 0.0
+
+    // Scroll inertia state (Trackpad two-finger flick)
+    pub inertia_active: bool = false
+    pub inertia_vx: f32 = 0.0
+    pub inertia_vy: f32 = 0.0
+    pub inertia_ticks: u32 = 0
+}
+
+priv fn RdGestureEngine.sync_zoom_flag(mut g: RdGestureEngine, mut out: Vec<RdInput>) {
+    let thresh: f32 = if g.zoomed { 1.01 } else { 1.05 }
+    let next = g.transform.scale > thresh
+    if next != g.zoomed {
+        g.zoomed = next
+        out.push(.SetZoomed(next))
+    }
+}
+
+pub fn RdGestureEngine.snap_to_fit(mut g: RdGestureEngine, mut out: Vec<RdInput>) {
+    g.transform = RdTransform { scale: 1.0, x: 0.0, y: 0.0 }
+    g.sync_zoom_flag(mut out)
+}
+
+pub fn RdGestureEngine.refit(mut g: RdGestureEngine, mode: RdMode, mut out: Vec<RdInput>) {
+    if g.transform.scale <= 1.0 {
+        g.snap_to_fit(mut out)
+        return
+    }
+    g.transform = rd_clamp_transform(g.transform, g.view_w, g.view_h, g.remote_w, g.remote_h, 1.0)
+    g.sync_zoom_flag(mut out)
+    if mode == .Trackpad {
+        let clamped = rd_clamp_cursor_into_viewport(RdPoint { x: g.cursor.x, y: g.cursor.y }, g.view_w, g.view_h, g.remote_w, g.remote_h, g.transform)
+        if clamped.x != g.cursor.x || clamped.y != g.cursor.y {
+            g.cursor.x = clamped.x
+            g.cursor.y = clamped.y
+            out.push(.PointerMove(g.cursor.x, g.cursor.y))
+        }
+    }
+}
+
+pub fn RdGestureEngine.cancel(mut g: RdGestureEngine, mut out: Vec<RdInput>) {
+    if g.dragging {
+        out.push(.Release)
+    }
+    g.primary_active = false
+    g.two_active = false
+    g.dragging = false
+    g.moved = false
+    g.context_clicked = false
+    g.tap_hold_pending = false
+    g.tap_hold_drag = false
+    g.cursor.pressed = false
+    g.pulse_until_ms = 0
+    g.inertia_active = false
+    g.inertia_vx = 0.0
+    g.inertia_vy = 0.0
+    g.inertia_ticks = 0
+    if g.transform.scale <= 1.0 {
+        g.snap_to_fit(mut out)
+    }
+}
+
+pub fn RdGestureEngine.reset(mut g: RdGestureEngine, mut out: Vec<RdInput>) {
+    g.cancel(mut out)
+    g.snap_to_fit(mut out)
+}
+
+priv fn RdGestureEngine.engage_tap_hold_drag(mut g: RdGestureEngine, mut out: Vec<RdInput>) {
+    if !g.tap_hold_pending || g.tap_hold_drag { return }
+    g.tap_hold_pending = false
+    g.tap_hold_drag = true
+    g.dragging = true
+    g.cursor.pressed = true
+    out.push(.PointerDown(g.cursor.x, g.cursor.y, 0))
+}
+
+/// Primary finger down at viewport-local `(x, y)` at timestamp `now_ms`.
+pub fn RdGestureEngine.pointer_down(mut g: RdGestureEngine, mode: RdMode, x: f32, y: f32, now_ms: u64, mut out: Vec<RdInput>) {
+    g.inertia_active = false
+    g.primary_active = true
+    g.two_active = false
+    g.start_x = x
+    g.start_y = y
+    g.prev_x = x
+    g.prev_y = y
+    g.down_at_ms = now_ms
+    g.last_move_ms = now_ms
+    g.ema_speed = 0.0
+    g.moved = false
+    g.context_clicked = false
+    g.tap_hold_drag = false
+    if mode == .Trackpad {
+        g.tap_hold_pending = g.last_single_tap_ms > 0 && now_ms >= g.last_single_tap_ms && (now_ms - g.last_single_tap_ms) <= RD_TAP_HALF_DRAG_MS
+    } else {
+        g.tap_hold_pending = false
+    }
+}
+
+/// Primary finger move at viewport-local `(x, y)` at timestamp `now_ms`.
+pub fn RdGestureEngine.pointer_move(mut g: RdGestureEngine, mode: RdMode, x: f32, y: f32, now_ms: u64, mut out: Vec<RdInput>) {
+    if !g.primary_active || g.two_active || g.context_clicked { return }
+    let dist = rd_hypot(x - g.start_x, y - g.start_y)
+    if !g.moved && dist > RD_MOVE_SLOP_PX {
+        if mode == .Trackpad {
+            if g.tap_hold_pending {
+                g.engage_tap_hold_drag(mut out)
+            } else {
+                g.last_single_tap_ms = 0
+            }
+        }
+        g.moved = true
+        g.last_drag_tap_ms = 0
+    }
+    if !g.moved {
+        // Also engage tap-and-half-drag if held still past RD_TAP_HALF_DRAG_HOLD_MS.
+        if mode == .Trackpad && g.tap_hold_pending && now_ms >= g.down_at_ms && (now_ms - g.down_at_ms) >= RD_TAP_HALF_DRAG_HOLD_MS {
+            g.engage_tap_hold_drag(mut out)
+        }
+        return
+    }
+
+    if mode == .Trackpad {
+        let dx = x - g.prev_x
+        let dy = y - g.prev_y
+        let dt_ms: f32 = if now_ms > g.last_move_ms { (now_ms - g.last_move_ms).to_f32() } else { 16.0 }
+        let dt = std.f32.max(1.0, dt_ms)
+        let inst_speed = rd_hypot(dx, dy) / dt
+        g.ema_speed = if g.ema_speed == 0.0 { inst_speed } else { g.ema_speed * 0.65 + inst_speed * 0.35 }
+        let gain = rd_trackpad_gain(g.remote_w, g.ema_speed)
+        let fitted = rd_fit_rect(g.view_w, g.view_h, g.remote_w, g.remote_h)
+        let denom_x = std.f32.max(1.0, fitted.w * g.transform.scale)
+        let denom_y = std.f32.max(1.0, fitted.h * g.transform.scale)
+        g.cursor.x = rd_clamp01(g.cursor.x + (dx * gain) / denom_x)
+        g.cursor.y = rd_clamp01(g.cursor.y + (dy * gain) / denom_y)
+        out.push(.PointerMove(g.cursor.x, g.cursor.y))
+        g.transform = rd_auto_follow_cursor_edge(RdPoint { x: g.cursor.x, y: g.cursor.y }, g.view_w, g.view_h, g.remote_w, g.remote_h, g.transform)
+        g.last_move_ms = now_ms
+    } else if mode == .Drag {
+        let next = RdTransform {
+            scale: g.transform.scale
+            x: g.transform.x + (x - g.prev_x)
+            y: g.transform.y + (y - g.prev_y)
+        }
+        g.transform = rd_clamp_transform(next, g.view_w, g.view_h, g.remote_w, g.remote_h, 1.0)
+    } else {
+        // Cursor (direct touch) mode: press & drag directly at mapped remote coordinates.
+        if rd_desktop_point(x, y, g.view_w, g.view_h, g.remote_w, g.remote_h, g.transform) is .Some(remote) {
+            if !g.dragging {
+                if rd_desktop_point(g.start_x, g.start_y, g.view_w, g.view_h, g.remote_w, g.remote_h, g.transform) is .Some(init_pt) {
+                    g.dragging = true
+                    g.cursor.x = init_pt.x
+                    g.cursor.y = init_pt.y
+                    g.cursor.pressed = true
+                    out.push(.PointerDown(init_pt.x, init_pt.y, 0))
+                }
+            }
+            if g.dragging {
+                g.cursor.x = remote.x
+                g.cursor.y = remote.y
+                out.push(.PointerMove(remote.x, remote.y))
+            }
+        }
+    }
+    g.prev_x = x
+    g.prev_y = y
+}
+
+/// Long-press trigger (used by Cursor mode to fire right-click at touch coordinates,
+/// or by Trackpad mode to engage tap-and-half-drag).
+pub fn RdGestureEngine.on_hold(mut g: RdGestureEngine, mode: RdMode, x: f32, y: f32, mut out: Vec<RdInput>) {
+    if g.two_active || g.moved { return }
+    if mode == .Cursor {
+        if rd_desktop_point(x, y, g.view_w, g.view_h, g.remote_w, g.remote_h, g.transform) is .Some(remote) {
+            g.context_clicked = true
+            g.cursor.x = remote.x
+            g.cursor.y = remote.y
+            out.push(.PointerRightClick(remote.x, remote.y))
+        }
+    } else if mode == .Trackpad && g.tap_hold_pending {
+        g.engage_tap_hold_drag(mut out)
+    }
+}
+
+/// Primary finger release at viewport-local `(x, y)` at timestamp `now_ms`.
+pub fn RdGestureEngine.pointer_up(mut g: RdGestureEngine, mode: RdMode, x: f32, y: f32, now_ms: u64, cancelled: bool, mut out: Vec<RdInput>) {
+    if !g.primary_active { return }
+    g.primary_active = false
+    let elapsed = if now_ms >= g.down_at_ms { now_ms - g.down_at_ms } else { 0 }
+
+    if mode == .Trackpad {
+        if g.tap_hold_drag {
+            if cancelled {
+                if g.dragging { out.push(.Release) }
+            } else {
+                out.push(.PointerUp(g.cursor.x, g.cursor.y, 0))
+            }
+            g.dragging = false
+            g.tap_hold_drag = false
+            g.cursor.pressed = false
+            g.last_single_tap_ms = 0
+        } else if !cancelled && !g.two_active && !g.moved && elapsed <= RD_TAP_MAX_MS {
+            out.push(.PointerClick(g.cursor.x, g.cursor.y))
+            g.cursor.pressed = true
+            g.pulse_until_ms = now_ms + RD_CLICK_PULSE_MS
+            if g.tap_hold_pending {
+                g.tap_hold_pending = false
+                g.last_single_tap_ms = 0
+            } else {
+                g.last_single_tap_ms = now_ms
+            }
+        } else {
+            g.tap_hold_pending = false
+        }
+    } else if mode == .Cursor {
+        if g.dragging {
+            if cancelled {
+                out.push(.Release)
+            } else {
+                out.push(.PointerUp(g.cursor.x, g.cursor.y, 0))
+            }
+            g.dragging = false
+            g.cursor.pressed = false
+        } else if !cancelled && !g.two_active && !g.moved && !g.context_clicked {
+            if rd_desktop_point(x, y, g.view_w, g.view_h, g.remote_w, g.remote_h, g.transform) is .Some(remote) {
+                g.cursor.x = remote.x
+                g.cursor.y = remote.y
+                out.push(.PointerClick(remote.x, remote.y))
+            }
+        }
+    } else {
+        // Drag mode: double-tap toggles 2.5x zoom around the tapped anchor point.
+        if !cancelled && !g.two_active && !g.moved && elapsed <= RD_TAP_MAX_MS {
+            let is_double = g.last_drag_tap_ms > 0
+                && now_ms >= g.last_drag_tap_ms
+                && (now_ms - g.last_drag_tap_ms) <= RD_DOUBLE_TAP_MS
+                && rd_hypot(x - g.last_drag_tap_x, y - g.last_drag_tap_y) <= RD_DOUBLE_TAP_DIST_PX
+            if is_double {
+                if g.transform.scale > 1.01 {
+                    g.snap_to_fit(mut out)
+                } else {
+                    let ratio = RD_DOUBLE_TAP_ZOOM / g.transform.scale
+                    let target = RdTransform {
+                        scale: RD_DOUBLE_TAP_ZOOM
+                        x: x - (x - g.transform.x) * ratio
+                        y: y - (y - g.transform.y) * ratio
+                    }
+                    g.transform = rd_clamp_transform(target, g.view_w, g.view_h, g.remote_w, g.remote_h, 1.0)
+                    g.sync_zoom_flag(mut out)
+                }
+                g.last_drag_tap_ms = 0
+            } else {
+                g.last_drag_tap_x = x
+                g.last_drag_tap_y = y
+                g.last_drag_tap_ms = now_ms
+            }
+        } else {
+            g.last_drag_tap_ms = 0
+        }
+    }
+
+    if g.transform.scale <= 1.0 {
+        g.snap_to_fit(mut out)
+    }
+}
+
+/// Two-finger gesture began (midpoint + finger distance).
+pub fn RdGestureEngine.two_finger_down(mut g: RdGestureEngine, mode: RdMode, mid_x: f32, mid_y: f32, dist: f32, now_ms: u64, mut out: Vec<RdInput>) {
+    if g.dragging {
+        out.push(.Release)
+        g.dragging = false
+    }
+    g.inertia_active = false
+    g.primary_active = false
+    g.tap_hold_pending = false
+    g.tap_hold_drag = false
+    g.cursor.pressed = false
+    g.last_single_tap_ms = 0
+    g.last_drag_tap_ms = 0
+
+    g.two_active = true
+    g.two_start_mid_x = mid_x
+    g.two_start_mid_y = mid_y
+    g.two_last_mid_x = mid_x
+    g.two_last_mid_y = mid_y
+    g.two_start_dist = std.f32.max(1.0, dist)
+    g.two_down_ms = now_ms
+    g.two_last_ms = now_ms
+    g.two_vx = 0.0
+    g.two_vy = 0.0
+    g.two_max_move = 0.0
+
+    if mode == .Trackpad {
+        g.two_intent = .Undecided
+    } else {
+        g.two_intent = .Pinch
+        g.pinch_base_scale = g.transform.scale
+        g.pinch_base_x = g.transform.x
+        g.pinch_base_y = g.transform.y
+        g.pinch_mid_x = mid_x
+        g.pinch_mid_y = mid_y
+    }
+}
+
+/// Two-finger gesture moved (scroll vs pinch disambiguation in Trackpad mode, direct pinch in Cursor/Drag).
+pub fn RdGestureEngine.two_finger_move(mut g: RdGestureEngine, mode: RdMode, mid_x: f32, mid_y: f32, dist: f32, now_ms: u64, mut out: Vec<RdInput>) {
+    if !g.two_active { return }
+    let d = std.f32.max(1.0, dist)
+    if mode == .Trackpad {
+        let travel = rd_hypot(mid_x - g.two_start_mid_x, mid_y - g.two_start_mid_y)
+        let spread = std.f32.abs(d - g.two_start_dist)
+        g.two_max_move = std.f32.max(g.two_max_move, std.f32.max(travel, spread))
+        if g.two_intent == .Undecided && (spread >= RD_TWO_FINGER_DISAMBIG_PX || travel >= RD_TWO_FINGER_DISAMBIG_PX) {
+            if spread >= RD_TWO_FINGER_DISAMBIG_PX && spread >= travel {
+                g.two_intent = .Pinch
+                g.pinch_base_scale = g.transform.scale
+                g.pinch_base_x = g.transform.x
+                g.pinch_base_y = g.transform.y
+                g.pinch_mid_x = mid_x
+                g.pinch_mid_y = mid_y
+                g.two_start_dist = d
+            } else {
+                g.two_intent = .Scroll
+            }
+        }
+    }
+
+    if g.two_intent == .Pinch {
+        let scale = rd_clamp_f32(g.pinch_base_scale * (d / std.f32.max(1.0, g.two_start_dist)), RD_MIN_PINCH_SCALE, RD_MAX_ZOOM_SCALE)
+        let ratio = scale / std.f32.max(0.01, g.pinch_base_scale)
+        let next = RdTransform {
+            scale
+            x: mid_x - (g.pinch_mid_x - g.pinch_base_x) * ratio
+            y: mid_y - (g.pinch_mid_y - g.pinch_base_y) * ratio
+        }
+        g.transform = rd_clamp_transform(next, g.view_w, g.view_h, g.remote_w, g.remote_h, RD_MIN_PINCH_SCALE)
+        g.sync_zoom_flag(mut out)
+    } else if g.two_intent == .Scroll {
+        let mdx = mid_x - g.two_last_mid_x
+        let mdy = mid_y - g.two_last_mid_y
+        let dt_ms: f32 = if now_ms > g.two_last_ms { (now_ms - g.two_last_ms).to_f32() } else { 16.0 }
+        let dt = std.f32.max(1.0, dt_ms)
+        g.two_vx = g.two_vx * 0.5 + (mdx / dt) * 0.5
+        g.two_vy = g.two_vy * 0.5 + (mdy / dt) * 0.5
+        let sdx = (mdx * RD_SCROLL_SCALE).to_i32()
+        let sdy = (mdy * RD_SCROLL_SCALE).to_i32()
+        if sdx != 0 || sdy != 0 {
+            out.push(.Scroll(sdx, sdy, g.cursor.x, g.cursor.y))
+        }
+    }
+
+    g.two_last_mid_x = mid_x
+    g.two_last_mid_y = mid_y
+    g.two_last_ms = now_ms
+}
+
+/// Two-finger gesture released: triggers two-finger right-click, scroll inertia, or pinch settle.
+pub fn RdGestureEngine.two_finger_up(mut g: RdGestureEngine, mode: RdMode, now_ms: u64, cancelled: bool, mut out: Vec<RdInput>) {
+    if !g.two_active { return }
+    g.two_active = false
+    let elapsed = if now_ms >= g.two_down_ms { now_ms - g.two_down_ms } else { 0 }
+
+    if mode == .Trackpad && !cancelled {
+        if g.two_intent == .Undecided && g.two_max_move < RD_TWO_FINGER_DISAMBIG_PX && elapsed <= RD_TAP_MAX_MS {
+            out.push(.PointerRightClick(g.cursor.x, g.cursor.y))
+            return
+        }
+        if g.two_intent == .Scroll {
+            if rd_hypot(g.two_vx, g.two_vy) > RD_INERTIA_MIN_SPEED {
+                g.inertia_active = true
+                g.inertia_vx = g.two_vx
+                g.inertia_vy = g.two_vy
+                g.inertia_ticks = 0
+            }
+            return
+        }
+    }
+
+    if g.transform.scale <= 1.0 {
+        g.snap_to_fit(mut out)
+    } else {
+        g.transform = rd_clamp_transform(g.transform, g.view_w, g.view_h, g.remote_w, g.remote_h, 1.0)
+        g.sync_zoom_flag(mut out)
+        if mode == .Trackpad {
+            let clamped = rd_clamp_cursor_into_viewport(RdPoint { x: g.cursor.x, y: g.cursor.y }, g.view_w, g.view_h, g.remote_w, g.remote_h, g.transform)
+            if clamped.x != g.cursor.x || clamped.y != g.cursor.y {
+                g.cursor.x = clamped.x
+                g.cursor.y = clamped.y
+                out.push(.PointerMove(g.cursor.x, g.cursor.y))
+            }
+        }
+    }
+}
+
+/// Direct pinch delta helper for Vein `v.pinch()` (scale multiplier `1 + delta` anchored at `(x, y)`).
+pub fn RdGestureEngine.apply_pinch_delta(mut g: RdGestureEngine, mode: RdMode, delta: f32, phase: u32, ax: f32, ay: f32, mut out: Vec<RdInput>) {
+    if phase == vein.POINT_UP || phase == vein.POINT_CANCEL {
+        if g.transform.scale <= 1.0 {
+            g.snap_to_fit(mut out)
+        } else {
+            g.transform = rd_clamp_transform(g.transform, g.view_w, g.view_h, g.remote_w, g.remote_h, 1.0)
+            g.sync_zoom_flag(mut out)
+            if mode == .Trackpad {
+                let clamped = rd_clamp_cursor_into_viewport(RdPoint { x: g.cursor.x, y: g.cursor.y }, g.view_w, g.view_h, g.remote_w, g.remote_h, g.transform)
+                g.cursor.x = clamped.x
+                g.cursor.y = clamped.y
+            }
+        }
+        return
+    }
+    let mul = std.f32.max(0.25, 1.0 + delta)
+    let next_scale = rd_clamp_f32(g.transform.scale * mul, RD_MIN_PINCH_SCALE, RD_MAX_ZOOM_SCALE)
+    let ratio = next_scale / std.f32.max(0.01, g.transform.scale)
+    let next = RdTransform {
+        scale: next_scale
+        x: ax - (ax - g.transform.x) * ratio
+        y: ay - (ay - g.transform.y) * ratio
+    }
+    g.transform = rd_clamp_transform(next, g.view_w, g.view_h, g.remote_w, g.remote_h, RD_MIN_PINCH_SCALE)
+    g.sync_zoom_flag(mut out)
+}
+
+/// Steps click pulse release and two-finger scroll inertia (called every ~16ms when active).
+pub fn RdGestureEngine.tick_inertia(mut g: RdGestureEngine, now_ms: u64, mut out: Vec<RdInput>) {
+    if g.pulse_until_ms > 0 && now_ms >= g.pulse_until_ms {
+        g.pulse_until_ms = 0
+        if !g.tap_hold_drag && !g.dragging {
+            g.cursor.pressed = false
+        }
+    }
+    if !g.inertia_active { return }
+    g.inertia_ticks += 1
+    g.inertia_vx = g.inertia_vx * RD_INERTIA_DECAY
+    g.inertia_vy = g.inertia_vy * RD_INERTIA_DECAY
+    if g.inertia_ticks > RD_INERTIA_MAX_TICKS || rd_hypot(g.inertia_vx, g.inertia_vy) < RD_INERTIA_STOP_SPEED {
+        g.inertia_active = false
+        return
+    }
+    let dx = (g.inertia_vx * RD_INERTIA_INTERVAL_MS * RD_SCROLL_SCALE).to_i32()
+    let dy = (g.inertia_vy * RD_INERTIA_INTERVAL_MS * RD_SCROLL_SCALE).to_i32()
+    if dx == 0 && dy == 0 {
+        g.inertia_active = false
+        return
+    }
+    out.push(.Scroll(dx, dy, g.cursor.x, g.cursor.y))
+}
+
+// ============================================================
+// Keycode Mapping (macOS virtual keycodes for Tandem screen-v1 type=12)
+// ============================================================
+
+pub fn rd_key_code(name: str) -> u8 {
+    match name {
+        "Escape" => 53
+        "Tab" => 48
+        "Enter" => 36
+        "Backspace" => 51
+        "Space" => 49
+        "ArrowLeft" => 123
+        "ArrowRight" => 124
+        "ArrowDown" => 125
+        "ArrowUp" => 126
+        "KeyC" => 8
+        "KeyV" => 9
+        "KeyX" => 7
+        "KeyA" => 0
+        "KeyZ" => 6
+        _ => 36
+    }
+}
+
+// ============================================================
+// Full Remote Desktop Session State
+// ============================================================
+
+pub struct RdSession {
+    pub open: bool = false
+    pub phase: RdPhase = .Idle
+    pub error_code: str = ""
+    pub peer_id: u64 = 0
+    pub peer_name: str = ""
+    pub peer_host: str = ""
+    pub peer_os: str = "macOS"
+    pub path: PathKind = .Lan
+    pub codec: RdCodec = .H264
+    pub virtual_display: bool = true
+    pub fps: u32 = 60
+    pub rtt_ms: u32 = 12
+    pub bitrate_kbps: u32 = 4200
+    pub video_active: bool = false
+    pub owner: str = ""
+
+    // Adaptive display & rotation
+    pub device_kind: RdDeviceKind = .Phone
+    pub quality: RdQuality = .Auto
+    pub rotated_landscape: bool = false
+    pub viewport: RdViewport = RdViewport { width: 800, height: 1280, scale: 2, pixels_w: 1600, pixels_h: 2560 }
+    pub last_resize_key: str = ""
+
+    // Three interaction modes + Trackpad cursor size
+    pub mode: RdMode = .Trackpad
+    pub cursor_size: RdCursorSize = .Large
+    pub mode_banner: str = ""
+    pub mode_banner_ticks: u32 = 0
+
+    // Floating control bar & keyboard accessory bar
+    pub bar_folded: bool = false
+    pub bar_place: RdBarPlace = RdBarPlace { edge: .Bottom, along: 1.0 }
+    pub keyboard_open: bool = false
+    pub modifiers: u8 = 0
+    pub text_draft: str = ""
+
+    // Gesture engine & H.264 decoder
+    pub gesture: RdGestureEngine = RdGestureEngine {}
+    pub decoder: RdDecoder = RdDecoder {}
+    pub clock_ms: u64 = 0
+
+    // Live interactive feedback telemetry (also rendered on the canvas preview)
+    pub last_action: str = ""
+    pub ripple_x: f32 = 0.5
+    pub ripple_y: f32 = 0.5
+    pub ripple_right: bool = false
+    pub ripple_ticks: u32 = 0
+    pub scroll_offset_y: f32 = 0.0
+    pub packets_sent: u64 = 0
+}
+
+pub fn RdSession.host_is_windows(r: RdSession) -> bool {
+    std.text.lower(r.peer_os).contains("win")
+}
+
+/// Recomputes the adaptive virtual display viewport for the current device class,
+/// orientation, screen bounds, pixel ratio, and quality preset.
+/// Returns `true` if the target viewport changed and a `resize` packet should be sent.
+pub fn RdSession.sync_viewport(mut r: RdSession, platform: vein.Platform, raw_w: f32, raw_h: f32, scale: f32) -> bool {
+    let w_eff = if r.rotated_landscape && raw_h > raw_w { raw_h } else { raw_w }
+    let h_eff = if r.rotated_landscape && raw_h > raw_w { raw_w } else { raw_h }
+    let vw = std.f32.max(200.0, w_eff)
+    let vh = std.f32.max(200.0, h_eff)
+    let dev = rd_detect_device_kind(platform, vw, vh)
+    let scale_x100 = (std.f32.max(1.0, std.f32.min(4.0, scale)) * 100.0 + 0.5).to_u32()
+    let vp = rd_recommended_viewport(dev, vw.to_u32(), vh.to_u32(), scale_x100, r.quality)
+    let key = "${vp.width}x${vp.height}@${vp.scale}:${dev.code()}:${r.quality.code()}"
+
+    r.device_kind = dev
+    r.viewport = vp
+    r.gesture.view_w = vw
+    r.gesture.view_h = vh
+    r.gesture.remote_w = vp.width.to_f32()
+    r.gesture.remote_h = vp.height.to_f32()
+
+    if key == r.last_resize_key {
+        return false
+    }
+    r.last_resize_key = key
+    true
+}
+
+/// Formats an `RdInput` event into a concise TSV line for the native Swift/Android bridge.
+pub fn rd_input_tsv(inp: RdInput) -> str {
+    match inp {
+        .PointerMove(x, y) => "move\t${rd_norm_u32(x)}\t${rd_norm_u32(y)}"
+        .PointerDown(x, y, btn) => "down\t${rd_norm_u32(x)}\t${rd_norm_u32(y)}\t$btn"
+        .PointerUp(x, y, btn) => "up\t${rd_norm_u32(x)}\t${rd_norm_u32(y)}\t$btn"
+        .PointerClick(x, y) => "click\t${rd_norm_u32(x)}\t${rd_norm_u32(y)}"
+        .PointerRightClick(x, y) => "right\t${rd_norm_u32(x)}\t${rd_norm_u32(y)}"
+        .Scroll(dx, dy, x, y) => "scroll\t$dx\t$dy\t${rd_norm_u32(x)}\t${rd_norm_u32(y)}"
+        .KeyCombo(code, mods) => "key\t$code\t$mods"
+        .Text(t) => "text\t$t"
+        .Release => "release"
+        .Resize(dev, w, h, scale, q) => "resize\t${dev.code()}\t$w\t$h\t$scale\t${q.code()}"
+        .CursorMode(m) => "cursor\t$m"
+        .SetZoomed(z) => if z { "zoomed\t1" } else { "zoomed\t0" }
+        .ForceKeyframe => "keyframe"
+        .Wake => "wake"
+        .ClipboardCopy(is_win) => if is_win { "copy\twin" } else { "copy\tmac" }
+        .ClipboardPaste(is_win) => if is_win { "paste\twin" } else { "paste\tmac" }
+    }
+}

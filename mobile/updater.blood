@@ -1,0 +1,226 @@
+/// Cross-platform Mobile Auto-Updater core (pure Blood, zero external CLI dependencies):
+/// - Independent HTTPS manifest checks against GitHub Releases (Stable & Beta channels).
+/// - Strict SemVer 2.0 + pre-release (`-beta.N`) + build-number comparison so beta/stable upgrades
+///   on the same major.minor.patch are never swallowed.
+/// - Strict SHA-256 (`sha256:<64-hex>`) and HTTPS-only URL validation matching desktop `updater/main.blood`.
+namespace tandem_mobile
+
+pub const APP_VERSION: str = "0.5.0"
+pub const APP_BUILD: u32 = 1
+pub const UPDATE_RELEASES_BASE: str = "https://github.com/yee94/tandem/releases"
+pub const DEFAULT_IOS_TESTFLIGHT_URL: str = "https://testflight.apple.com/join/3tHM4kr7"
+
+@derive(Copy, Eq)
+pub enum UpdateChannel { Stable, Beta }
+
+pub fn UpdateChannel.wire(ch: UpdateChannel) -> str {
+    match ch { .Stable => "stable", .Beta => "beta" }
+}
+
+pub fn UpdateChannel.label(ch: UpdateChannel, lang: Lang) -> str {
+    match ch {
+        .Stable => tr(lang, "正式版", "Stable")
+        .Beta => tr(lang, "内测版 Beta", "Beta")
+    }
+}
+
+pub fn parse_update_channel(s: str) -> UpdateChannel {
+    if std.text.lower(s.trim()) == "beta" { .Beta } else { .Stable }
+}
+
+/// Public HTTPS manifest URL for the selected channel (no GitHub CLI or token required).
+pub fn update_manifest_url(ch: UpdateChannel) -> str {
+    match ch {
+        .Stable => "$UPDATE_RELEASES_BASE/latest/download/mobile-manifest.tsv"
+        .Beta => "$UPDATE_RELEASES_BASE/download/mobile-beta-latest/mobile-manifest.tsv"
+    }
+}
+
+@derive(Copy, Eq)
+pub enum UpdatePhase { Idle, Checking, UpToDate, Available, Downloading, ReadyToInstall, Failed }
+
+pub struct UpdateOffer {
+    pub version: str = ""
+    pub build: u32 = 0
+    pub channel: UpdateChannel = .Stable
+    pub android_url: str = ""
+    pub android_sha256: str = ""
+    pub ios_url: str = ""
+    pub notes: str = ""
+}
+
+pub struct UpdaterState {
+    pub current_version: str = APP_VERSION
+    pub current_build: u32 = APP_BUILD
+    pub channel: UpdateChannel = .Beta
+    pub phase: UpdatePhase = .Idle
+    pub has_offer: bool = false
+    pub offer: UpdateOffer = UpdateOffer {}
+    pub dismissed_version: str = ""
+    pub progress_pct: u32 = 0
+    pub error: str = ""
+    pub manual_check: bool = false
+    pub checked_once: bool = false
+}
+
+@derive(Copy, Eq)
+pub struct ParsedVersion {
+    pub major: u32
+    pub minor: u32
+    pub patch: u32
+    pub is_prerelease: bool
+    pub pre_num: u32
+}
+
+priv fn parse_u32_strict(raw: str) -> Option<u32> {
+    let s = raw.trim()
+    if s.is_empty() { return .None }
+    let n = std.num.parse_u64(s) catch {
+        std.Overflow { .. } => return .None
+        std.Malformed { .. } => return .None
+    }
+    if n > 999_999_999 { return .None }
+    .Some(n.to_u32())
+}
+
+/// Parses `MAJOR.MINOR.PATCH` or `MAJOR.MINOR.PATCH-beta.N` (optional leading `v`).
+pub fn parse_mobile_version(raw: str) -> Option<ParsedVersion> {
+    let s = raw.trim().clone()
+    if s.starts_with("v") || s.starts_with("V") {
+        s = s[1..].clone()
+    }
+    if s.is_empty() || s.contains("+") { return .None }
+    let core = s.clone()
+    let is_pre = false
+    let pre_num: u32 = 0
+    let dash = s.split("-")
+    if dash.len() > 2 { return .None }
+    if dash.len() == 2 {
+        core = dash[0].clone()
+        is_pre = true
+        let pre_parts = dash[1].split(".")
+        if pre_parts.len() != 2 || pre_parts[0].is_empty() { return .None }
+        let .Some(n) = parse_u32_strict(pre_parts[1]) else { return .None }
+        pre_num = n
+    }
+    let nums = core.split(".")
+    if nums.len() != 3 { return .None }
+    let .Some(maj) = parse_u32_strict(nums[0]) else { return .None }
+    let .Some(min) = parse_u32_strict(nums[1]) else { return .None }
+    let .Some(pat) = parse_u32_strict(nums[2]) else { return .None }
+    .Some(ParsedVersion {
+        major: maj
+        minor: min
+        patch: pat
+        is_prerelease: is_pre
+        pre_num
+    })
+}
+
+/// Returns true iff `candidate` (with `cand_build`) is strictly newer than `current` (with `curr_build`).
+/// In Stable channel (`allow_beta == false`), prerelease versions are rejected.
+pub fn is_newer_mobile_version(current: str, curr_build: u32, candidate: str, cand_build: u32, allow_beta: bool) -> Option<bool> {
+    let .Some(a) = parse_mobile_version(current) else { return .None }
+    let .Some(b) = parse_mobile_version(candidate) else { return .None }
+    if !allow_beta && b.is_prerelease { return .Some(false) }
+
+    if a.major != b.major { return .Some(b.major > a.major) }
+    if a.minor != b.minor { return .Some(b.minor > a.minor) }
+    if a.patch != b.patch { return .Some(b.patch > a.patch) }
+
+    // Same core version: stable > prerelease; among prereleases compare beta number.
+    if a.is_prerelease && !b.is_prerelease { return .Some(true) }
+    if !a.is_prerelease && b.is_prerelease { return .Some(false) }
+    if a.is_prerelease && b.is_prerelease && a.pre_num != b.pre_num {
+        return .Some(b.pre_num > a.pre_num)
+    }
+    .Some(cand_build > curr_build)
+}
+
+pub fn valid_sha256_digest(s: str) -> bool {
+    if !s.starts_with("sha256:") || s.len() != 71 { return false }
+    for i in 7u64..71u64 {
+        let c = s.byte(i)
+        let is_digit = c >= 48 && c <= 57
+        let is_hex = c >= 97 && c <= 102
+        if !is_digit && !is_hex { return false }
+    }
+    true
+}
+
+pub fn valid_https_url(url: str) -> bool {
+    url.starts_with("https://") && url.len() > 10 && !url.contains(" ") && !url.contains("\n") && !url.contains("\r")
+}
+
+/// Parses a single-line TSV release manifest:
+/// `version\tbuild\tchannel\tandroid_url\tandroid_sha256\tios_url\tnotes`
+pub fn parse_mobile_manifest(raw: str) -> Option<UpdateOffer> {
+    let trimmed = raw.trim()
+    if trimmed.is_empty() { return .None }
+    let first_line = trimmed.split("\n")[0].trim()
+    let cols = first_line.split("\t")
+    if cols.len() < 6 { return .None }
+
+    let ver = cols[0].trim()
+    if parse_mobile_version(ver).is_none() { return .None }
+    let .Some(build_u32) = parse_u32_strict(cols[1]) else { return .None }
+    if build_u32 == 0 { return .None }
+
+    let ch = parse_update_channel(cols[2])
+    let android_url = cols[3].trim()
+    let android_sha = cols[4].trim()
+    let ios_url = cols[5].trim()
+    let notes = if cols.len() >= 7 { cols[6].trim() } else { "" }
+
+    if !valid_https_url(android_url) || !valid_sha256_digest(android_sha) || !valid_https_url(ios_url) {
+        return .None
+    }
+
+    .Some(UpdateOffer {
+        version: ver
+        build: build_u32
+        channel: ch
+        android_url
+        android_sha256: android_sha
+        ios_url
+        notes
+    })
+}
+
+/// Formats an UpdateOffer back into canonical 7-column TSV (used by tests and bridges).
+pub fn serialize_mobile_manifest(o: UpdateOffer) -> str {
+    "${o.version}\t${o.build}\t${o.channel.wire()}\t${o.android_url}\t${o.android_sha256}\t${o.ios_url}\t${o.notes}"
+}
+
+/// Applies a fetched manifest to `UpdaterState`, updating phase & offer cleanly.
+pub fn apply_manifest_result(mut u: UpdaterState, raw: str) -> bool {
+    let .Some(offer) = parse_mobile_manifest(raw) else {
+        u.phase = .Failed
+        u.has_offer = false
+        u.error = "Invalid release manifest"
+        return false
+    }
+    let allow_beta = u.channel == .Beta
+    let .Some(newer) = is_newer_mobile_version(u.current_version, u.current_build, offer.version, offer.build, allow_beta) else {
+        u.phase = .Failed
+        u.has_offer = false
+        u.error = "Invalid version format"
+        return false
+    }
+    u.error = ""
+    if newer {
+        u.offer = offer
+        u.has_offer = true
+        u.phase = .Available
+        true
+    } else {
+        u.has_offer = false
+        u.phase = .UpToDate
+        false
+    }
+}
+
+/// Returns true if the dashboard update banner should be displayed.
+pub fn should_show_update_banner(u: UpdaterState) -> bool {
+    u.phase == .Available && u.has_offer && u.dismissed_version != u.offer.version
+}

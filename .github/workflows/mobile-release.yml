@@ -1,0 +1,383 @@
+name: Mobile Release
+
+on:
+  push:
+    tags:
+      - 'mobile-beta/v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Mobile version (e.g., 0.5.0-beta.1 or 0.5.0)
+        required: true
+        type: string
+      build:
+        description: Numeric build number (defaults to github.run_number)
+        required: false
+        type: string
+      channel:
+        description: Release channel (beta defaults to pure internal TestFlight + mobile-beta-latest feed)
+        type: choice
+        options: [beta, stable]
+        default: beta
+      ios_distribution:
+        description: iOS TestFlight distribution target (internal = pure internal beta, both = internal + external public beta)
+        type: choice
+        options: [internal, both, external, none]
+        default: internal
+      skip_ios:
+        description: Skip iOS build and TestFlight upload
+        type: boolean
+        default: false
+      skip_android:
+        description: Skip Android arm64 APK build and upload
+        type: boolean
+        default: false
+  workflow_call:
+    inputs:
+      version:
+        required: true
+        type: string
+      build:
+        required: true
+        type: string
+      release_tag:
+        required: true
+        type: string
+      channel:
+        type: string
+        default: beta
+      ios_distribution:
+        type: string
+        default: internal
+      skip_ios:
+        type: boolean
+        default: false
+      skip_android:
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  resolve:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      build: ${{ steps.meta.outputs.build }}
+      channel: ${{ steps.meta.outputs.channel }}
+      ios_distribution: ${{ steps.meta.outputs.ios_distribution }}
+      release_tag: ${{ steps.meta.outputs.release_tag }}
+      skip_ios: ${{ steps.meta.outputs.skip_ios }}
+      skip_android: ${{ steps.meta.outputs.skip_android }}
+    steps:
+      - name: Resolve version, build, channel, and TestFlight distribution
+        id: meta
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          RUN_NUMBER: ${{ github.run_number }}
+          IN_VERSION: ${{ inputs.version }}
+          IN_BUILD: ${{ inputs.build }}
+          IN_CHANNEL: ${{ inputs.channel }}
+          IN_DIST: ${{ inputs.ios_distribution }}
+          IN_TAG: ${{ inputs.release_tag }}
+          IN_SKIP_IOS: ${{ inputs.skip_ios }}
+          IN_SKIP_ANDROID: ${{ inputs.skip_android }}
+        run: |
+          set -euo pipefail
+          core='(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)'
+          if [[ "$EVENT_NAME" == "push" ]]; then
+            [[ "$REF_NAME" == mobile-beta/v* ]]
+            version="${REF_NAME#mobile-beta/v}"
+            channel="beta"
+            ios_dist="internal"
+            release_tag="$REF_NAME"
+            if [[ "$version" =~ ^${core}-beta\.([1-9][0-9]{0,8})$ ]]; then
+              build="${BASH_REMATCH[4]}"
+            else
+              build="$RUN_NUMBER"
+            fi
+          else
+            version="$IN_VERSION"
+            build="${IN_BUILD:-$RUN_NUMBER}"
+            channel="${IN_CHANNEL:-beta}"
+            if [[ -z "$IN_DIST" ]]; then
+              if [[ "$channel" == "beta" ]]; then ios_dist="internal"; else ios_dist="both"; fi
+            else
+              ios_dist="$IN_DIST"
+            fi
+            if [[ -n "$IN_TAG" ]]; then
+              release_tag="$IN_TAG"
+            elif [[ "$channel" == "beta" ]]; then
+              release_tag="mobile-beta/v${version}"
+            else
+              release_tag="v${version}"
+            fi
+          fi
+
+          [[ "$version" =~ ^${core}(-[A-Za-z0-9]+\.[0-9]+)?$ ]] || { echo "Invalid version: $version" >&2; exit 1; }
+          [[ "$build" =~ ^[1-9][0-9]{0,8}$ ]] || { echo "Invalid build: $build" >&2; exit 1; }
+          [[ "$channel" == "beta" || "$channel" == "stable" ]] || { echo "Invalid channel: $channel" >&2; exit 1; }
+          [[ "$ios_dist" == "internal" || "$ios_dist" == "external" || "$ios_dist" == "both" || "$ios_dist" == "none" ]] || { echo "Invalid ios_distribution: $ios_dist" >&2; exit 1; }
+
+          {
+            echo "version=$version"
+            echo "build=$build"
+            echo "channel=$channel"
+            echo "ios_distribution=$ios_dist"
+            echo "release_tag=$release_tag"
+            echo "skip_ios=${IN_SKIP_IOS:-false}"
+            echo "skip_android=${IN_SKIP_ANDROID:-false}"
+          } >> "$GITHUB_OUTPUT"
+
+  android:
+    needs: resolve
+    if: needs.resolve.outputs.skip_android != 'true'
+    runs-on: macos-26
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: anomalyco/blood/.github/actions/setup-blood@5e39bf1df33b6f948a10ad29dc8060682bf0233d # v0.0.26
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Ensure Android SDK & NDK for arm64-v8a release build
+        run: |
+          set -euo pipefail
+          sdk="${ANDROID_HOME:-$HOME/Library/Android/sdk}"
+          if [ ! -d "$sdk/platforms" ] || [ ! -d "$sdk/build-tools" ]; then
+            sdkmanager --sdk_root="$sdk" "platforms;android-35" "build-tools;35.0.0" >/dev/null
+          fi
+          ndk="${ANDROID_NDK_HOME:-}"
+          if [ -z "$ndk" ] || [ ! -d "$ndk/toolchains/llvm/prebuilt/darwin-x86_64/bin" ]; then
+            ndk=$(ls -d "$sdk"/ndk/* 2>/dev/null | sort -V | tail -1 || true)
+          fi
+          if [ -z "$ndk" ] || [ ! -d "$ndk/toolchains/llvm/prebuilt/darwin-x86_64/bin" ]; then
+            yes | sdkmanager --sdk_root="$sdk" --licenses >/dev/null || true
+            sdkmanager --sdk_root="$sdk" "ndk;27.2.12479018" >/dev/null
+            ndk="$sdk/ndk/27.2.12479018"
+          fi
+          echo "ANDROID_HOME=$sdk" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_HOME=$ndk" >> "$GITHUB_ENV"
+      - name: Build, release-sign, and verify Android arm64-v8a APK
+        env:
+          MOBILE_VERSION: ${{ needs.resolve.outputs.version }}
+          MOBILE_BUILD: ${{ needs.resolve.outputs.build }}
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          umask 077
+          : "${KEYSTORE_B64:?}" "${ANDROID_KEY_ALIAS:?}" "${ANDROID_KEYSTORE_PASSWORD:?}" "${ANDROID_KEY_PASSWORD:?}"
+          ks_file=$(mktemp "$RUNNER_TEMP/tandem-android-release.XXXXXX.jks")
+          trap 'rm -f "$ks_file"' EXIT
+          printf '%s' "$KEYSTORE_B64" | base64 -D > "$ks_file"
+          unset KEYSTORE_B64
+          export ANDROID_KEYSTORE="$ks_file"
+          apk=$(sh scripts/mobile.sh package-android)
+          ls -lh "$apk" "${apk}.sha256"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Tandem-Android-arm64
+          path: |
+            build/Tandem-${{ needs.resolve.outputs.version }}-android-arm64.apk
+            build/Tandem-${{ needs.resolve.outputs.version }}-android-arm64.apk.sha256
+          if-no-files-found: error
+          retention-days: 14
+
+  ios:
+    needs: resolve
+    if: needs.resolve.outputs.skip_ios != 'true' && needs.resolve.outputs.ios_distribution != 'none'
+    concurrency:
+      group: tandem-ios-testflight
+      cancel-in-progress: false
+    runs-on: macos-26
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: anomalyco/blood/.github/actions/setup-blood@5e39bf1df33b6f948a10ad29dc8060682bf0233d # v0.0.26
+      - name: Build and sign iOS .ipa (main app + tunnel.appex)
+        env:
+          MOBILE_VERSION: ${{ needs.resolve.outputs.version }}
+          MOBILE_BUILD: ${{ needs.resolve.outputs.build }}
+          VEIN_TEAM: '6W97S9B7CZ'
+          IOS_CERT_B64: ${{ secrets.IOS_DISTRIBUTION_CERTIFICATE_BASE64 }}
+          IOS_CERT_PASSWORD: ${{ secrets.IOS_DISTRIBUTION_CERTIFICATE_PASSWORD }}
+          IOS_APP_PROFILE_B64: ${{ secrets.IOS_PROVISIONING_PROFILE_BASE64 }}
+          IOS_TUNNEL_PROFILE_B64: ${{ secrets.IOS_TUNNEL_PROVISIONING_PROFILE_BASE64 }}
+        run: |
+          set -euo pipefail
+          umask 077
+          : "${IOS_CERT_B64:?}" "${IOS_CERT_PASSWORD:?}" "${IOS_APP_PROFILE_B64:?}" "${IOS_TUNNEL_PROFILE_B64:?}"
+          signing=$(mktemp -d "$RUNNER_TEMP/tandem-ios-signing.XXXXXX")
+          keychain="$signing/build.keychain-db"
+          profiles="$signing/profiles"
+          mkdir -p "$profiles" "$HOME/Library/MobileDevice/Provisioning Profiles"
+          trap 'security delete-keychain "$keychain" >/dev/null 2>&1 || true; rm -rf "$signing"' EXIT
+
+          pw=$(openssl rand -hex 32)
+          printf '%s' "$IOS_CERT_B64" | base64 -D > "$signing/distribution.p12"
+          printf '%s' "$IOS_APP_PROFILE_B64" | base64 -D > "$profiles/tandem-app.mobileprovision"
+          printf '%s' "$IOS_TUNNEL_PROFILE_B64" | base64 -D > "$profiles/tandem-tunnel.mobileprovision"
+          cp "$profiles"/*.mobileprovision "$HOME/Library/MobileDevice/Provisioning Profiles/"
+
+          security create-keychain -p "$pw" "$keychain"
+          security set-keychain-settings -lut 3600 "$keychain"
+          security unlock-keychain -p "$pw" "$keychain"
+          security import "$signing/distribution.p12" -k "$keychain" -P "$IOS_CERT_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$pw" "$keychain" >/dev/null
+          security list-keychains -d user -s "$keychain" "$HOME/Library/Keychains/login.keychain-db"
+
+          identity=$(security find-identity -v -p codesigning "$keychain" | awk '/Apple Distribution:/{print $2; exit}')
+          [[ "$identity" =~ ^[0-9A-F]{40}$ ]]
+          unset IOS_CERT_B64 IOS_CERT_PASSWORD IOS_APP_PROFILE_B64 IOS_TUNNEL_PROFILE_B64 pw
+
+          export VEIN_IOS_IDENTITY="$identity"
+          export VEIN_PROFILE="$profiles"
+          ipa=$(sh scripts/mobile.sh package-ios | tail -1)
+          [ -f "$ipa" ]
+          cp "$ipa" "$RUNNER_TEMP/Tandem.ipa"
+          unzip -tq "$RUNNER_TEMP/Tandem.ipa"
+      - name: Upload iOS .ipa to App Store Connect / TestFlight
+        env:
+          APP_STORE_CONNECT_KEY_ID: ${{ secrets.APP_STORE_CONNECT_KEY_ID }}
+          APP_STORE_CONNECT_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
+          APP_STORE_CONNECT_PRIVATE_KEY_BASE64: ${{ secrets.APP_STORE_CONNECT_PRIVATE_KEY_BASE64 }}
+        run: |
+          set -euo pipefail
+          umask 077
+          : "${APP_STORE_CONNECT_KEY_ID:?}" "${APP_STORE_CONNECT_ISSUER_ID:?}" "${APP_STORE_CONNECT_PRIVATE_KEY_BASE64:?}"
+          asc_dir=$(mktemp -d "$RUNNER_TEMP/tandem-asc.XXXXXX")
+          key="$asc_dir/AuthKey.p8"
+          trap 'rm -rf "$asc_dir"' EXIT
+          printf '%s' "$APP_STORE_CONNECT_PRIVATE_KEY_BASE64" | base64 -D > "$key"
+          for attempt in 1 2 3; do
+            if xcrun altool --upload-app --type ios --file "$RUNNER_TEMP/Tandem.ipa" \
+              --api-key "$APP_STORE_CONNECT_KEY_ID" --api-issuer "$APP_STORE_CONNECT_ISSUER_ID" --p8-file-path "$key"; then
+              exit 0
+            fi
+            if [[ "$attempt" -eq 3 ]]; then exit 1; fi
+            echo "TestFlight upload attempt $attempt failed; retrying in 15s..." >&2
+            sleep 15
+          done
+
+  distribute-ios:
+    needs: [resolve, ios]
+    runs-on: ubuntu-latest
+    timeout-minutes: 65
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Distribute TestFlight build (${{ needs.resolve.outputs.ios_distribution }})
+        env:
+          APP_STORE_CONNECT_KEY_ID: ${{ secrets.APP_STORE_CONNECT_KEY_ID }}
+          APP_STORE_CONNECT_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
+          APP_STORE_CONNECT_PRIVATE_KEY_BASE64: ${{ secrets.APP_STORE_CONNECT_PRIVATE_KEY_BASE64 }}
+          TESTFLIGHT_DISTRIBUTION: ${{ needs.resolve.outputs.ios_distribution }}
+          TESTFLIGHT_BUNDLE_ID: dev.yee94.tandem.mobile
+          TESTFLIGHT_VERSION: ${{ needs.resolve.outputs.version }}
+          TESTFLIGHT_BUILD_NUMBER: ${{ needs.resolve.outputs.build }}
+          TESTFLIGHT_INTERNAL_BETA_GROUP_ID: ${{ vars.TANDEM_TESTFLIGHT_INTERNAL_BETA_GROUP_ID }}
+          TESTFLIGHT_EXTERNAL_BETA_GROUP_ID: ${{ vars.TANDEM_TESTFLIGHT_EXTERNAL_BETA_GROUP_ID }}
+          TESTFLIGHT_PUBLIC_URL: ${{ vars.TANDEM_IOS_TESTFLIGHT_PUBLIC_URL || 'https://testflight.apple.com/join/3tHM4kr7' }}
+        run: |
+          set -euo pipefail
+          umask 077
+          asc_dir=$(mktemp -d "$RUNNER_TEMP/tandem-asc.XXXXXX")
+          export APP_STORE_CONNECT_PRIVATE_KEY_PATH="$asc_dir/AuthKey.p8"
+          trap 'rm -rf "$asc_dir"' EXIT
+          printf '%s' "$APP_STORE_CONNECT_PRIVATE_KEY_BASE64" | base64 --decode > "$APP_STORE_CONNECT_PRIVATE_KEY_PATH"
+          unset APP_STORE_CONNECT_PRIVATE_KEY_BASE64
+          node scripts/publish-testflight.mjs
+
+  publish-manifest:
+    needs: [resolve, android]
+    if: needs.resolve.outputs.skip_android != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: actions/download-artifact@v4
+        with:
+          name: Tandem-Android-arm64
+          path: build
+      - name: Generate and publish mobile-manifest.tsv + Android arm64 APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MOBILE_VERSION: ${{ needs.resolve.outputs.version }}
+          MOBILE_BUILD: ${{ needs.resolve.outputs.build }}
+          MOBILE_CHANNEL: ${{ needs.resolve.outputs.channel }}
+          RELEASE_TAG: ${{ needs.resolve.outputs.release_tag }}
+          IOS_DIST: ${{ needs.resolve.outputs.ios_distribution }}
+          MOBILE_IOS_URL: ${{ vars.TANDEM_IOS_TESTFLIGHT_PUBLIC_URL || 'https://testflight.apple.com/join/3tHM4kr7' }}
+        run: |
+          set -euo pipefail
+          apk_name="Tandem-${MOBILE_VERSION}-android-arm64.apk"
+          apk_path="build/${apk_name}"
+          sha_path="${apk_path}.sha256"
+          test -f "$apk_path" && test -f "$sha_path"
+
+          if [[ "$MOBILE_CHANNEL" == "beta" ]]; then
+            android_url="https://github.com/${GITHUB_REPOSITORY}/releases/download/mobile-beta-latest/${apk_name}"
+          else
+            android_url="https://github.com/${GITHUB_REPOSITORY}/releases/download/${RELEASE_TAG}/${apk_name}"
+          fi
+
+          MOBILE_ANDROID_URL="$android_url" \
+          MOBILE_ANDROID_SHA256_FILE="$sha_path" \
+          MOBILE_MANIFEST_OUT="build/mobile-manifest.tsv" \
+          MOBILE_NOTES="Tandem Mobile v${MOBILE_VERSION} (build ${MOBILE_BUILD}, iOS: ${IOS_DIST}, Android: arm64-v8a)" \
+            node scripts/write-mobile-manifest.mjs
+
+          if [[ "$MOBILE_CHANNEL" == "beta" ]]; then
+            # 1. Versioned beta prerelease
+            if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+              gh release upload "$RELEASE_TAG" "$apk_path" "$sha_path" build/mobile-manifest.tsv --clobber
+            else
+              gh release create "$RELEASE_TAG" --target "$GITHUB_SHA" --prerelease --latest=false \
+                --title "Tandem Mobile Beta v${MOBILE_VERSION}" \
+                --notes "Tandem Mobile Beta v${MOBILE_VERSION} (build ${MOBILE_BUILD}). Android arm64-v8a APK + iOS TestFlight (${IOS_DIST})." \
+                "$apk_path" "$sha_path" build/mobile-manifest.tsv
+            fi
+            # 2. Rolling mobile-beta-latest release for in-app Beta channel auto-updates
+            if gh release view "mobile-beta-latest" >/dev/null 2>&1; then
+              gh release edit "mobile-beta-latest" --target "$GITHUB_SHA" \
+                --title "Tandem Mobile Beta Latest (v${MOBILE_VERSION})" \
+                --notes "Latest mobile beta feed: v${MOBILE_VERSION} (build ${MOBILE_BUILD})."
+              gh release upload "mobile-beta-latest" "$apk_path" "$sha_path" build/mobile-manifest.tsv --clobber
+            else
+              gh release create "mobile-beta-latest" --target "$GITHUB_SHA" --prerelease --latest=false \
+                --title "Tandem Mobile Beta Latest (v${MOBILE_VERSION})" \
+                --notes "Latest mobile beta feed: v${MOBILE_VERSION} (build ${MOBILE_BUILD})." \
+                "$apk_path" "$sha_path" build/mobile-manifest.tsv
+            fi
+          else
+            # Stable release attaches directly to the v<version> release (served by /releases/latest/download/mobile-manifest.tsv)
+            if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+              gh release upload "$RELEASE_TAG" "$apk_path" "$sha_path" build/mobile-manifest.tsv --clobber
+            else
+              gh release create "$RELEASE_TAG" --target "$GITHUB_SHA" --generate-notes \
+                --title "Tandem ${RELEASE_TAG}" \
+                "$apk_path" "$sha_path" build/mobile-manifest.tsv
+            fi
+          fi
