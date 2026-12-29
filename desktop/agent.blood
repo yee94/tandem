@@ -5,7 +5,7 @@ priv fn agent_prompt(cli: str) -> str {
     "请通过这台电脑上已开启的 Tandem RPC 帮我管理设备和服务域名。\n先运行 '$path' rpc call rpc.info 查看可用方法。将 rpc.info 换成方法名，参数作为一个 JSON 对象传在最后。\n用 device.list 和 domain.list 确认目标，只执行我指定的操作。配对前让我核对核验码，写入后回读验证。\n完整 Skill 见 https://github.com/yee94/tandem/blob/main/skills/tandem/SKILL.md"
 }
 
-priv fn agent_switch(mut v: ui.View<Msg>, enabled: bool, t: shadcn.Theme) {
+priv fn settings_switch(mut v: ui.View<Msg>, enabled: bool, t: shadcn.Theme, label: str, move event: Msg) {
     let track = v.style(ui.Style {
         bg: .Some(if enabled { t.primary } else { t.muted_foreground.scale_alpha(0.34) })
         radius: 11.0
@@ -13,8 +13,8 @@ priv fn agent_switch(mut v: ui.View<Msg>, enabled: bool, t: shadcn.Theme) {
         pad: ui.Insets.all(2.0)
     })
     v.row("toggle", ui.Box { w: .Fixed { pt: 36.0 }, h: .Fixed { pt: 22.0 }, style: track, align: .Center, justify: if enabled { .End } else { .Start } }) { mut v =>
-        v.on_click(.ToggleAgent)
-        v.describe_label("AI 操作")
+        v.on_click(move event)
+        v.describe_label(label)
         v.describe_switch(enabled)
         let thumb = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0xffffffu32, 1.0)), radius: 9.0, corners: .Rounded, shadow_blur: 2.0, shadow_dy: 1.0, shadow_alpha: 0.12 })
         v.rect("thumb", ui.Box { w: .Fixed { pt: 18.0 }, h: .Fixed { pt: 18.0 }, style: thumb })

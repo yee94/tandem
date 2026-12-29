@@ -1,0 +1,51 @@
+namespace tandem_ui
+
+test "startup ignores historical traffic and the next idle sample returns to zero" {
+    let a = "1 login direct 310 140 5 ok"
+    let b = "2 discover direct 424 120 20 ok"
+    let first = menu_sample(MenuMeter {}, [a.clone()], 1000000000)
+    assert first.up == 0 && first.down == 0
+    let second = menu_sample(first, [b.clone(), a.clone()], 3000000000)
+    assert second.up == 212 && second.down == 60
+    let idle = menu_sample(second, [b, a], 4000000000)
+    assert idle.up == 0 && idle.down == 0
+}
+
+test "menu counts only new requests, including duplicates, rotation and clear" {
+    let a = "1 login direct 310 140 5 ok"
+    let b = "2 discover proxy 424 0 20 failed"
+    assert menu_delta([a.clone()], [a.clone()]) == (0u64, 0u64)
+    assert menu_delta([a.clone()], [b.clone(), a.clone(), a.clone()]) == (734u64, 140u64)
+    assert menu_delta([a.clone()], []) == (0u64, 0u64)
+    assert menu_delta([], [b.clone()]) == (424u64, 0u64)
+    let full = Vec.filled<str>(128, a)
+    let next = full.clone()
+    next[0] = b
+    assert menu_delta(full, next) == (424u64, 0u64)
+}
+
+test "menu services exclude local and unpaired entries" {
+    let .Ok(peer) = parse_card(SAMPLE_PEER_CARD) else { assert false; return }
+    let .Ok(rows) = parse_domains("0123456789abcdef0123456789abcdef\tLocal\t$SAMPLE_LOCAL_CARD\t3000\tlocal.tandem\n1123456789abcdef0123456789abcdef\tWeb\t$SAMPLE_PEER_CARD\t5173\tweb.tandem") else { assert false; return }
+    assert paired_services(rows, []).is_empty()
+    let paired = paired_services(rows, [peer])
+    assert paired.len() == 1 && paired[0].service == "Web"
+}
+
+test "menu opens paired services on page one and the sidebar restores all domains" {
+    let s = AppState { nav: .Settings, account: .Some("studio"), pending: .None }
+    let cmds = ui.Cmds.new<Msg>()
+    if std.os.macos() {
+        reduce(mut s, .ToggleMenu, mut cmds)
+        assert !s.menu_enabled
+        reduce(mut s, .ToggleMenu, mut cmds)
+        assert s.menu_enabled
+    }
+    s.domains.search.set("old")
+    s.domains.page = 3
+    open_paired_services(mut s)
+    assert s.nav is .Domains && s.domains.paired_only
+    assert s.domains.page == 0 && s.domains.search.value.is_empty()
+    reduce(mut s, .SelectNav { tab: .Domains }, mut cmds)
+    assert !s.domains.paired_only
+}

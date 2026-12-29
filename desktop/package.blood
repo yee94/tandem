@@ -3,7 +3,8 @@ Package {
     entry: "tandem_ui.main"
     caps: [.Fs, .Process, .Env]
     ffi: Ffi {
-        symbols: ["ShellExecuteW"]
+        symbols: ["ShellExecuteW", "tandem_menu_enabled", "tandem_menu_set", "tandem_menu_clicked", "tandem_menu_rate"]
+        macos: Link { c_sources: ["menu.m"] }
         windows: Link { libs: ["shell32"], ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"] }
     }
     deps: [
