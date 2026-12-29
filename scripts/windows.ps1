@@ -46,7 +46,7 @@ try {
     if ($denied.ExitCode -ne 1 -or (Get-Item "$stage/out.txt").Length) { throw 'Expected rejection of a non-private identity' }
     Move-Item "$stage/$name" "build/$name" -Force
     $hash = (Get-FileHash "build/$name" -Algorithm SHA256).Hash.ToLowerInvariant()
-    "$hash  $name" | Set-Content "build/$name.sha256" -Encoding ascii
+    "$hash  $name`n" | Set-Content "build/$name.sha256" -Encoding ascii -NoNewline
 } finally {
     $env:LOCALAPPDATA = $originalLocal
     $env:BLOOD_CPU = $originalCpu
