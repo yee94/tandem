@@ -1,6 +1,29 @@
 /// Tandem 桌面端单元测试：覆盖卡校验、登录参数校验、相邻 CLI 绝对路径与参数数组调用、状态机以及无头 UI 渲染。
 namespace tandem_ui
 
+test "sidebar switches never queue synchronous CLI work" {
+    let s = AppState { account: .Some("studio"), pending: .None }
+    let cmds = ui.Cmds.new<Msg>()
+    for tab in [NavTab.Domains, NavTab.Traffic, NavTab.Settings, NavTab.Identity, NavTab.Devices] {
+        reduce(mut s, .SelectNav { tab }, mut cmds)
+        assert s.nav == tab && s.pending is .None
+        if tab is .Devices | .Identity { assert s.loading.is_none() } else { assert s.loading == .Some(tab) }
+    }
+}
+
+test "only the visible tab accepts snapshots and ends loading on errors" {
+    let s = AppState { nav: .Domains, loading: .Some(.Domains), pending: .None }
+    provide { std.sys.Clock.Fixed } {
+        finish_tab(mut s, .Traffic, .Ok("bad"))
+        assert s.loading == .Some(NavTab.Domains) && s.traffic.problem.is_empty()
+        finish_tab(mut s, .Domains, .Ok("@root\tteam.test\n\n"))
+        assert s.loading.is_none() && s.domains.zone == "team.test" && s.domains.problem.is_empty()
+        s.loading = .Some(.Domains)
+        finish_tab(mut s, .Domains, .Ok("@root\tother.test\nbad"))
+        assert s.loading.is_none() && s.domains.zone == "team.test" && !s.domains.problem.is_empty()
+    }
+}
+
 priv const SAMPLE_LOCAL_KEY: str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 priv const SAMPLE_PEER_KEY: str = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"
 priv const SAMPLE_SERVER_PIN: str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"

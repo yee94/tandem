@@ -72,7 +72,7 @@ test "settings stays at the bottom of the sidebar and opens at both window sizes
         let .Some(rect) = scene.rect_of(button) else { assert false; return }
         assert rect.y + rect.h == height - 10.0
         scene.input_with(mut s, .Activate { id: button }, draw_app, workspace_input)
-        assert s.nav is .Settings && s.pending is .LoadSettings
+        assert s.nav is .Settings && s.loading == .Some(NavTab.Settings)
     }
 }
 
@@ -126,9 +126,13 @@ test "traffic has honest empty filters, timestamps, rates and explicit clear con
 
 test "traffic panel separates four device paths from control traffic and legacy rows" {
     let parsed = provide { TrafficClock } {
-        parse_traffic("123 transfer direct 1 2 100 ok\n124 transfer udp 123 456 1000000 ok\n125 transfer lan 3 4 200 ok\n126 transfer relay 5 6 300 ok\n127 transfer ipv6 7 8 400 ok\n128 discover lan 10 10 500 ok")
+        parse_traffic("123 transfer direct 1 2 100 ok\n124 transfer udp 123 456 1000000 ok mac.tandem:3000 192.0.2.1:8082\n125 transfer lan 3 4 200 ok mac.tandem:local:80\n126 transfer relay 5 6 300 ok mac.tandem 192.0.2.2:8082\n127 transfer ipv6 7 8 400 ok mac.tandem:443 [fd42::1]:3000\n128 discover lan 10 10 500 ok https://example.org 192.0.2.3")
     }
     let .Some(rows) = parsed else { assert false; return }
     assert rows[5].route == "control" && route_title(rows[0].route) == "—"
+    assert rows[0].address.is_empty() && rows[1].address.starts_with("mac.tandem:3000")
+    assert rows[2].address == "mac.tandem → 本机:80"
+    assert rows[3].address.contains("中继 192.0.2.2:8082") && rows[4].address.contains("[fd42::1]:3000")
+    assert rows[5].address.contains("https://example.org") && rows[5].address.contains("192.0.2.3")
     check_route_filters(rows)
 }

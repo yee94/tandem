@@ -45,7 +45,12 @@ pub struct ServerSettings {
 priv fn load_settings(mut s: AppState) needs { std.sys.Process } {
     s.server = ServerSettings {}
     let .Some(path) = s.cli_path else { return }
-    match run_cli_action(path, "读取服务器配置", ["settings"], CLI_TIMEOUT_NS) {
+    apply_settings(mut s, run_cli_action(path, "读取服务器配置", ["settings"], CLI_TIMEOUT_NS))
+}
+
+priv fn apply_settings(mut s: AppState, move result: std.Result<str, CliError>) {
+    s.server = ServerSettings {}
+    match move result {
         .Ok(raw) => {
             let items = split_ascii_tokens(raw)
             if items.len() == 2 && items[1].len() == 64 {
@@ -107,7 +112,9 @@ priv fn draw_settings(s: AppState, t: shadcn.Theme, sc: SemanticColors, mut v: u
                         shadcn.para(mut v, "label", "账号认证与设备发现", t, 16.0, ui.FACE_SEMIBOLD, t.foreground)
                         shadcn.button(mut v, "copy", if s.server.copied { "已复制" } else { "复制服务器信息" }, shadcn.ButtonProps { variant: .Ghost, size: .Sm, icon: "doc.on.doc", disabled: items.len() != 2 }, t, .CopyServer)
                     }
-                    if items.len() == 2 {
+                    if s.loading.is_some() && items.is_empty() {
+                        shadcn.text(mut v, "loading", "正在读取服务器信息…", t, 13.0, ui.FACE_REGULAR, t.muted_foreground)
+                    } else if items.len() == 2 {
                         for (title, value) in [("服务器地址", items[0].clone()), ("公钥指纹", short_fingerprint(items[1])), ("当前账号", (s.account ?? "").clone())] {
                             v.row(title, ui.Box { h: .Hug, gap: 12.0, align: .Center }) { mut v =>
                                 let st = v.style(ui.Style { font: t.font(13.0, ui.FACE_MEDIUM), color: .Some(t.muted_foreground) })

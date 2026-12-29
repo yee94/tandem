@@ -48,7 +48,7 @@ limit_req_zone $binary_remote_addr zone=tandem:10m rate=10r/s;
 # 放入对应的 HTTPS server 块
 location = /account {
     limit_except POST { deny all; }
-    client_max_body_size 768;
+    client_max_body_size 2m;
     client_body_timeout 5s;
     limit_req zone=tandem burst=20 nodelay;
     proxy_read_timeout 5s;
@@ -139,6 +139,12 @@ tandem link up --udp
 使用 Compose 开启 UDP 时，将 [compose.udp.yaml](relay/compose.udp.yaml) 放在 `compose.yaml` 旁，执行 `docker compose -f compose.yaml -f compose.udp.yaml --profile transport up -d relay link`，并放行 `8082/UDP`。恢复默认时只使用 `compose.yaml` 重新启动服务。
 
 ### 设备域名与访问
+
+**域名同步**　先升级账号服务和反向代理，再升级客户端。新版只读取账号配置，不导入旧版的本机根域名和别名。在「域名分配」粘贴完整账号登录信息，或通过标准输入运行 `tandem domain unlock < "$PRIVATE_LOGIN_FILE"`。在一台机器上重新分配即可。退出登录会清除本机密钥和缓存，保留账号端配置。
+
+客户端从登录密钥派生专用密钥，用设备公钥封装后保存在本机。根域名和别名一起使用 XChaCha20-Poly1305 加密，认证信息绑定服务器公钥、账号和版本。服务端能看到账号、设备、版本、密文大小和时间，无法读取域名配置。`link up` 约每 15 秒检查更新，域名命令主动同步。写入冲突时重新读取再操作。服务不可用时无法提交修改。
+
+**重置登录密钥**　保留一台可信、已启用同步的设备，重置后先在该设备上使用新登录信息执行 `tandem domain unlock`，再更新其他设备。它会用旧密钥解密并用新密钥重新加密。若所有设备都已丢失旧密钥且没有原登录信息，服务端无法恢复旧密文。移除设备会禁止后续同步，无法远程清除其已有数据。
 
 设备使用同一账号登录后，Tandem 自动分配 `主机名.tandem`，名称不区分大小写。同账号内重名会拒绝登记。需要另取设备名时，在登录及之后的命令中使用相同的 `TANDEM_HOSTNAME`。升级时请一起更新账号服务、协调服务和客户端。已有设备继续使用原身份，旧邀请与本地设备清单不再决定访问权限。
 
@@ -239,7 +245,7 @@ URL='https://auth.example.com/account'
 
 将站点的 `/account` 映射到 `authority.cgi`，为 CGI 显式设置上一步数据目录的**绝对路径**。管理命令和 CGI 应使用同一个账号、同一个目录。数据目录放在站点根目录之外，权限为 `0700`，文件为 `0600`。只允许执行 `authority.cgi`，禁止通过网站访问 `tandem`、数据文件和目录列表。
 
-站点应验证 HTTPS 配置，限制为 POST，正文最多 768 字节，配置请求超时和限流。保留请求体、`CONTENT_LENGTH` 和 `REQUEST_METHOD`，将 CGI 的 `Status` 作为 HTTP 响应状态。关闭请求正文记录。客户端与服务器时钟相差不能超过 30 秒。
+站点应验证 HTTPS 配置，限制为 POST，正文最多 2 MiB，配置请求超时和限流。保留请求体、`CONTENT_LENGTH` 和 `REQUEST_METHOD`，将 CGI 的 `Status` 作为 HTTP 响应状态。关闭请求正文记录。客户端与服务器时钟相差不能超过 30 秒。
 
 ### 4. 创建账号
 

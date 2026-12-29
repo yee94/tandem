@@ -46,7 +46,7 @@ test "quick access copies the HTTP URL and opens it in the default browser" {
     }
 }
 
-test "device access lists only that device across pages and opens its saved service with rewrite settings" {
+test "device access opens only the selected device service in the default browser" {
     let s = AppState { account: .Some("studio"), pending: .None, nav: .Devices }
     let cmds = ui.Cmds.new<Msg>()
     finish_discovery(mut s,parse_directory("ready $SAMPLE_PEER_CARD"))
@@ -64,15 +64,13 @@ test "device access lists only that device across pages and opens its saved serv
     let list = ui.key("root").child("access").child("center").child("content").child("body").child("services").child("list")
     assert scene.rect_of(list.child(other)).is_none()
     assert scene.rect_of(list.child(id).child("port")).is_some()
-    update_link(mut s,.EditService(other.clone()))
-    assert s.modal is .Access { .. }
+    assert scene.rect_of(list.child(id).child("open")).is_some()
+    update_link(mut s,.OpenService(other.clone()))
+    assert s.modal is .Access { .. } && take_pending(mut s) is .None
     scene.input_with(mut s,.Activate { id: list.child(id) },draw_app,workspace_input)
-    assert s.nav is .Domains && s.modal is .DomainDrawer
-    let d = s.domains.draft
-    assert d.id == id && d.name.value == "preview" && d.service.value == "网页预览"
-    assert d.url.value == "http://127.0.0.1:5173" && d.device == .Some(s.peers[0].clone())
-    assert d.advanced && d.match_path.value == "/api" && d.replace_path.value == "/v1" && !d.keep_query
-    assert s.domains.search.value.is_empty() && s.domains.page == 0
+    assert take_pending(mut s) == .OpenBrowser { url: "http://preview.tandem/" }
+    assert s.nav is .Devices && s.modal is .None
+    assert s.domains.search.value == "unrelated" && s.domains.page == 2
 }
 
 test "assign from access selects the target and only uses its own mapped port" {

@@ -72,9 +72,10 @@ priv fn session_for(root: str, target: str, sending: bool, mut sk: [u8]) -> Peer
     let pk = Vec.filled<u8>(32, 0)
     if Sodium.derive(mut pk, mut sk, seed) != 0 { fail refused() }
     let mine = local_card(pk)?
-    let peer = if valid_card(target) { target.clone() } else { resolve_machine(authorize(root, mine, sk, "discover", "-")?, target, domain_config(root)?.zone)? }
+    let zone = if valid_card(target) { (domain_config(root) ?? DomainConfig {}).zone } else { sync_domains(root,mine,sk)?.zone }
+    let peer = if valid_card(target) { target.clone() } else { resolve_machine(authorize(root, mine, sk, "discover", "-")?, target, zone)? }
     if check_code(mine, peer).is_none() { fail refused() }
-    PeerSession { root: root.clone(), mine, peer: peer.clone(), pin: server.pin, account: server.expected, sending }
+    PeerSession { root: root.clone(), mine, peer: peer.clone(), pin: server.pin, account: server.expected, sending, zone }
 }
 
 priv fn bridge_ready(fd: std.os.Fd, until: u64) needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
@@ -164,7 +165,7 @@ priv fn transfer(args: Vec<str>) -> u8 needs { Windows, std.sys.Env, std.sys.Fs,
     let fd = if sending { connect_sender(s, sk, candidates, fallback, mut selected, mut relayed)? }
         else { connect_receiver(s, sk, candidates[0], fallback, mut relayed)? }
     defer std.sys.Net.close_quiet(move fd)
-    finish_stream(fd, fd, s, sk, if relayed { "relay" } else { manual_route(selected) })?
+    finish_stream(fd, fd, s, sk, if relayed { "relay" } else { manual_route(selected) }, if relayed { (fallback ?? selected).text() } else if sending { selected.text() } else { "" })?
 }
 
 priv fn start_stream(s: PeerSession, sk: [u8], candidates: Vec<std.sys.SocketAddr>, fallback: Option<std.sys.SocketAddr>, app: std.os.Fd) -> u8 needs { Windows, std.sys.Fs, std.sys.Clock, std.sys.Process, Sodium, std.sys.Net, std.sys.Poll, std.sys.Stdio } fails { std.sys.IoError } {
@@ -172,26 +173,40 @@ priv fn start_stream(s: PeerSession, sk: [u8], candidates: Vec<std.sys.SocketAdd
     let selected = candidates[0]
     let fd = connect_sender(s, sk, candidates, fallback, mut selected, mut relayed)?
     defer std.sys.Net.close_quiet(move fd)
-    finish_stream(fd, app, s, sk, if relayed { "relay" } else { manual_route(selected) })?
+    finish_stream(fd, app, s, sk, if relayed { "relay" } else { manual_route(selected) }, if relayed { (fallback ?? selected).text() } else { selected.text() })?
 }
 
-priv fn finish_stream(fd: std.os.Fd, app: std.os.Fd, s: PeerSession, sk: [u8], route: str) -> u8 needs { Windows, std.sys.Fs, std.sys.Clock, std.sys.Process, Sodium, std.sys.Net, std.sys.Poll, std.sys.Stdio } fails { std.sys.IoError } {
+priv fn finish_stream(fd: std.os.Fd, app: std.os.Fd, s: PeerSession, sk: [u8], route: str, remote: str) -> u8 needs { Windows, std.sys.Fs, std.sys.Clock, std.sys.Process, Sodium, std.sys.Net, std.sys.Poll, std.sys.Stdio } fails { std.sys.IoError } {
     let start = std.perf.now_ns()
     let sample = exchange(fd, app, s, sk)?
     sample.route = route.clone()
+    sample.remote = remote.clone()
     let total = sample.up + sample.down
     let micros = (std.perf.now_ns() - start) / 1000
     std.sys.Stdio.eprintln("route=$route bytes=$total us=$micros")
-    if (try log_stream(s, sample, micros)).is_err() { std.sys.Stdio.eprintln("未能保存传输统计。") }
+    if (try log_stream(s, [move sample], micros)).is_err() { std.sys.Stdio.eprintln("未能保存传输统计。") }
     0
 }
 
-priv fn log_stream(s: PeerSession, sample: Transfer, micros: u64) needs { Windows, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+priv fn stream_rows(s: PeerSession, samples: Vec<Transfer>, at: i64, micros: u64) -> Vec<str> {
+    let rows = Vec.new<str>()
+    let domain = machine_domain(s.peer, s.zone)
+    for sample in samples {
+        if rows.len() == 128 { break }
+        let row = sample.clone()
+        let port = if sample.port != 0 { "${sample.port}" } else if s.service == "host-v1" { "" } else { s.service.clone() }
+        row.address = if port.is_empty() { domain.clone() } else if s.sending { "$domain:$port" } else { "$domain:local:$port" }
+        rows.push(traffic_line("transfer", at, row, micros, true))
+    }
+    move rows
+}
+
+priv fn log_stream(s: PeerSession, samples: Vec<Transfer>, micros: u64) needs { Windows, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
     let lock = lock_store(s.root)?
     defer { std.sys.Fs.close(move lock) ?? () }
     let config = login_config(s.root)?
     if s.account == config.expected && s.pin == config.pin {
-        record_transfer(s.root, "transfer", std.sys.Clock.wall().ns, sample, micros, true)?
+        save_traffic(s.root, stream_rows(s, samples, std.sys.Clock.wall().ns, micros))?
     }
 }
 

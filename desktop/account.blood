@@ -71,7 +71,7 @@ priv fn scan_devices(move job: Option<std.sys.IoChild>, mut buffer: std.bytes.By
         s.scan_due = false
         buffer.clear()
         let .Some(path) = s.cli_path else { return .None }
-        let .Ok(cmd) = build_cli_command(path, ["discover"], 7_000_000_000) else { return .None }
+        let .Ok(cmd) = build_cli_command(path, ["domain", "directory"], 7_000_000_000) else { return .None }
         let opts = std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .Null, own_group: true, reset_sigpipe: true }
         let spawned: std.Result<std.sys.IoChild, std.sys.IoError> = try std.sys.spawn_io(cmd, opts)
         let .Ok(child) = move spawned else { finish_discovery(mut s, .None); return .None }
@@ -86,11 +86,16 @@ priv fn scan_devices(move job: Option<std.sys.IoChild>, mut buffer: std.bytes.By
         }
         std.sys.IoError { .. } => { child.abort(); finish_discovery(mut s, .None); return .None }
     }
-    if n > 0 && buffer.len() <= 65536 { return .Some(move child) }
+    if n > 0 && buffer.len() <= 1114112 { return .Some(move child) }
     let out: Option<std.sys.Output> = try child.close()
-    if out is .Some(done) && done.status == (.Code { code: 0 }) && buffer.len() <= 65536 {
+    if out is .Some(done) && done.status == (.Code { code: 0 }) && buffer.len() <= 1114112 {
         let text = buffer.to_str() ?? "!"
-        finish_discovery(mut s, parse_directory("$text${done.stdout}"))
+        let parts = "$text${done.stdout}".split("\n@root\t")
+        finish_discovery(mut s, parse_directory(parts[0]))
+        if parts.len() == 2 && s.domains.problem.is_empty() {
+            let rows = parse_snapshot(mut s.domains, "@root\t${parts[1]}")
+            apply_domains(mut s, "list", move rows)
+        }
     } else { finish_discovery(mut s, .None) }
     .None
 }

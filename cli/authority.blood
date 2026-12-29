@@ -76,8 +76,9 @@ priv fn admin(args: Vec<str>) -> u8 needs { Windows, std.sys.Env, std.sys.Stdio,
 // Signed replies cover the complete request,
 // including authority, device, target, purpose, timestamp and 256-bit random challenge.
 priv fn decide(rows: Vec<str>, pin: str, request: str, now: i64) -> Option<str> needs { Sodium } {
-    if request.len() > 768 { return .None }
+    if request.len() > DOMAIN_REQUEST { return .None }
     let f = request.split("|")
+    if request.len() + 48 > 768 && !(f.get_cloned(3) ?? "").starts_with("putdomains:") { return .None }
     if f.len() != 8 || f[0] != "TQ1" || f[1] != pin || !valid_card(f[2]) || f[5].len() != 64 { return .None }
     if (std.enc.hex_decode_vec(f[5]) ?? []).len() != 32 { return .None }
     let when = std.num.parse_i64(f[6]) ?? 0
@@ -99,7 +100,9 @@ priv fn decide(rows: Vec<str>, pin: str, request: str, now: i64) -> Option<str> 
     }
     let .Some(account) = owner(rows, f[2]) else { return .None }
     if f[3] != "login" && (scope.len() != 2 || scope[1] != account) { return .None }
-    if f[3] == "login" || scope[0] == "discover" {
+    if scope[0] == "domains" || scope[0] == "putdomains" {
+        if !valid_snapshot(f[4], scope[0] == "putdomains") { return .None }
+    } else if f[3] == "login" || scope[0] == "discover" {
         if f[4] != "-" { return .None }
     } else {
         if scope[0] != "desktop" && scope[0] != "check" && scope[0] != "relay" { return .None }
@@ -135,7 +138,8 @@ priv fn answer(root: str, ciphertext: [u8]) -> str needs { Windows, std.sys.Fs, 
             std.sys.write_text("$root/accounts", std.text.join(kept, "\n"))?
         }
         "left"
-    } else if intent.op == "discover" { directory(rows, intent) }
+    } else if intent.op == "domains" || intent.op == "putdomains" { domain_exchange(root, intent)? }
+    else if intent.op == "discover" { directory(rows, intent) }
     else if intent.op == "login" || intent.op == "check" { "ok" } else { "ready" }
     let response = signed(sk, "TA1|$account|$state|$request")?
     let fields = response.split("|")
@@ -146,7 +150,7 @@ priv fn cgi_query() -> str needs { Windows, std.sys.Fs, std.sys.Stdio, std.sys.E
     if (std.sys.Env.var("REQUEST_METHOD") ?? "") != "POST" { fail refused() }
     let .Some(root) = std.sys.Env.var("TANDEM_SERVER_DIR") else { fail refused() }
     let size = std.num.parse_u64(std.sys.Env.var("CONTENT_LENGTH") ?? "") ?? 0
-    if size < 1 || size > 768 { fail refused() }
+    if size < 1 || size > DOMAIN_REQUEST { fail refused() }
     let data = std.bytes.Bytes.with_capacity(size)
     while data.len() < size {
         let n = size - data.len()

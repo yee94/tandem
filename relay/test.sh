@@ -40,7 +40,7 @@ ready() {
 start
 test "$(docker exec "$name" id -u)" != 0
 test "$(curl -qs -o /dev/null -w '%{http_code}' "$url")" = 403
-test "$(curl -qs -o /dev/null -w '%{http_code}' -d "$(printf '%0769d' 1)" "$url")" = 413
+test "$(dd if=/dev/zero bs=2097153 count=1 2>/dev/null | curl -qs -o /dev/null -w '%{http_code}' --data-binary @- "$url")" = 413
 for path in identity authority.cgi tandem; do
     test "$(curl -qs -o /dev/null -w '%{http_code}' "${url%/account}/$path")" = 403
 done
@@ -57,6 +57,10 @@ for host in a b; do
 done
 a=$(client a identity)
 b=$(client b identity)
+client a domain add Web "$b" 8000 portal >/dev/null
+client b domain root team.test >/dev/null
+client a domain list | grep -q 'portal.team.test'
+client a domain root tandem >/dev/null
 test "$(client a discover)" = "ready $b"
 test "$(client b discover)" = "ready $a"
 test "$(client a status "$b")" = ready

@@ -1,0 +1,94 @@
+namespace tandem_ui
+
+// Only the visible tab owns a read. Keep process handles outside the view state.
+priv struct TabLoad {
+    pub tab: NavTab = .Devices
+    pub child: Option<std.sys.IoChild> = .None
+    pub started: u64 = 0
+    pub buffer: std.bytes.Bytes = std.bytes.Bytes.with_capacity(4096)
+}
+
+priv fn finish_tab(mut s: AppState, tab: NavTab, move result: std.Result<str, CliError>) needs { std.sys.Clock } {
+    if s.loading != .Some(tab) || s.nav != tab { return }
+    s.loading = .None
+    match tab {
+        .Settings => apply_settings(mut s, move result)
+        .Traffic => apply_traffic(mut s, move result, false)
+        .Domains => {
+            let rows: std.Result<Vec<DomainRow>, str> = match move result {
+                .Err(.NonZero { detail, .. }) => .Err(detail.clone())
+                .Err(e) => .Err(cli_error_message(e))
+                .Ok(text) => parse_snapshot(mut s.domains, text)
+            }
+            apply_domains(mut s, "list", move rows)
+        }
+        .Devices | .Identity => {}
+    }
+}
+
+priv fn parse_snapshot(mut board: DomainBoard, text: str) -> std.Result<Vec<DomainRow>, str> {
+    let raw = text.strip_prefix("@root\t") ?? ""
+    if raw.is_empty() { return .Err("域名记录格式有误。") }
+    let first = raw.split("\n")[0]
+    let zone = routes.zone_name(first.trim())
+    if zone.is_empty() { return .Err("根域名格式有误。") }
+    let rows = parse_domains(raw[first.len()..raw.len()].trim())
+    if rows.is_ok() { board.zone = move zone }
+    move rows
+}
+
+priv fn tick_tab(mut job: TabLoad, mut s: AppState) -> bool needs { std.sys.Process, std.sys.Clock } {
+    if job.tab != s.nav || s.loading.is_none() || s.account.is_none() {
+        if move job.child.take() is .Some(old) { old.abort() }
+        if s.account.is_none() { s.loading = .None }
+    }
+    let .Some(tab) = s.loading else { return false }
+    let result = poll_tab(mut job, tab, s.cli_path ?? "")
+    let .Some(done) = move result else { return false }
+    finish_tab(mut s, tab, move done)
+    true
+}
+
+priv fn poll_tab(mut job: TabLoad, tab: NavTab, path: str) -> Option<std.Result<str, CliError>> needs { std.sys.Process } {
+    let failed = CliError.BadOutput { action: "加载页面", detail: "请检查本机 CLI 后重试。" }
+    if job.child.is_none() {
+        let args: Vec<str> = match tab {
+            .Domains => ["domain", "snapshot"]
+            .Settings => ["settings"]
+            .Traffic => ["traffic"]
+            .Identity | .Devices => return .Some(.Err(move failed))
+        }
+        let .Ok(cmd) = build_cli_command(path, move args, CLI_TIMEOUT_NS) else { return .Some(.Err(move failed)) }
+        let opts = std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .Capture, own_group: true, reset_sigpipe: true }
+        let spawned: std.Result<std.sys.IoChild, std.sys.IoError> = try std.sys.spawn_io(cmd, opts)
+        let .Ok(child) = move spawned else { return .Some(.Err(move failed)) }
+        job.tab = tab
+        job.buffer.clear()
+        job.started = std.perf.now_ns()
+        if move std.mem.replace(mut job.child, .Some(move child)) is .Some(old) { old.abort() }
+        return .None
+    }
+    let .Some(child) = move job.child.take() else { return .Some(.Err(move failed)) }
+    if std.perf.now_ns() - job.started >= CLI_TIMEOUT_NS {
+        child.abort()
+        return .Some(.Err(.TimedOut { action: "加载页面" }))
+    }
+    let n = child.read_stdout_within(mut job.buffer, 0) catch {
+        std.sys.IoError { kind: .TimedOut, .. } => 0u64
+        std.sys.IoError { .. } => { child.abort(); return .Some(.Err(move failed)) }
+    }
+    if job.buffer.len() > 4194304 { child.abort(); return .Some(.Err(move failed)) }
+    if n > 0 || (child.try_wait() ?? .Some(.Unknown)).is_none() {
+        if move std.mem.replace(mut job.child, .Some(move child)) is .Some(old) { old.abort() }
+        return .None
+    }
+    let out: Option<std.sys.Output> = try child.close()
+    let .Some(done) = out else { return .Some(.Err(move failed)) }
+    if done.status is .Code { code } && code != 0 {
+        return .Some(.Err(.NonZero { action: "加载页面", code, detail: done.stderr.trim() }))
+    }
+    if done.status != (.Code { code: 0 }) || done.timed_out { return .Some(.Err(move failed)) }
+    let decoded: Option<str> = try job.buffer.to_str()
+    let .Some(text) = decoded else { return .Some(.Err(move failed)) }
+    .Some(.Ok("$text${done.stdout}"))
+}

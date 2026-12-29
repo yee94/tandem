@@ -101,6 +101,7 @@ priv fn run(args: Vec<str>, lab: bool) -> u8 needs { Windows, std.sys.Fs, std.sy
     if op == "server" { return admin(args)? }
     if lab && op == "demo" && args.len() == 1 { return run_demo()? }
     let simple = op == "identity" || op == "list" || op == "logout" || op == "whoami" || op == "settings" || op == "traffic" || op == "discover"
+    let unlock = op == "domain" && args.len() == 2 && args[1] == "unlock"
     if !simple && op != "domain" && op != "check" && op != "revoke" && op != "desktop" && op != "login" && op != "status" && !(lab && op == "bench-account") { return error("未知命令，运行 tandem help。") }
     let card = args.get_cloned(1) ?? ""
     if op == "login" {
@@ -108,7 +109,7 @@ priv fn run(args: Vec<str>, lab: bool) -> u8 needs { Windows, std.sys.Fs, std.sy
     } else if op == "traffic" {
         if args.len() != 1 && !(args.len() == 2 && card == "clear") { return error("用法  tandem traffic [clear]") }
     } else if op != "domain" && ((simple && args.len() != 1) || (!simple && (args.len() != 2 || !valid_card(card)))) { return error("参数或设备标识无效。") }
-    let account = (op == "login" && args.len() == 1) || op == "revoke"
+    let account = (op == "login" && args.len() == 1) || op == "revoke" || unlock
     let line = if account { (std.sys.Stdio.read_all_bytes(512)?.to_str() ?? "").trim().split(" ") } else { Vec.new<str>() }
     if account && (line.len() != 4 || !valid_url(line[0]) || !valid_key(line[1]) || !valid_account(line[2]) || line[3].len() != 64) { return error("请通过标准输入提供完整账号登录信息。") }
     let root = client_root()?
@@ -144,10 +145,15 @@ priv fn run(args: Vec<str>, lab: bool) -> u8 needs { Windows, std.sys.Fs, std.sy
         logout(root)?
         return print_line("已退出并清空本机域名与流量记录。")?
     }
-    if op == "revoke" {
+    if op == "revoke" || unlock {
         let config = login_config(root)?
         if config.url != line[0] || config.pin != line[1] || config.expected != line[2] { return error("请使用当前账号的登录信息。") }
         config.credential = line[3].clone()
+        if unlock {
+            let _ = query(root, config, mine, sk, "join:${line[2]}", "-")?
+            install_domain_key(root, config, mine, sk)?
+            return print_line(config.expected)?
+        }
         let _ = query(root, config, mine, sk, "revoke:${line[2]}", card)?
         return print_line("已移除设备。")?
     }
@@ -162,6 +168,7 @@ priv fn run(args: Vec<str>, lab: bool) -> u8 needs { Windows, std.sys.Fs, std.sy
         let previous = read_private("$root/login", 512) ?? []
         if !std.bytes.eq(previous, config) { logout(root)? }
         std.sys.write_text("$root/login", config)?
+        if account { install_domain_key(root, server, mine, sk)? }
         record_transfer(root, "login", reply.at, reply.sample, reply.micros, true) ?? ()
         return print_line(id)?
     }

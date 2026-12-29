@@ -119,6 +119,7 @@ priv fn lan_connect(mut l: Link, mut lan: Vec<std.os.Fd>) -> bool needs { std.sy
         let attempt: std.Result<std.os.Fd,std.sys.IoError> = try std.sys.Net.connect(addr,.Some(std.os.Timespec { sec: 0, nsec: if ipv6 { 250000000 } else { 80000000 } }))
         if move attempt is .Ok(sock) {
             if (try std.sys.Net.set_nonblocking(sock,true)).is_ok() && (try lan_auth(sock,mut l,true)).is_ok() {
+                l.lan_remote = addr.text()
                 lan.push_linear(move sock)
                 return ipv6
             }

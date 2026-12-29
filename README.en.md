@@ -106,7 +106,7 @@ Local anonymous-pipe round-trip through the real `build/tandem-relay` binary; th
 | macOS ARM64 → local (HTTP) | 100/100 | **10.05 ms** | 11.38 ms | 11.71 ms |
 | Linux ARM64 → local (HTTP) | 100/100 | **4.89 ms** | 5.18 ms | 5.38 ms |
 
-Control-plane request cap: **768 B** (observed 372–458 B up / 138–141 B down), with a device access process running while signed in on desktop. Earlier synthetic-frame codec lab results (320×180 RGBA, 4.55 MiB RSS, unrelated to real remote desktop throughput), raw logs, and reproduction scripts live in [benchmarks/README.md](benchmarks/README.md).
+Regular account requests are capped at **768 B** (observed 372–458 B up / 138–141 B down). Encrypted domain uploads are capped at **2 MiB**. The desktop runs a device access process while signed in. Earlier synthetic-frame codec lab results (320×180 RGBA, 4.55 MiB RSS, unrelated to real remote desktop throughput), raw logs, and reproduction scripts live in [benchmarks/README.md](benchmarks/README.md).
 
 > Not yet measured: live cross-network TCP/UDP throughput, GUI idle CPU/memory, real desktop first-frame/latency, multi-client Relay concurrency.
 
@@ -133,7 +133,7 @@ Control-plane request cap: **768 B** (observed 372–458 B up / 138–141 B down
 
 ### 1. Sign In or Self-Host
 
-- **Public trial**: Choose **试用节点** on the login screen, or [create an account](https://tandem.useyuri.top/) (the browser generates the key and submits only the public key and signature). The trial supports registration and discovery only. For device access, use an account on a self-hosted node with TDP2 enabled.
+- **Public trial**: Choose **试用节点** on the login screen, or [create an account](https://tandem.useyuri.top/) (the browser generates the key and submits only the public key and signature). Updated trial nodes support registration, discovery and encrypted domain sync. For device access, use an account on a self-hosted node with TDP2 enabled.
 - **Existing server**: Your admin creates the account once and delivers the full login line over an encrypted channel. Devices auto-discover peers under the same account.
 - **Self-host** with [Docker Compose](SELF_HOSTING.md#docker-compose-部署) using `ghcr.io/yee94/tandem-relay:latest` (`amd64` / `arm64`). Add `--profile transport up -d relay link` to publish `8082/TCP`. Overlay [compose.udp.yaml](relay/compose.udp.yaml) to enable UDP and publish `8082/UDP`. You can also copy the [For AI prompt](SELF_HOSTING.md#for-ai--复制给你的-ai-助手).
 - **Web admin**: [Launch `tandem-web` on demand](SELF_HOSTING.md#临时开启-web-管理后台) to create accounts, rotate keys, or revoke devices.
@@ -146,7 +146,9 @@ Choose **Devices → Access** to copy the full HTTP URL or, on Mac, open it in y
 
 Enable system resolution in Devices on Windows or in the signed macOS app. On Linux (glibc and systemd) or Windows, you can also run `tandem network install`. Approve installation once, then sign in on the desktop or run `tandem link up` as your regular user. Run `tandem network remove` on Linux or Windows to uninstall the integration.
 
-Open `http://dev.tandem:3000/` in a browser or run `ssh dev.tandem` if the peer runs those services. Tandem resolves assigned names and leaves the default route and global proxy alone. Change the local suffix in Domains or run `tandem domain root team.test` to update device names and existing aliases together.
+Open `http://dev.tandem:3000/` in a browser or run `ssh dev.tandem` if the peer runs those services. Tandem resolves assigned names and leaves the default route and global proxy alone. Run `tandem domain root team.test` to change the suffix for all device names and aliases on the account.
+
+Devices on the same account sync the suffix, aliases, targets, URLs and rewrite rules with end-to-end encryption. This release reads account settings only. Recreate local aliases after upgrading. See the [upgrade and key rotation instructions](SELF_HOSTING.md#设备域名与访问).
 
 Without system resolution, use SOCKS5 with proxy-side hostname resolution or create a local mapping.
 

@@ -106,7 +106,7 @@ Tandem
 | macOS ARM64 → 本机（HTTP） | 100/100 | **10.05 ms** | 11.38 ms | 11.71 ms |
 | Linux ARM64 → 本机（HTTP） | 100/100 | **4.89 ms** | 5.18 ms | 5.38 ms |
 
-控制面单次请求上限 **768 B**（实测上行 372–458 B / 下行 138–141 B），桌面端登录后会运行设备访问进程。早期本地合成桌面帧实验（320×180 RGBA、RSS 4.55 MiB、与真实远程桌面无关）及全部原始数据与复现脚本见 [benchmarks/README.md](benchmarks/README.md)。
+常规账号请求上限 **768 B**（实测上行 372–458 B / 下行 138–141 B），加密域名配置上传上限 **2 MiB**。桌面端登录后会运行设备访问进程。早期本地合成桌面帧实验（320×180 RGBA、RSS 4.55 MiB、与真实远程桌面无关）及全部原始数据与复现脚本见 [benchmarks/README.md](benchmarks/README.md)。
 
 > 未测项：真实跨网 TCP/UDP 转发吞吐、GUI 常驻 CPU/内存、真实远程桌面首帧与延迟、Relay 多客户端高并发。
 
@@ -133,7 +133,7 @@ Tandem
 
 ### 1. 登录或自建服务器
 
-- **试用节点**：在登录页点「试用节点」，或直接[申请个人账号](https://tandem.useyuri.top/)（浏览器生成密钥，只提交公钥与签名）。该节点仅支持开户和设备发现。跨机访问需要在支持 TDP2 的自部署节点开户。
+- **试用节点**：在登录页点「试用节点」，或直接[申请个人账号](https://tandem.useyuri.top/)（浏览器生成密钥，只提交公钥与签名）。新版节点支持开户、设备发现和加密域名同步。跨机访问需要在支持 TDP2 的自部署节点开户。
 - **已有服务器**：管理员开户一次，把完整登录信息通过加密渠道交付；设备登录后自动发现同账号设备。
 - 用 [Docker Compose](SELF_HOSTING.md#docker-compose-部署) 自行部署 `ghcr.io/yee94/tandem-relay:latest`（`amd64` / `arm64`），启用设备间传输加 `--profile transport up -d relay link`。默认发布 `8082/TCP`，叠加 [compose.udp.yaml](relay/compose.udp.yaml) 开启 UDP 并发布 `8082/UDP`。也可用 [For AI 部署指令](SELF_HOSTING.md#for-ai--复制给你的-ai-助手)。
 - **Web 后台**：按需[临时开启 `tandem-web`](SELF_HOSTING.md#临时开启-web-管理后台)创建账号、重置密钥或撤销设备。
@@ -146,7 +146,9 @@ Tandem
 
 在签名版 macOS 或 Windows 客户端的「设备」页点击「授权系统解析」。Linux（glibc + systemd）和 Windows 也可以运行 `tandem network install`。首次安装需要管理员授权，日常使用普通账号运行 `tandem link up` 或登录桌面端即可。
 
-用普通浏览器打开 `http://dev.tandem:3000/`，或在终端运行 `ssh dev.tandem`，前提是对端已开启对应服务。Tandem 只解析已分配的完整域名，不更改默认路由或全局代理。根域名可在本机修改，也可运行 `tandem domain root team.test`，设备和已有别名一起改用新后缀。
+用普通浏览器打开 `http://dev.tandem:3000/`，或在终端运行 `ssh dev.tandem`，前提是对端已开启对应服务。Tandem 只解析已分配的完整域名，不更改默认路由或全局代理。运行 `tandem domain root team.test` 会同时修改同账号设备域名和已有别名的后缀。
+
+根域名、服务别名、目标设备、地址和重写规则在同账号设备间端到端加密同步。新版只读取账号配置，旧版本机域名需重新分配。详见[升级和密钥重置](SELF_HOSTING.md#设备域名与访问)。
 
 未启用系统解析时，可使用 SOCKS5 或本地端口映射。
 

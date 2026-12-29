@@ -12,6 +12,8 @@ priv struct Link {
     udp_endpoints: Vec<std.sys.SocketAddr> = []
     lan_start: u64 = 0
     lan_active: bool = false
+    lan_remote: str = ""
+    services: Vec<Transfer> = []
     ipv6: bool = false
     dual: bool = false
     challenge: Vec<u8> = Vec.filled<u8>(16, 0)

@@ -100,6 +100,35 @@ with contextlib.ExitStack() as stack:
     for name in ('Alice', 'Bob'):
         run(name, 'login', data=line)
     bob = run('Bob', 'identity')
+    run('Alice', 'domain', 'root', 'team.test')
+    entry = run('Alice', 'domain', 'add', 'Portal', bob, '8000', 'portal')
+    alias_id = entry.split('\t')[0]
+    assert 'portal.team.test' in entry
+    store = base / 'registry' / 'domains-lab'
+    snapshot = store.read_text()
+    store.write_text(snapshot[:-1] + ('a' if snapshot[-1] != 'a' else 'b'))
+    try:
+        run('Bob', 'domain', 'list')
+        raise AssertionError('accepted a modified snapshot')
+    except subprocess.CalledProcessError:
+        assert not (base / 'Bob' / '.tandem' / 'domain-cache').exists()
+    finally:
+        store.write_text(snapshot)
+    assert run('Bob', 'domain', 'root') == 'team.test'
+    run('Bob', 'domain', 'edit', alias_id, 'Portal', bob, '8080', 'updated')
+    assert 'updated.team.test' in run('Alice', 'domain', 'snapshot')
+    for file in [store, base / 'Alice' / '.tandem' / 'domain-cache']:
+        raw = file.read_bytes()
+        assert all(token not in raw for token in (b'team.test', b'Portal', bob.encode(), line.split()[-1]))
+    rotated = run('admin', 'server', 'rotate', 'lab', 'https://example.org/account')
+    line = (rotated.replace('https://example.org', f'http://127.0.0.1:{account}') + '\n').encode()
+    run('Alice', 'domain', 'unlock', data=line)
+    run('Bob', 'login', data=line)
+    assert 'updated.team.test' in run('Bob', 'domain', 'list')
+    run('Alice', 'domain', 'remove', alias_id)
+    assert not run('Bob', 'domain', 'list')
+    run('Alice', 'domain', 'root', 'tandem')
+    assert run('Bob', 'domain', 'root') == 'tandem'
     # This device never starts link up. Revocation must work while it is offline.
     (base / 'Offline').mkdir()
     run('Offline', 'login', data=line)
@@ -107,7 +136,7 @@ with contextlib.ExitStack() as stack:
     assert offline in run('Alice', 'discover')
     run('Alice', 'revoke', offline, data=line)
     assert offline not in run('Alice', 'discover')
-    for args, data in [(('status', bob), None), (('login',), line)]:
+    for args, data in [(('status', bob), None), (('domain', 'list'), None), (('login',), line)]:
         try:
             run('Offline', *args, data=data)
         except subprocess.CalledProcessError:
@@ -148,6 +177,10 @@ with contextlib.ExitStack() as stack:
     assert run('Alice', 'domain', 'root') == 'tandem'
     connect('web.tandem', 80, 2)
     run('Alice', 'domain', 'add', 'Test', bob, str(ports[0]), 'web')
+    until = time.monotonic() + 24
+    while 'web.tandem' not in run('Bob', 'domain', 'directory'):
+        assert time.monotonic() < until, 'background domain sync timed out'
+        time.sleep(.5)
     connect('web.tandem', 81, 2)
     connect('web.tandem', 80, destination=ports[0])
     def direct(name, port, expected):
@@ -203,6 +236,14 @@ with contextlib.ExitStack() as stack:
         data = os.urandom(70000)
         sock.sendall(data)
         assert stream.read(len(data)) == data
+    until = time.monotonic() + 5
+    while True:
+        traffic = run('Alice', 'traffic')
+        if all(f'bob.tandem:{port}' in traffic.split() for port in ports):
+            break
+        assert time.monotonic() < until, traffic
+        time.sleep(.2)
+    assert f'http://127.0.0.1:{account}' in traffic.split() and '/account' not in traffic
     if env.get('TANDEM_WEB_TEST'):
         if not system_test:
             url = f'http://bob.tandem:{listen(Page)}/'
@@ -215,7 +256,8 @@ with contextlib.ExitStack() as stack:
     connect('bob.tandem', ports[0], 2)
     connect('web.tandem', 80, 2)
     streams = [connect('bob.team.test', ports[0]), connect('web.team.test', 80, destination=ports[0])]
-    assert run('Bob', 'domain', 'root') == 'tandem'
+    assert run('Bob', 'domain', 'root') == 'team.test'
+    assert 'web.team.test' in run('Bob', 'domain', 'list')
     if system_test:
         assert direct('bob.team.test', ports[1], ports[1]) != old_device
         assert direct('web.team.test', 80, ports[0]) != old_alias

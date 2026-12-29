@@ -1,0 +1,139 @@
+namespace tandem
+
+// The authority sees a monotonic revision and an opaque nonce + AEAD ciphertext.
+priv const DOMAIN_REQUEST: u64 = 2097152
+priv const SYNC_ERROR: str = "域名同步失败，请检查网络和服务端版本。若密钥已重置，请使用新的完整账号登录信息。"
+
+priv fn valid_snapshot(value: str, boxed: bool) -> bool {
+    let parts = value.split(":")
+    if parts.len() != (if boxed { 2u64 } else { 1u64 }) || parts[0].len() > 15 { return false }
+    let revision = std.num.parse_u64(parts[0]) ?? 0
+    if "$revision" != parts[0] { return false }
+    if !boxed { return true }
+    let box = parts[1]
+    if revision == 0 || box.len() < 82 || box.len() > 2096000 || box.len() % 2 != 0 { return false }
+    for c in box.chars() { if !(c >= 48 && c <= 57 || c >= 97 && c <= 102) { return false } }
+    true
+}
+
+// answer holds the registry lock throughout membership verification and replacement.
+priv fn domain_exchange(root: str, intent: Intent) -> str needs { Windows, std.sys.Fs } fails { std.sys.IoError } {
+    let file = "$root/domains-${intent.account}"
+    let current = if std.sys.Fs.exists(file)? {
+        let text = std.text.from_utf8_slice(read_private(file, DOMAIN_REQUEST)?) ?? ""
+        if !valid_snapshot(text, true) { fail refused() }
+        text
+    } else { "0" }
+    let revision = current.split(":")[0]
+    if intent.op == "domains" {
+        if intent.peer == revision { return "same" }
+        return if current == "0" { "empty" } else { current.clone() }
+    }
+    let next = (std.num.parse_u64(revision) ?? 0) + 1
+    if !intent.peer.starts_with("$next:") { return "conflict" }
+    std.sys.write_text(file, intent.peer)?
+    "saved"
+}
+
+priv fn domain_context(server: AccountServer) -> str {
+    "Tandem/domains/v1|${server.pin}|${server.expected}"
+}
+
+// Retain only a purpose-specific key sealed to this installation's device identity.
+priv fn install_domain_key(root: str, server: AccountServer, mine: str, sk: [u8]) needs { Windows, std.sys.Fs, std.sys.Process, std.sys.Clock, Sodium } fails { std.sys.IoError } {
+    let seed = std.enc.hex_decode_vec(server.credential) ?? []
+    defer Sodium.clear(mut seed)
+    let key = Vec.filled<u8>(32, 0)
+    defer Sodium.clear(mut key)
+    let context = domain_context(server)
+    if seed.len() != 32 || Sodium.digest(mut key, context, .Some(seed.view_of()), 32) != 0 { fail refused() }
+    let wrapped = seal_for(mine[4..68], "$context|${std.enc.hex_str(key)}")?
+    if std.sys.Fs.exists("$root/domain-key")? {
+        let old = domain_key(root, context, sk)?
+        defer Sodium.clear(mut old)
+        if std.bytes.eq(old, key) { return }
+        // Rotation must start on a device holding the previous key. Other devices
+        // can adopt the already rotated snapshot without publishing it again.
+        let snapshot = authorize(root, mine, sk, "domains", "0")?
+        if snapshot == "same" {
+            if std.sys.Fs.exists("$root/domain-cache")? { fail refused() }
+        } else {
+            let previous = cached_domains(root, old, context)?
+            if (try decrypt_domains(snapshot, key, context)) is .Ok(fresh) {
+                if fresh.revision < previous.revision { fail refused() }
+            } else {
+                let current = decrypt_domains(snapshot, old, context)?
+                if current.revision < previous.revision { fail refused() }
+                snapshot = encrypt_domains(current, key, context, current.revision+1)?
+                if authorize(root, mine, sk, "putdomains", snapshot)? != "saved" { fail refused() }
+            }
+            if std.sys.Fs.exists("$root/domain-cache")? { std.sys.Fs.remove("$root/domain-cache")? }
+        }
+        std.sys.Fs.write("$root/domain-key", wrapped)?
+        if snapshot != "same" { std.sys.write_text("$root/domain-cache", snapshot)? }
+        return
+    }
+    std.sys.Fs.write("$root/domain-key", wrapped)?
+}
+
+priv fn domain_key(root: str, context: str, sk: [u8]) -> Vec<u8> needs { Windows, std.sys.Fs, Sodium } fails { std.sys.IoError } {
+    let secret = open_box(sk, read_private("$root/domain-key", 512)?)?
+    let key = std.enc.hex_decode_vec(secret.strip_prefix("$context|") ?? "") ?? []
+    if key.len() != 32 { fail refused() }
+    move key
+}
+
+priv fn encrypt_domains(config: DomainConfig, key: [u8], context: str, revision: u64) -> str needs { Sodium } fails { std.sys.IoError } {
+    let text = domain_snapshot(config)
+    if text.len() > 1047960 || key.len != 32 { fail refused() }
+    let box = Vec.filled<u8>(text.len()+40, 0)
+    let nonce = Vec.filled<u8>(24, 0)
+    Sodium.random(mut nonce)
+    for i in 0..24u64 { box[i] = nonce[i] }
+    let n = 0u64
+    if Sodium.encrypt(mut box[24..box.len()], mut n, text, "$context|$revision", .None, nonce, key) != 0 || n != text.len()+16 { fail refused() }
+    "$revision:${std.enc.hex_str(box)}"
+}
+
+priv fn decrypt_domains(snapshot: str, key: [u8], context: str) -> DomainConfig needs { Sodium } fails { std.sys.IoError } {
+    if key.len != 32 || !valid_snapshot(snapshot, true) { fail refused() }
+    let parts = snapshot.split(":")
+    let box = std.enc.hex_decode_vec(parts[1]) ?? []
+    if box.len() <= 40 { fail refused() }
+    let text = Vec.filled<u8>(box.len()-40, 0)
+    let n = 0u64
+    if Sodium.decrypt(mut text, mut n, .None, box[24..box.len()], "$context|${parts[0]}", box[0..24], key) != 0 || n != text.len() { fail refused() }
+    let config = parse_domain_config(text)?
+    config.revision = std.num.parse_u64(parts[0]) ?? 0
+    move config
+}
+
+priv fn cached_domains(root: str, key: [u8], context: str) -> DomainConfig needs { Windows, std.sys.Fs, Sodium } fails { std.sys.IoError } {
+    if !std.sys.Fs.exists("$root/domain-cache")? { return DomainConfig {} }
+    decrypt_domains(std.text.from_utf8_slice(read_private("$root/domain-cache", DOMAIN_REQUEST)?) ?? "", key, context)?
+}
+
+priv fn publish_domains(root: str, mine: str, sk: [u8], config: DomainConfig) -> std.Result<str, str> needs { Windows, std.sys.Fs, std.sys.Clock, std.sys.Process, Sodium } fails { std.sys.IoError } {
+    let context = domain_context(login_config(root)?)
+    let key = domain_key(root, context, sk)?
+    defer Sodium.clear(mut key)
+    let snapshot = encrypt_domains(config, key, context, config.revision+1)?
+    let reply = authorize(root, mine, sk, "putdomains", snapshot) ?? ""
+    if reply == "conflict" { return .Err("其他设备已修改域名，请刷新后重试。") }
+    if reply != "saved" { return .Err("未能确认域名已保存，请刷新后核对。") }
+    std.sys.write_text("$root/domain-cache", snapshot)?
+    .Ok(std.text.join(config.rows, "\n"))
+}
+
+priv fn sync_domains(root: str, mine: str, sk: [u8]) -> DomainConfig needs { Windows, std.sys.Fs, std.sys.Clock, std.sys.Process, Sodium } fails { std.sys.IoError } {
+    let context = domain_context(login_config(root)?)
+    let key = domain_key(root, context, sk)?
+    defer Sodium.clear(mut key)
+    let config = cached_domains(root, key, context)?
+    let reply = authorize(root, mine, sk, "domains", "${config.revision}")?
+    if reply == "same" { return move config }
+    let fresh = decrypt_domains(reply, key, context)?
+    if fresh.revision <= config.revision { fail refused() }
+    std.sys.write_text("$root/domain-cache", reply)?
+    move fresh
+}

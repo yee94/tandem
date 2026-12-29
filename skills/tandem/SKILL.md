@@ -14,7 +14,7 @@ description: 用 Tandem 查找同账号设备、按主机名.tandem 和端口访
 ## 按设备域名访问
 
 1. 已开启 RPC 时，运行 `tandem rpc call device.list`，按 `result.devices[].domain` 不区分大小写匹配目标。也可直接运行 `tandem domain machines`，输出每行是域名和完整设备标识，包含本机。`ready` 只说明账号授权有效。
-2. 确认目标端运行已登录的桌面端或 `tandem link up`。后者持续运行，允许同账号设备访问本机 `127.0.0.1` 上全部 TCP 服务。只有用户授权开放该设备时才启动，已有进程直接复用。Cloudflare 公共试用节点仅支持账号与发现，跨机访问需要 TDP2 协调服务。
+2. 确认目标端运行已登录的桌面端或 `tandem link up`。后者持续运行，允许同账号设备访问本机 `127.0.0.1` 上全部 TCP 服务。只有用户授权开放该设备时才启动，已有进程直接复用。跨机访问需要 TDP2 协调服务。
 3. 访问端也运行桌面端或 `link up` 时，使用本机 SOCKS5 并让代理解析域名。下例的主机、协议、端口和路径按用户目标替换，端口按运行中的 `TANDEM_SOCKS_PORT` 调整。不要改系统 DNS、代理或 `hosts`。
 
 ```sh
@@ -33,7 +33,7 @@ curl --noproxy '' --proxy socks5h://127.0.0.1:17890 --max-time 15 http://dev.tan
 
 先运行 `tandem rpc call rpc.info`，按 `result.methods` 选择方法。仅使用已开启的本机 RPC。macOS 在「设置 → AI 操作」开启，Linux 用 `tandem rpc serve`。调用格式为 `tandem rpc call METHOD 'JSON'`，无参数时省略 JSON。动态值用 JSON 编码器编码，作为独立参数传入。读取 `result` 或 `error.message`。写入中断时先回读。
 
-先查 `device.list` 和 `domain.list`。本机使用 `result.local`，远端使用匹配项的完整 `card`。复用相同配置，避开已分配的设备域名。短名会补全 `.tandem`，`127.0.0.1` 指所选设备。服务地址可包含基础路径，不能包含凭据、查询串或片段。
+先查 `device.list` 和 `domain.list`。根域名和别名的增删改会加密同步到同账号所有设备。遇到版本冲突，重新读取后再判断是否需要修改。本机使用 `result.local`，远端使用匹配项的完整 `card`。复用相同配置，避开已分配的设备域名。短名按 `result.root_domain` 补全，`127.0.0.1` 指所选设备。服务地址可包含基础路径，不能包含凭据、查询串或片段。
 
 ```sh
 tandem rpc call domain.add '{"service":"Magpie","card":"替换成完整设备标识","name":"magpie","url":"http://127.0.0.1:3456/magpie","match_path":"/api","replace_path":"/v1","keep_query":true}'

@@ -24,7 +24,7 @@ pub extern service Sodium {
 // libsodium sealed boxes have 48 bytes of overhead. The enclosed signatures
 // authenticate the sender and bind every reply to the original request.
 priv fn seal_for(recipient: str, text: str) -> Vec<u8> needs { Sodium } fails { std.sys.IoError } {
-    if !valid_key(recipient) || text.is_empty() || text.len() > 65536 { fail refused() }
+    if !valid_key(recipient) || text.is_empty() || text.len() > DOMAIN_REQUEST - 48 { fail refused() }
     let pk = Vec.filled<u8>(32, 0)
     let ed = std.enc.hex_decode_vec(recipient) ?? []
     let out = Vec.filled<u8>(text.len() + 48, 0)
@@ -33,7 +33,7 @@ priv fn seal_for(recipient: str, text: str) -> Vec<u8> needs { Sodium } fails { 
 }
 
 priv fn open_box(sk: [u8], data: [u8]) -> str needs { Sodium } fails { std.sys.IoError } {
-    if sk.len != 64 || data.len <= 48 || data.len > 65584 { fail refused() }
+    if sk.len != 64 || data.len <= 48 || data.len > DOMAIN_REQUEST { fail refused() }
     let secret = Vec.filled<u8>(32, 0)
     defer Sodium.clear(mut secret)
     let pk = Vec.filled<u8>(32, 0)

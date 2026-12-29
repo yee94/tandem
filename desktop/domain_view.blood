@@ -38,7 +38,7 @@ priv fn draw_domains(s: AppState, t: shadcn.Theme, sc: SemanticColors, mut v: ui
             if b.remote_only {
                 shadcn.button(mut v, "all", "全部域名", shadcn.ButtonProps { variant: .Secondary }, t, .SelectNav { tab: .Domains })
             } else {
-                shadcn.button(mut v, "edit_root", "修改根域名", shadcn.ButtonProps { variant: .Secondary }, t, .Domain(.EditRoot))
+                shadcn.button(mut v, "edit_root", "修改根域名", shadcn.ButtonProps { variant: .Secondary, disabled: !b.problem.is_empty() }, t, .Domain(.EditRoot))
                 shadcn.button(mut v, "add", "分配域名", shadcn.ButtonProps { icon: "plus", disabled: !b.problem.is_empty() }, t, .Domain(.New))
             }
         }
@@ -61,8 +61,13 @@ priv fn draw_domains(s: AppState, t: shadcn.Theme, sc: SemanticColors, mut v: ui
                         shadcn.button(mut v, "access", "访问", shadcn.ButtonProps { size: .Sm }, t, .ConnectDevice(peer.clone()))
                     }
                 }
-                if !b.problem.is_empty() {
+                if s.loading.is_some() && b.rows.is_empty() {
+                    shadcn.text(mut v, "loading", "正在同步域名…", t, 14.0, ui.FACE_REGULAR, t.muted_foreground)
+                } else if !b.problem.is_empty() {
                     shadcn.para(mut v, "load_error", b.problem, t, 14.0, ui.FACE_MEDIUM, t.foreground)
+                    if b.problem.contains("完整账号登录信息") {
+                        shadcn.button(mut v, "unlock", "粘贴完整登录信息并启用同步", shadcn.ButtonProps {}, t, .PasteLoginFromClipboard)
+                    }
                     shadcn.button(mut v, "retry", "重新加载", shadcn.ButtonProps { variant: .Secondary, icon: "arrow.clockwise" }, t, .RefreshAll)
                 } else if b.rows.is_empty() {
                     v.col("empty", ui.Box { h: .Fixed { pt: 320.0 }, align: .Center, justify: .Center, gap: 14.0 }) { mut v =>
@@ -87,7 +92,7 @@ priv fn draw_domains(s: AppState, t: shadcn.Theme, sc: SemanticColors, mut v: ui
                         let count = if b.search.value.is_empty() { "${b.rows.len()} 个域名" } else { "匹配 ${matches.len()} / ${b.rows.len()}" }
                         shadcn.text(mut v, "count", count, t, 12.5, ui.FACE_MEDIUM, t.foreground)
                         let fg = v.style(ui.Style { color: .Some(t.muted_foreground), font: t.font(12.5, ui.FACE_REGULAR) })
-                        v.text_box("scope", "本机服务别名 · HTTP 80 / HTTPS 443", .Fill, .Hug, fg)
+                        v.text_box("scope", "同账号加密同步 · HTTP 80 / HTTPS 443", .Fill, .Hug, fg)
                         if matches.len() > DOMAINS_PER_PAGE {
                             let prev = if b.page == 0 { 0u64 } else { b.page - 1 }
                             shadcn.button(mut v, "prev", "上一页", shadcn.ButtonProps { variant: .Ghost, size: .IconXs, icon: "chevron.left", disabled: first == 0 }, t, .Domain(.Page(prev)))
@@ -123,7 +128,7 @@ priv fn draw_domain_line(s: AppState, index: Option<u64>, compact: bool, t: shad
                 v.col("address", ui.Box { w: .Fill, max_w: v.measure_text(r.name, font) + 2.0, h: .Hug }) { mut v =>
                     v.text_box("domain", r.name, .Fill, .Hug, domain)
                 }
-                let url = "http://${r.name}/"
+                let url = service_url(r)
                 let copied = b.copied == url
                 shadcn.button(mut v, "copy", if copied { "已复制" } else { "复制 $url" }, shadcn.ButtonProps { variant: .Ghost, size: .IconXs, icon: if copied { "checkmark" } else { "doc.on.doc" } }, t, .Domain(.Copy(ix)))
             }
@@ -202,7 +207,7 @@ priv fn draw_domain_editor(s: AppState, t: shadcn.Theme, sc: SemanticColors, mut
     if s.modal is .EditRoot {
         let b = s.domains
         shadcn.dialog(mut v, "edit_root", true, 420.0, t, .CloseModal) { mut v =>
-            shadcn.dialog_header(mut v, "title", "修改根域名", "更改后，本机的设备域名和服务别名将一起更新。", t)
+            shadcn.dialog_header(mut v, "title", "修改根域名", "同账号所有设备的设备域名和服务别名将一起更新。", t)
             flat_text_field(mut v, "suffix", b.zone, b.zone_input, !b.zone_error.is_empty(), false, t, sc, |move c| Msg.Domain(.Root(move c)))
             v.col("examples", ui.Box { w: .Fill, h: .Hug, gap: 5.0 }) { mut v =>
                 if !b.zone_error.is_empty() { shadcn.para(mut v, "error", b.zone_error, t, 12.0, ui.FACE_REGULAR, t.destructive) }
@@ -225,7 +230,7 @@ priv fn draw_domain_editor(s: AppState, t: shadcn.Theme, sc: SemanticColors, mut
         shadcn.alert_dialog(mut v, "remove_domain", true, t, .Domain(.CancelRemove)) { mut v =>
             for row in s.domains.rows {
                 if row.id == d.id {
-                    shadcn.dialog_header(mut v, "confirm", "移除域名配置？", "将从本机移除 ${row.name}。", t)
+                    shadcn.dialog_header(mut v, "confirm", "移除域名配置？", "将从同账号所有设备移除 ${row.name}。", t)
                     v.row("target",ui.Box { h: .Hug, align: .Center, gap: 8.0 }) { mut v =>
                         device_mark(mut v,"icon",s,row.device,21.0,t)
                         shadcn.para(mut v,"detail","${row.device.host} 上的服务会继续运行。",t,14.0,ui.FACE_REGULAR,t.muted_foreground)

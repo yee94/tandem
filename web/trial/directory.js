@@ -9,6 +9,7 @@ export function directory(sql) {
     host TEXT COLLATE NOCASE, stamp TEXT, UNIQUE(name, host))`)
   run('CREATE TABLE IF NOT EXISTS links (a TEXT, b TEXT, sender TEXT, ready INTEGER, created INTEGER, PRIMARY KEY(a,b))')
   run('CREATE INDEX IF NOT EXISTS incoming ON links(b)')
+  run('CREATE TABLE IF NOT EXISTS domains (name TEXT PRIMARY KEY, revision INTEGER, box TEXT)')
 
   function register(body) {
     const [key, proof] = body.split(':')
@@ -63,6 +64,20 @@ export function directory(sql) {
       return respond('ok')
     }
     requireValid(member)
+    if (op === 'domains' || op === 'putdomains') {
+      const [row] = run('SELECT revision, box FROM domains WHERE name=?', account)
+      const revision = row?.revision ?? 0
+      if (op === 'domains') {
+        requireValid(/^(0|[1-9]\d{0,14})$/.test(target))
+        return respond(target === String(revision) ? 'same' : row ? `${revision}:${row.box}` : 'empty')
+      }
+      const parts = target.split(':')
+      requireValid(parts.length === 2 && parts[1].length >= 82 && parts[1].length <= 2096000 &&
+        parts[1].length % 2 === 0 && /^[0-9a-f]+$/.test(parts[1]))
+      if (parts[0] !== String(revision + 1)) return respond('conflict')
+      run('INSERT OR REPLACE INTO domains VALUES (?,?,?)', account, revision + 1, parts[1])
+      return respond('saved')
+    }
     if (op === 'discover') {
       requireValid(target === '-')
       const peers = run('SELECT card FROM devices WHERE name=? AND card<>?', account, mine)

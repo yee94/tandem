@@ -1,5 +1,22 @@
 namespace tandem
 
+test "one device link reports each service separately and retains its actual route endpoint" {
+    let peer = "td1.${std.enc.hex_str(Vec.filled<u8>(32, 1))}.Mac"
+    let s = PeerSession { root: "", mine: "", peer, pin: "", account: "", sending: true, service: "host-v1", zone: "studio.test" }
+    let link = Link { tx: [], rx: [], measure: Transfer { route: "lan", remote: endpoint("192.168.1.3:50123")?.text() } }
+    count_service(mut link, 3000, 120, 0)
+    count_service(mut link, 443, 20, 40)
+    count_service(mut link, 3000, 0, 50)
+    let rows = stream_rows(s, link.services, 1000000000, 900)
+    assert rows.len() == 2
+    assert rows[0] == "1 transfer lan 120 50 900 ok mac.studio.test:3000 192.168.1.3:50123"
+    assert rows[1] == "1 transfer lan 20 40 900 ok mac.studio.test:443 192.168.1.3:50123"
+    s.sending = false
+    assert stream_rows(s, link.services, 1000000000, 900)[0].contains("mac.studio.test:local:3000")
+    assert !traffic_address("https://example.org/secret") && !traffic_address("example.org\nforged")
+    assert traffic_address("[fd42::1]:3000") && traffic_address("http://127.0.0.1:8080")
+}
+
 test "curl metrics distinguish loopback, explicit proxy and verified direct transport" {
     let sample = transfer_metrics("370|138|127.0.0.1|0|end")
     assert sample.up == 370 && sample.down == 138 && sample.route == "loopback"
@@ -19,11 +36,12 @@ test "traffic is bounded, metadata only, and consent checks are not relay sessio
         let lock = lock_store(root)?
         defer { std.sys.Fs.close(move lock) ?? () }
         let sample = transfer_metrics("452|141|192.0.2.1|0|end")
+        sample.address = "https://example.org"
         for i in 0..130u64 { record_transfer(root, "relay:private-account", 1800000000000000000, sample, i, i != 129)? }
         let rows = traffic_rows(root)?
         assert rows.len() == 128
-        assert rows[0] == "1800000000 status direct 452 141 129 failed"
-        assert rows[127] == "1800000000 status direct 452 141 2 ok"
+        assert rows[0] == "1800000000 status direct 452 141 129 failed https://example.org 192.0.2.1"
+        assert rows[127] == "1800000000 status direct 452 141 2 ok https://example.org 192.0.2.1"
         let link = Link { tx: [], rx: [] }
         link.direct = .Some(endpoint("192.0.2.1:8082")?)
         assert link_route(link) == "udp"

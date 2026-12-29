@@ -2,7 +2,7 @@ namespace tandem_ui
 
 test "startup ignores historical traffic and the next idle sample returns to zero" {
     let a = "1 login direct 310 140 5 ok"
-    let b = "2 discover direct 424 120 20 ok"
+    let b = "2 discover direct 424 120 20 ok https://example.org 192.0.2.1"
     let first = menu_sample(MenuMeter {}, [a.clone()], 1000000000)
     assert first.up == 0 && first.down == 0
     let second = menu_sample(first, [b.clone(), a.clone()], 3000000000)

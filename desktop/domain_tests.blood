@@ -5,12 +5,14 @@ test "domain board searches individual fields and saves a canonical alias for th
     let s = AppState { account: .Some("studio"), pending: .None, peers: [peer.clone()] }
     let cmds = ui.Cmds.new<Msg>()
     reduce(mut s, .SelectNav { tab: .Domains }, mut cmds)
-    assert s.pending == .Domains { args: ["domain", "list"] }
-    s.pending = .None
+    assert s.loading == .Some(NavTab.Domains) && s.pending is .None
+    s.loading = .None
     let id = "0123456789abcdef0123456789abcdef"
     let .Ok(rows) = parse_domains("$id\t网页预览\t$SAMPLE_PEER_CARD\t5173\tpreview.tandem\n") else { assert false; return }
     s.domains.rows = move rows
     assert s.domains.rows[0].target.url == "http://127.0.0.1:5173"
+    reduce(mut s, .Domain(.Copy(0)), mut cmds)
+    assert take_pending(mut s) == .CopyDomain { name: "http://preview.tandem/" }
     for query in ["预览", "View.TANDEM", "Studio", "5173"] {
         s.domains.search.set(query)
         assert matching_domains(s.domains).len() == 1
@@ -39,6 +41,7 @@ test "domain editor requires removal confirmation and keeps the saved device on 
     let cmds = ui.Cmds.new<Msg>()
     reduce(mut s, .Domain(.Edit(0)), mut cmds)
     assert s.modal is .DomainDrawer
+    assert s.domains.draft.name.value == "preview"
     assert ready_to_save(s.domains)
     s.domains.draft.url.set("5174")
     reduce(mut s, .Domain(.Save), mut cmds)
@@ -85,7 +88,7 @@ test "advanced controls strip a path prefix, toggle queries and save without the
     let cmds = ui.Cmds.new<Msg>()
     reduce(mut s, .Domain(.New), mut cmds)
     s.domains.draft.service.set("Magpie")
-    s.domains.draft.name.set("magpie")
+    s.domains.zone = "team.test"
     let body = ui.key("root").child("domain_sheet").child("edge").child("content").child("body")
     let form = body.child("fields").child("form")
     let advanced = form.child("advanced")
@@ -94,6 +97,11 @@ test "advanced controls strip a path prefix, toggle queries and save without the
     let text = ui.OutlineText {}
     let _ = scene.step_outline_with(s, mut sh, text, draw_app)
     assert scene.rect_of(advanced.child("rule")).is_none()
+    let name = form.child("service").child("domain").child("name")
+    assert scene.rect_of(name.child("suffix")).is_some()
+    scene.input_with(mut s, .Focus { id: name.child("field") }, draw_app, workspace_input)
+    scene.input_with(mut s, .Commit { text: "magpie.team.test" }, draw_app, workspace_input)
+    assert s.domains.draft.name.value == "magpie"
     scene.input_with(mut s, .Activate { id: advanced.child("toggle") }, draw_app, workspace_input)
     let _ = scene.step_outline_with(s, mut sh, text, draw_app)
     assert s.domains.draft.advanced
@@ -108,5 +116,5 @@ test "advanced controls strip a path prefix, toggle queries and save without the
     let _ = scene.step_outline_with(s, mut sh, text, draw_app)
     assert draft_target(s.domains.draft).resolve(s.domains.draft.request.value) == .Some("$url/users")
     scene.input_with(mut s, .Activate { id: body.child("actions").child("buttons").child("save") }, draw_app, workspace_input)
-    assert s.pending == .Domains { args: ["domain", "add", "Magpie", SAMPLE_PEER_CARD, url, "magpie.tandem", "--rewrite", "/api", "/", "--drop-query"] }
+    assert s.pending == .Domains { args: ["domain", "add", "Magpie", SAMPLE_PEER_CARD, url, "magpie.team.test", "--rewrite", "/api", "/", "--drop-query"] }
 }

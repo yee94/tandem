@@ -3,6 +3,7 @@ namespace tandem
 @derive(Copy)
 priv struct ChannelState {
     id: u32
+    port: u16 = 0
     sent_fin: bool = false
     got_fin: bool = false
     closed: bool = false
@@ -43,7 +44,7 @@ priv fn deliver(mut l: Link, fd: std.os.Fd, udp: Option<std.os.Fd>, lan: Vec<std
             let attempt: std.Result<std.os.Fd,std.sys.IoError> = try dial(target)
             if move attempt is .Ok(app) {
                 apps.push_linear(move app)
-                rows.push(ChannelState { id })
+                rows.push(ChannelState { id, port: target.port() })
                 if s.service == "host-v1" { emit(mut l, fd, udp, lan, transport.OPEN, id, "")? }
                 return
             }
@@ -66,7 +67,7 @@ priv fn deliver(mut l: Link, fd: std.os.Fd, udp: Option<std.os.Fd>, lan: Vec<std
     if (try write_all(apps.view_linear()[i], body[9..body.len], std.perf.now_ns()+HELLO_LIMIT)).is_err() {
         rows[i].closed = true
         emit(mut l, fd, udp, lan, transport.RESET, id, "")?
-    } else { l.measure.down += body.len-9 }
+    } else { count_service(mut l, rows[i].port, 0, body.len-9) }
 }
 
 priv fn receive_packet(mut l: Link, fd: std.os.Fd, udp: Option<std.os.Fd>, datagram: bool, mut buf: std.bytes.Bytes) -> Option<std.sys.SocketAddr> needs { std.sys.Net, std.sys.Poll, std.sys.Stdio, Sodium } fails { std.sys.IoError } {
@@ -86,10 +87,25 @@ priv fn receive_packet(mut l: Link, fd: std.os.Fd, udp: Option<std.os.Fd>, datag
     .None
 }
 
-priv fn flush_link(mut l: Link, s: PeerSession, now: u64) needs { Windows, std.sys.Fs, std.sys.Clock } {
-    if l.measure.up != 0 || l.measure.down != 0 { log_stream(s, l.measure, (now-l.started)/1000) ?? () }
+priv fn count_service(mut l: Link, port: u16, up: u64, down: u64) {
+    if up == 0 && down == 0 { return }
+    for i in 0..l.services.len() {
+        if l.services[i].port == port {
+            l.services[i].up += up
+            l.services[i].down += down
+            return
+        }
+    }
+    l.services.push(Transfer { port, up, down, route: l.measure.route.clone(), remote: l.measure.remote.clone() })
+}
+
+priv fn flush_link(mut l: Link, s: PeerSession, server: std.sys.SocketAddr, now: u64) needs { Windows, std.sys.Fs, std.sys.Clock } {
+    if l.measure.up != 0 || l.measure.down != 0 { l.services.push(l.measure.clone()) }
+    if !l.services.is_empty() { log_stream(s, l.services, (now-l.started)/1000) ?? () }
+    l.services.clear()
     l.started = now
-    l.measure = Transfer { route: link_route(l) }
+    let remote = if l.lan_active { l.lan_remote.clone() } else { (l.direct ?? server).text() }
+    l.measure = Transfer { route: link_route(l), remote }
 }
 
 priv fn link_route(l: Link) -> str {
@@ -122,7 +138,8 @@ priv fn multiplex(fd: std.os.Fd, server: std.sys.SocketAddr, listener: std.os.Fd
     let screen = screen_start(s.screen, s.peer[69..s.peer.len()].clone())?
     defer screen_close(s.screen)
     l.started = start
-    defer flush_link(mut l, s, std.perf.now_ns())
+    l.measure.remote = server.text()
+    defer flush_link(mut l, s, server, std.perf.now_ns())
     loop {
         let now = std.perf.now_ns()
         if now >= checked+15000000000 { validate_session(s, sk)?; checked = std.perf.now_ns() }
@@ -157,7 +174,7 @@ priv fn multiplex(fd: std.os.Fd, server: std.sys.SocketAddr, listener: std.os.Fd
             }
         }
         if !l.lan_active && udp is .Some(sock) && now >= l.tick+1000000000 { probes(mut l, sock, now)? }
-        if l.measure.route != link_route(l) || now >= l.started+1000000000 { flush_link(mut l, s, now) }
+        if l.measure.route != link_route(l) || now >= l.started+1000000000 || l.services.len() >= 128 { flush_link(mut l, s, server, now) }
         if !ready && (l.lan_active || l.direct.is_some() || now >= start+if s.udp_enabled { 700000000u64 } else { 350000000u64 }) {
             ready = true
             if !l.lan_active && l.direct.is_none() { std.sys.Stdio.write_out("relay\n")? }
@@ -235,8 +252,8 @@ priv fn multiplex(fd: std.os.Fd, server: std.sys.SocketAddr, listener: std.os.Fd
                 let app = std.sys.Net.accept_nonblocking(listener)?
                 let payload = std.bytes.Bytes.with_capacity(2)
                 let negotiating = s.service == "host-v1" && s.target_port == 0
+                let port = s.target_port.to_u64()
                 if s.service == "host-v1" {
-                    let port = s.target_port.to_u64()
                     if negotiating {
                         let .Ok(request) = try socks_port(app, machine_domain(s.peer,s.zone)) else {
                             std.sys.Net.close_quiet(move app)
@@ -247,7 +264,7 @@ priv fn multiplex(fd: std.os.Fd, server: std.sys.SocketAddr, listener: std.os.Fd
                     payload.push_bytes([(port % 256).to_u8(), (port / 256).to_u8()])
                 }
                 apps.push_linear(move app)
-                rows.push(ChannelState { id: next, negotiating })
+                rows.push(ChannelState { id: next, negotiating, port: port.to_u16() })
                 emit(mut l, fd, udp, lan, transport.OPEN, next, payload)?
                 next += 1
                 continue
@@ -262,7 +279,7 @@ priv fn multiplex(fd: std.os.Fd, server: std.sys.SocketAddr, listener: std.os.Fd
             }
             rows[i].sent_fin = n == 0
             emit(mut l, fd, udp, lan, if n==0 { transport.FIN } else { transport.DATA }, rows[i].id, buf)?
-            l.measure.up += n
+            count_service(mut l, rows[i].port, n, 0)
         }
         if using_lan && !l.lan_active { close_at(mut lan,0); advertised = 0 }
         let i = rows.len()

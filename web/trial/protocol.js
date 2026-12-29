@@ -39,6 +39,7 @@ export function authority(seed) {
       requireValid(Math.abs(Number(BigInt(stamp) / 1000000n) - now) <= 30000)
       verify(deviceKey(mine), f.slice(0, 7).join('|'), signature)
       const [op, account] = scope.split(':')
+      requireValid(data.length <= 768 || op === 'putdomains')
       requireValid(scope === 'login' || /^[a-z]+:[a-z0-9-]{1,32}$/.test(scope) && op !== 'login')
       function prove(key) {
         const parts = target.split(':')

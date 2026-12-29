@@ -47,7 +47,7 @@ export default {
     if (url.protocol !== 'https:' && url.hostname !== '127.0.0.1') return reject(403)
     if (apply && request.headers.get('Origin') !== url.origin) return reject(403)
     const size = Number(request.headers.get('Content-Length'))
-    if (size > 768) return reject(413)
+    if (size > (apply ? 768 : 2097152)) return reject(413)
     if (!size || request.headers.has('Content-Encoding')) return reject(403)
     const limiter = apply ? env.SIGNUPS : env.REQUESTS
     const key = request.headers.get('CF-Connecting-IP') || 'local'

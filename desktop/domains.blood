@@ -80,6 +80,8 @@ priv fn draft_target(d: DomainDraft) -> routes.Target {
     }
 }
 
+priv fn service_url(row: DomainRow) -> str { "http://${row.name}/" }
+
 priv fn draft_domain(board: DomainBoard) -> str {
     let prefix = board.draft.name.value.trim()
     routes.qualified("$prefix.${board.zone}", board.zone)
@@ -191,7 +193,7 @@ priv fn update_domain(mut s: AppState, move event: DomainMsg) {
         }
         .Page(n) => { if n <= s.domains.rows.len() && n * DOMAINS_PER_PAGE < matching_domains(s.domains).len() { s.domains.page = n } }
         .Copy(i) => {
-            if i < s.domains.rows.len() { s.pending = .CopyDomain { name: "http://${s.domains.rows[i].name}/" } }
+            if i < s.domains.rows.len() { s.pending = .CopyDomain { name: service_url(s.domains.rows[i]) } }
         }
         .Save => {
             if !(s.modal is .DomainDrawer) || !ready_to_save(s.domains) { return }
@@ -255,12 +257,17 @@ priv fn remote_services(rows: Vec<DomainRow>, peers: [PairCard]) -> Vec<DomainRo
 priv fn execute_domain(mut s: AppState, move args: Vec<str>) needs { std.sys.Process } {
     let .Some(path) = s.cli_path else { return }
     let action = args[1].clone()
-    if action == "list" { load_zone(path, mut s.domains) }
+    if action == "list" { args[1] = "snapshot" }
     let result: std.Result<Vec<DomainRow>, str> = match run_cli_action(path, "域名分配", move args, CLI_TIMEOUT_NS) {
-        .Ok(text) => parse_domains(text)
+        .Ok(text) => if action == "list" { parse_snapshot(mut s.domains, text) } else { parse_domains(text) }
         .Err(.NonZero { detail, .. }) => .Err(detail.clone())
         .Err(e) => .Err(cli_error_message(e))
     }
+    if action == "root" && result.is_ok() { load_zone(path, mut s.domains); s.domains.zone_error = "" }
+    apply_domains(mut s, action, move result)
+}
+
+priv fn apply_domains(mut s: AppState, action: str, move result: std.Result<Vec<DomainRow>, str>) {
     match move result {
         .Err(problem) => {
             if action == "root" { s.domains.zone_error = move problem; return }
@@ -273,7 +280,6 @@ priv fn execute_domain(mut s: AppState, move args: Vec<str>) needs { std.sys.Pro
             }
         }
         .Ok(rows) => {
-            if action == "root" { load_zone(path, mut s.domains); s.domains.zone_error = "" }
             if s.domains.remote_only {
                 s.domains.rows = remote_services(rows, s.peers)
             } else { s.domains.rows = move rows }

@@ -5,6 +5,7 @@ priv const TRAFFIC_PAGE: u64 = 10
 pub struct TrafficItem {
     pub local_time: str
     pub kind: str
+    pub address: str = ""
     pub route: str
     pub up: u64
     pub down: u64
@@ -23,6 +24,8 @@ priv fn traffic_kind(kind: str) -> str {
     match kind {
         "login" => "账号认证"
         "discover" => "设备发现"
+        "domains" => "同步域名"
+        "putdomains" => "更新域名"
         "inbox" => "收取邀请"
         "check" => "核对设备"
         "pair" => "设备配对"
@@ -52,7 +55,7 @@ priv fn parse_traffic(text: str) -> Option<Vec<TrafficItem>> needs { std.sys.Clo
     let rows = Vec.new<TrafficItem>()
     for line in text.lines() {
         let f = line.split(" ")
-        if f.len() != 7 || rows.len() >= 128 || (f[6] != "ok" && f[6] != "failed") { return .None }
+        if f.len() < 7 || f.len() > 9 || rows.len() >= 128 || (f[6] != "ok" && f[6] != "failed") { return .None }
         let numbers = Vec.new<u64>()
         for i in [0u64, 3u64, 4u64, 5u64] {
             let n: Option<u64> = try std.num.parse_u64(f[i])
@@ -61,7 +64,12 @@ priv fn parse_traffic(text: str) -> Option<Vec<TrafficItem>> needs { std.sys.Clo
             numbers.push(value)
         }
         let route = if f[1] == "transfer" { f[2].clone() } else { "control" }
-        rows.push(TrafficItem { local_time: transfer_time(numbers[0]), kind: traffic_kind(f[1]), route, up: numbers[1], down: numbers[2], micros: numbers[3], ok: f[6] == "ok" })
+        let address = if f.len() < 8 { "" } else if f[1] == "transfer" { f[7].replace(":local:", " → 本机:") } else { f[7].clone() }
+        if f.len() == 9 {
+            let label = if route == "relay" { "中继" } else if route == "control" { "IP" } else { "直连" }
+            address = "$address    ·    $label ${f[8]}"
+        }
+        rows.push(TrafficItem { local_time: transfer_time(numbers[0]), kind: traffic_kind(f[1]), address, route, up: numbers[1], down: numbers[2], micros: numbers[3], ok: f[6] == "ok" })
     }
     .Some(move rows)
 }
@@ -75,7 +83,12 @@ priv fn traffic_pages(b: TrafficBoard) -> u64 { (traffic_matches(b).len() + TRAF
 priv fn load_traffic(mut s: AppState, clear: bool) needs { std.sys.Process, std.sys.Clock } {
     let .Some(path) = s.cli_path else { return }
     let args: Vec<str> = if clear { ["traffic", "clear"] } else { ["traffic"] }
-    match run_cli_action(path, "流量日志", move args, CLI_TIMEOUT_NS) {
+    let result = run_cli_action(path, "流量日志", move args, CLI_TIMEOUT_NS)
+    apply_traffic(mut s, move result, clear)
+}
+
+priv fn apply_traffic(mut s: AppState, move result: std.Result<str, CliError>, clear: bool) needs { std.sys.Clock } {
+    match move result {
         .Ok(text) => {
             let .Some(rows) = parse_traffic(text) else { s.traffic = TrafficBoard { problem: "日志格式有误。" }; return }
             s.traffic = TrafficBoard { rows: move rows, filter: if clear { "all" } else { s.traffic.filter.clone() } }
@@ -134,7 +147,7 @@ priv fn draw_traffic(s: AppState, t: shadcn.Theme, sc: SemanticColors, mut v: ui
                         shadcn.text(mut v, "down", transfer_size(down), t, 13.5, ui.FACE_MEDIUM, t.foreground)
                     }
                     if rows.is_empty() {
-                        let msg = if !b.problem.is_empty() { b.problem.clone() } else if b.filter == "all" { "暂无流量记录" } else { "暂无${route_title(b.filter)}记录" }
+                        let msg = if s.loading.is_some() { "正在读取流量日志…" } else if !b.problem.is_empty() { b.problem.clone() } else if b.filter == "all" { "暂无流量记录" } else { "暂无${route_title(b.filter)}记录" }
                         v.row("empty", ui.Box { h: .Fixed { pt: 104.0 }, align: .Center, justify: .Center }) { mut v =>
                             shadcn.text(mut v, "message", msg, t, 13.5, ui.FACE_MEDIUM, t.muted_foreground)
                         }
@@ -171,7 +184,8 @@ priv fn draw_transfer(item: Option<TrafficItem>, index: u64, compact: bool, t: s
     let elapsed: ui.Sizing = .Fixed { pt: if compact { 65.0 } else { 82.0 } }
     let rate: ui.Sizing = .Fixed { pt: if compact { 78.0 } else { 96.0 } }
     let status: ui.Sizing = .Fixed { pt: 40.0 }
-    v.row_ix(index, ui.Box { h: .Fixed { pt: if header { 36.0 } else { 42.0 } }, align: .Center, gap: if compact { 4.0 } else { 9.0 } }) { mut v =>
+    let detail = if item is .Some(r) { r.address.clone() } else { "" }
+    v.row_ix(index, ui.Box { h: .Fixed { pt: if header { 36.0 } else if detail.is_empty() { 42.0 } else { 32.0 } }, align: .Center, gap: if compact { 4.0 } else { 9.0 } }) { mut v =>
         if item is .Some(r) {
             v.text_box("time", r.local_time, time, .Hug, style)
             v.text_box("kind", r.kind, request, .Hug, style)
@@ -190,6 +204,13 @@ priv fn draw_transfer(item: Option<TrafficItem>, index: u64, compact: bool, t: s
             v.text_box("elapsed", "耗时", elapsed, .Hug, style)
             v.text_box("speed", "平均速率", rate, .Hug, style)
             v.text_box("result", "结果", status, .Hug, style)
+        }
+    }
+    if !detail.is_empty() {
+        v.row("address-$index", ui.Box { h: .Hug, pad: ui.Insets { bottom: 9.0 }, gap: if compact { 4.0 } else { 9.0 } }) { mut v =>
+            let muted = v.style(ui.Style { font, color: .Some(t.muted_foreground) })
+            v.text_box("label", "地址", time, .Hug, muted)
+            shadcn.para(mut v, "value", detail, t, if compact { 11.5 } else { 12.5 }, ui.FACE_REGULAR, t.muted_foreground)
         }
     }
 }

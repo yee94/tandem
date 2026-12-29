@@ -53,7 +53,6 @@ pub enum PendingAction {
     None
     RefreshAll
     Domains { pub args: Vec<str> }
-    LoadSettings
     OpenDeployment
     OpenTrial
     CopyServer
@@ -123,6 +122,7 @@ pub struct AppState {
     pub device_page: u64 = 0
     pub scan_due: bool = false
     pub scanning: bool = false
+    pub loading: Option<NavTab> = .None
     pub agent_enabled: bool = false
     pub menu_enabled: bool = true
     pub desktop_permissions: i32 = 0
@@ -253,7 +253,7 @@ pub fn reduce(mut s: AppState, move msg: Msg, mut _cmds: ui.Cmds<Msg>) {
         .CopyServer => { if !s.server.saved.is_empty() { s.pending = .CopyServer } }
         .FilterTraffic(route) => { s.traffic.filter = move route; s.traffic.page = 0 }
         .TrafficPage(n) => { if n < traffic_pages(s.traffic) { s.traffic.page = n } }
-        .LoadTraffic => { s.pending = .Traffic { clear: false } }
+        .LoadTraffic => { if s.nav is .Traffic { s.loading = .Some(.Traffic) } }
         .ClearTraffic => { s.modal = .ClearTraffic }
         .ConfirmClearTraffic => {
             if s.modal is .ClearTraffic {
@@ -272,8 +272,9 @@ pub fn reduce(mut s: AppState, move msg: Msg, mut _cmds: ui.Cmds<Msg>) {
             s.copied_recently = false
         }
         .RefreshAll => {
-            if s.nav is .Traffic && s.account.is_some() {
-                s.pending = .Traffic { clear: false }
+            if (s.nav is .Traffic || s.nav is .Domains) && s.account.is_some() {
+                s.loading = .Some(s.nav)
+                if s.nav is .Domains && !s.scanning { s.scan_due = true }
                 return
             }
             s.copied_recently = false
@@ -351,15 +352,14 @@ pub fn reduce(mut s: AppState, move msg: Msg, mut _cmds: ui.Cmds<Msg>) {
         .DisconnectDesktop => { s.remote_desktop = LinkJob {} }
         .SelectNav { tab } => {
             if (s.nav is .Settings) || (tab is .Settings) { s.login_input.set(""); s.credential = "" }
-            if tab is .Devices || tab is .Domains { s.scan_due = true }
+            if (tab is .Devices || tab is .Domains) && !s.scanning { s.scan_due = true }
             s.nav = tab
             s.notice = .None
-            if tab is .Domains {
-                s.domains.remote_only = false
-                s.pending = .Domains { args: ["domain", "list"] }
+            if tab is .Domains { s.domains.remote_only = false }
+            s.loading = match tab {
+                .Domains | .Settings | .Traffic => .Some(tab)
+                .Devices | .Identity => .None
             }
-            if tab is .Settings { s.pending = .LoadSettings }
-            if tab is .Traffic { s.pending = .Traffic { clear: false } }
         }
         .OpenIdentityDetail => {
             s.modal = .IdentityDetail
@@ -434,6 +434,7 @@ pub fn apply_paste_login_result(mut s: AppState, content: Option<str>) {
 
 /// 刷新本机设备标识、已登录账号状态与本地同账号清单（真实调用同目录 CLI）。
 pub fn execute_refresh(mut s: AppState) needs { std.sys.Process, std.sys.Fs } {
+    s.loading = .None
     s.scan_due = true
     s.busy_label = ""
     let previous = s.account.clone()
@@ -553,7 +554,6 @@ pub fn execute_cli_action(mut s: AppState, move action: PendingAction) needs { s
                 s.notice = .Some(Notice { tone: .Warn, title: "系统解析未启用", detail: "请检查管理员授权和应用签名。" })
             }
         }
-        .LoadSettings => load_settings(mut s)
         .Traffic { clear } => load_traffic(mut s, clear)
         .OpenWeb { .. } | .OpenBrowser { .. } | .Revoke { .. } | .CopyAgent | .OpenDeployment | .OpenTrial | .CheckUpdate | .RequestPermission(_) | .CopyServer | .CopyDomain { .. } | .CopyIdentity { .. } | .PasteIntoLoginField => {
             s.busy_label = ""

@@ -2,7 +2,7 @@ namespace tandem_ui
 
 priv fn agent_prompt(cli: str) -> str {
     let path = cli.replace("'", "'\\''")
-    "先运行 '$path' rpc call rpc.info 查看可用方法，再调用 device.list 按 result.devices[].domain 查找同账号设备。只操作我指定的设备和服务。\n访问设备直接使用返回的域名和端口，无需创建域名。启用系统解析后可直接访问，未启用时可用本机 SOCKS5，默认 socks5h://127.0.0.1:17890。以目标服务响应验证连通性，ready 只代表账号授权。\n仅在我要求管理自定义域名时查询 domain.list。参数用单行 JSON，写入后回读。domain.preview 只预览路径。\n完整 Skill 见 https://github.com/yee94/tandem/blob/main/skills/tandem/SKILL.md"
+    "先运行 '$path' rpc call rpc.info 查看可用方法，再调用 device.list 按 result.devices[].domain 查找同账号设备。只操作我指定的设备和服务。\n访问设备直接使用返回的域名和端口，无需创建域名。启用系统解析后可直接访问，未启用时可用本机 SOCKS5，默认 socks5h://127.0.0.1:17890。以目标服务响应验证连通性，ready 只代表账号授权。\n根域名和别名会加密同步到同账号所有设备。仅在我要求管理自定义域名时查询 domain.list。参数用单行 JSON，写入后回读。domain.preview 只预览路径。\n完整 Skill 见 https://github.com/yee94/tandem/blob/main/skills/tandem/SKILL.md"
 }
 
 priv fn settings_switch(mut v: ui.View<Msg>, enabled: bool, t: shadcn.Theme, label: str, move event: Msg) {

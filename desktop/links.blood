@@ -6,7 +6,7 @@ pub enum ResolutionStatus { Checking, Off, Ready, Partial }
 pub enum LinkMsg {
     Copy
     Assign
-    EditService(str)
+    OpenService(str)
     ReloadServices
     Service(str)
     Bind(str)
@@ -37,30 +37,17 @@ priv fn device_port(s: AppState, card: PairCard) -> str {
     if valid_link_port(port) { port.clone() } else { "" }
 }
 
-priv fn open_service_editor(mut s: AppState, card: PairCard, id: str) {
+priv fn open_service_editor(mut s: AppState, card: PairCard) {
     if !s.domains.problem.is_empty() { return }
-    let edit: Option<u64> = .None
-    if !id.is_empty() {
-        for i in 0..s.domains.rows.len() {
-            let row = s.domains.rows[i]
-            if row.id == id && row.device.raw == card.raw { edit = .Some(i); break }
-        }
-        if edit.is_none() { return }
-    }
     s.nav = .Domains
     s.notice = .None
     if s.domains.remote_only { s.pending = .Domains { args: ["domain", "list"] } }
     s.domains.remote_only = false
     update_domain(mut s,.ClearSearch)
-    if edit is .Some(i) {
-        s.domains.page = i / DOMAINS_PER_PAGE
-        update_domain(mut s,.Edit(i))
-    } else {
-        let port = device_port(s,card)
-        update_domain(mut s,.New)
-        update_domain(mut s,.Select(card.clone()))
-        if !port.is_empty() { s.domains.draft.url.set("http://127.0.0.1:$port") }
-    }
+    let port = device_port(s,card)
+    update_domain(mut s,.New)
+    update_domain(mut s,.Select(card.clone()))
+    if !port.is_empty() { s.domains.draft.url.set("http://127.0.0.1:$port") }
 }
 
 priv fn update_link(mut s: AppState, move event: LinkMsg) {
@@ -68,8 +55,17 @@ priv fn update_link(mut s: AppState, move event: LinkMsg) {
         if s.account.is_none() || !has_account_device(s.peers, card.raw) { return }
         let url = "http://${std.text.lower(card.host)}.${s.domains.zone}/"
         if event is .Copy { s.pending = .CopyDomain { name: url } }
-        else if event is .Assign { open_service_editor(mut s, card.clone(), "") }
-        else if event is .EditService(id) { open_service_editor(mut s, card.clone(), id) }
+        else if event is .Assign { open_service_editor(mut s, card.clone()) }
+        else if event is .OpenService(id) {
+            if !s.domains.problem.is_empty() { return }
+            for row in s.domains.rows {
+                if row.id == id && row.device.raw == card.raw {
+                    s.pending = .OpenBrowser { url: service_url(row) }
+                    s.modal = .None
+                    return
+                }
+            }
+        }
         else if event is .ReloadServices { s.pending = .Domains { args: ["domain", "list"] } }
         else if event is .Web(false) && std.os.macos() {
             s.pending = .OpenBrowser { url }
@@ -79,7 +75,7 @@ priv fn update_link(mut s: AppState, move event: LinkMsg) {
     }
     let .Link { card } = s.modal else { return }
     match move event {
-        .Copy | .Assign | .EditService(_) | .ReloadServices => {}
+        .Copy | .Assign | .OpenService(_) | .ReloadServices => {}
         .Web(secure) => {
             if std.os.macos() && s.account.is_some() && has_account_device(s.peers, card.raw) && valid_link_port(s.service_port) {
                 let scheme = if secure { "https" } else { "http" }
@@ -172,8 +168,8 @@ priv fn link_row(job: LinkJob, t: shadcn.Theme, mut v: ui.View<Msg>) {
 priv fn draw_access_service(row: DomainRow, t: shadcn.Theme, sc: SemanticColors, mut v: ui.View<Msg>) {
     let style = v.style(ui.Style { hover_bg: .Some(sc.surface_hover), radius: 10.0, corners: .Rounded, pad: ui.Insets.xy(10.0,8.0) })
     v.row(row.id, ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 10.0, style }) { mut v =>
-        v.on_click(.Link(.EditService(row.id.clone())))
-        v.describe(0u8,"编辑 ${row.service} ${row.name}")
+        v.on_click(.Link(.OpenService(row.id.clone())))
+        v.describe(0u8,"在浏览器打开 ${row.service} ${row.name}")
         shadcn.icon(mut v,"site","globe",18.0,t.primary)
         v.col("info",ui.Box { w: .Fill, h: .Hug, gap: 3.0 }) { mut v =>
             let title = v.style(ui.Style { font: t.font(14.0,ui.FACE_MEDIUM), color: .Some(t.foreground) })
@@ -185,7 +181,7 @@ priv fn draw_access_service(row: DomainRow, t: shadcn.Theme, sc: SemanticColors,
             let port = url.port ?? (if url.scheme == "https" { 443u16 } else { 80u16 })
             shadcn.text(mut v,"port",":$port",t,12.0,ui.FACE_MONO,t.muted_foreground)
         }
-        shadcn.icon(mut v,"go","chevron.right",12.0,t.muted_foreground)
+        shadcn.text(mut v,"open","打开",t,13.0,ui.FACE_MEDIUM,t.primary)
     }
 }
 

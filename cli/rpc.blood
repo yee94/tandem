@@ -63,7 +63,7 @@ priv struct RpcInfo {
         "domain.edit {id,service,card,name,url,match_path?,replace_path?,keep_query?}",
         "domain.preview {name,path}", "domain.remove {id}",
     ]
-    hint: str = "device.list 返回 devices[].domain，设备访问直接使用该域名和 TCP 端口。ready 只表示同账号授权。简单回环服务别名按端口转发，路径重写仅预览。编辑时保留原 id、card 和未修改的字段。keep_query 是布尔值，默认 true。"
+    hint: str = "device.list 返回 devices[].domain，设备访问直接使用该域名和 TCP 端口。ready 只表示同账号授权。根域名和服务别名在同账号设备间加密同步。简单回环服务别名按端口转发，路径重写仅预览。编辑时保留原 id、card 和未修改的字段。keep_query 是布尔值，默认 true。"
 }
 
 priv struct RpcAction {
@@ -149,7 +149,7 @@ priv fn rpc_execute(session: RpcSession, action: RpcAction) -> std.Result<str, s
     if action.op == "discover" {
         let raw = authorize(root, mine, sk, "discover", "-")?
         let devices = Vec.new<DiscoveredDevice>()
-        let zone = domain_config(root)?.zone
+        let zone = sync_domains(root,mine,sk)?.zone
         let entries = account_cards(raw)?
         for line in raw.lines() {
             let parts = line.split(" ")

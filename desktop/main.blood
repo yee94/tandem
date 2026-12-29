@@ -36,6 +36,7 @@ priv fn window_spec(theme: ui.tokens.Theme) -> ui.app.WindowSpec {
 
 priv fn declare_window(s: AppState, mut sh: ui.app.Shell<ui.app.Main, Msg>) {
     sh.window_with(ui.app.MAIN, WINDOW_TITLE, window_spec(s.theme))
+    if s.loading.is_some() { sh.every("tab_io", std.time.Duration { ns: 32_000_000 }, .Noop) }
     if s.account.is_some() { sh.every("presence", std.time.Duration { ns: if s.presence.probing.is_empty() { 3000000000 } else { 400000000 } }, .Noop) }
     if s.remote_desktop.active || s.access.active { sh.every("link_io", std.time.Duration { ns: 250000000 }, .Noop) }
     if std.os.macos() && (s.menu_enabled || s.nav is .Settings) { sh.every("menu", std.time.Duration { ns: 1_000_000_000 }, .Noop) }
@@ -140,7 +141,13 @@ priv fn flush_pending(
             let _ = r.with_window(ui.app.MAIN) { mut w =>
                 pasted = w.clipboard_read()
             }
-            apply_paste_login_result(mut s, pasted)
+            if s.nav is .Domains && s.account.is_some() {
+                if private_action(s.cli_path ?? "", ["domain", "unlock"], pasted ?? "") is .Ok(_) {
+                    execute_domain(mut s, ["domain", "list"])
+                } else {
+                    s.notice = .Some(Notice { tone: .Warn, title: "未能启用同步", detail: "请复制当前账号的完整登录信息，再试一次。" })
+                }
+            } else { apply_paste_login_result(mut s, pasted) }
             true
         }
         other => {
@@ -210,6 +217,7 @@ priv fn run_desktop() -> u8 needs { ui.WindowHost, std.sys.Process, std.sys.Fs, 
     let hosting = LinkJob {}
     let permission_check: u64 = 0
     let scan_buffer = std.bytes.Bytes.with_capacity(4096)
+    let tab_load = TabLoad {}
     let scan = scan_devices(.None, mut scan_buffer, mut state)
 
     while r.next(
@@ -240,7 +248,12 @@ priv fn run_desktop() -> u8 needs { ui.WindowHost, std.sys.Process, std.sys.Fs, 
             }
             state.pending = .None
         }
-        let changed = flush_pending(mut r, mut state)
+        if state.pending is .Domains { .. } | .Traffic { .. } | .RefreshAll | .Logout | .PasteIntoLoginField {
+            state.loading = .None
+        }
+        let starting = state.loading.is_some() && tab_load.child.is_none()
+        let changed = tick_tab(mut tab_load, mut state) || starting
+        if flush_pending(mut r, mut state) { changed = true }
         if logging_out && state.account.is_none() {
             if move probe.take() is .Some(child) { child.abort() }
             if move scan.take() is .Some(child) { child.abort() }
@@ -317,6 +330,7 @@ priv fn run_desktop() -> u8 needs { ui.WindowHost, std.sys.Process, std.sys.Fs, 
         }
     }
     if move scan is .Some(child) { child.abort() }
+    if move tab_load.child is .Some(child) { child.abort() }
     if move probe is .Some(child) { child.abort() }
     stop_link(move remote_desktop)
     stop_link(move access)

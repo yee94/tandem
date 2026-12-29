@@ -3,6 +3,9 @@ namespace tandem
 // Keep only measured body byte counts and route metadata. Never store curl output.
 priv struct Transfer {
     route: str = "unknown"
+    address: str = ""
+    remote: str = ""
+    port: u16 = 0
     up: u64 = 0
     down: u64 = 0
 }
@@ -20,18 +23,30 @@ priv fn transfer_metrics(text: str) -> Transfer {
         else if f[3] != "0" { "unknown" }
         else if ip.starts_with("169.254.") || ip.starts_with("fe80:") { "lan" }
         else { "direct" }
-    Transfer { route, up, down }
+    Transfer { route, up, down, remote: if f[3] == "1" { "" } else { ip.clone() } }
+}
+
+priv fn traffic_address(value: str) -> bool {
+    if value.is_empty() || value.len() > 320 { return false }
+    let host = value.strip_prefix("https://") ?? value.strip_prefix("http://") ?? value.clone()
+    if host.is_empty() { return false }
+    for ch in host.chars() {
+        if !(ch >= 48 && ch <= 57 || ch >= 65 && ch <= 90 || ch >= 97 && ch <= 122 || ch == 45 || ch == 46 || ch == 58 || ch == 95 || ch == 91 || ch == 93) { return false }
+    }
+    true
 }
 
 priv fn traffic_rows(root: str) -> Vec<str> needs { Windows, std.sys.Fs } fails { std.sys.IoError } {
     let file = "$root/traffic"
     if !std.sys.Fs.exists(file)? { return [] }
-    let bytes = read_private(file, 16384)?
+    let bytes = read_private(file, 65536)?
     let rows = (std.text.from_utf8_slice(bytes) ?? "!").lines()
     if rows.len() > 128 { fail refused() }
     for row in rows {
         let f = row.split(" ")
-        if f.len() != 7 || !(f[1] == "login" || f[1] == "leave" || f[1] == "discover" || f[1] == "inbox" || f[1] == "check" || f[1] == "pair" || f[1] == "forget" || f[1] == "desktop" || f[1] == "status" || f[1] == "transfer") { fail refused() }
+        if f.len() < 7 || f.len() > 9 || !(f[1] == "login" || f[1] == "leave" || f[1] == "discover" || f[1] == "domains" || f[1] == "putdomains" || f[1] == "inbox" || f[1] == "check" || f[1] == "pair" || f[1] == "forget" || f[1] == "desktop" || f[1] == "status" || f[1] == "transfer") { fail refused() }
+        if f.len() >= 8 && !traffic_address(f[7]) { fail refused() }
+        if f.len() == 9 && (f[8].len() > 64 || !traffic_address(f[8])) { fail refused() }
         if !(f[2] == "direct" || f[2] == "udp" || f[2] == "ipv6" || f[2] == "lan" || f[2] == "loopback" || f[2] == "proxy" || f[2] == "unknown" || f[2] == "relay") { fail refused() }
         if f[6] != "ok" && f[6] != "failed" { fail refused() }
         for i in [0u64, 3u64, 4u64, 5u64] {
@@ -44,11 +59,20 @@ priv fn traffic_rows(root: str) -> Vec<str> needs { Windows, std.sys.Fs } fails 
 
 // The existing store lock covers the request and the bounded, newest-first log.
 priv fn record_transfer(root: str, op: str, at: i64, sample: Transfer, micros: u64, ok: bool) needs { Windows, std.sys.Fs } fails { std.sys.IoError } {
+    save_traffic(root, [traffic_line(op, at, sample, micros, ok)])?
+}
+
+priv fn traffic_line(op: str, at: i64, sample: Transfer, micros: u64, ok: bool) -> str {
     let kind = op.split(":")[0]
     // The protocol's relay operation only checks consent. No payload is relayed.
     let action = if kind == "relay" { "status" } else { kind.clone() }
     let result = if ok { "ok" } else { "failed" }
-    let rows: Vec<str> = ["${at / 1000000000} $action ${sample.route} ${sample.up} ${sample.down} $micros $result"]
+    let address = if traffic_address(sample.address) { " ${sample.address}" } else { "" }
+    let remote = if sample.remote.len() <= 64 && traffic_address(sample.remote) { " ${sample.remote}" } else { "" }
+    "${at / 1000000000} $action ${sample.route} ${sample.up} ${sample.down} $micros $result$address$remote"
+}
+
+priv fn save_traffic(root: str, move rows: Vec<str>) needs { Windows, std.sys.Fs } fails { std.sys.IoError } {
     for row in traffic_rows(root)? {
         if rows.len() == 128 { break }
         rows.push(row.clone())

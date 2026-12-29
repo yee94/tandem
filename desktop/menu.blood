@@ -15,7 +15,7 @@ priv fn menu_rows(home: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.Io
     let fd = std.sys.Fs.open(path, .ReadNonBlockNoFollow)?
     defer { std.sys.Fs.close(move fd) ?? () }
     let info = std.sys.Fs.stat_fd(fd)?
-    if info.kind != .File || info.nlink != 1 || (info.mode & 511) != 384 || info.len > 16384 { return [] }
+    if info.kind != .File || info.nlink != 1 || (info.mode & 511) != 384 || info.len > 65536 { return [] }
     let data = std.bytes.Bytes.with_capacity(info.len)
     if std.sys.Fs.read_at(fd, 0, info.len, mut data)? != info.len { return [] }
     let rows = (data.to_str() ?? "").lines()
@@ -34,7 +34,7 @@ priv fn menu_delta(previous: [str], rows: [str]) -> (u64, u64) {
             if same { break }
         }
         let fields = rows[i].split(" ")
-        if fields.len() != 7 { continue }
+        if fields.len() < 7 || fields.len() > 9 { continue }
         let sent = std.num.parse_u64(fields[3]) ?? 0
         let received = std.num.parse_u64(fields[4]) ?? 0
         if sent <= 99999999999 && received <= 99999999999 { up += sent; down += received }

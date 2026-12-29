@@ -39,6 +39,10 @@ priv fn active_devices(root: str, mut mine: str) -> Vec<str> needs { Windows, st
     defer Sodium.clear(mut sk)
     if Sodium.derive(mut pk, mut sk, seed) != 0 { fail refused() }
     mine = local_card(pk)?
+    // A temporary sync failure must not interrupt independent device discovery.
+    if std.sys.Fs.exists("$root/domain-key")? {
+        let _ = sync_domains(root, mine, sk) ?? DomainConfig {}
+    }
     account_cards(authorize(root, mine, sk, "discover", "-")?)?
 }
 
