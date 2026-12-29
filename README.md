@@ -2,11 +2,11 @@
 
 **中文** | [English](README.en.md)
 
-Tandem 是基于 **Blood 0.0.26** 原生开发的轻量跨设备互联工具。账号只需开通一次，同账号设备自动发现、配对一次即默认互信；内置自研 **TDP2** 加密传输协议，在不改动系统网络的前提下打通局域网直连、IPv6 直连、可选 UDP 打洞与加密 TCP 中继。
+**Tandem** 是基于 Blood 的轻量 Tailscale，将不同网络下的机器高效地连成可直接访问的节点（远程桌面、端口与服务），不改动系统网络，不影响现有的 Clash、FlClash 或 VPN。安装包：macOS **3.09 MiB**、Windows **2.15 MiB**、Linux ARM64 **838 KiB**。
 
 - **自研 TDP2 协议**：局域网 TCP 优先、IPv6 TCP 直连、可选 UDP 直连、TCP 中继自动回退；单会话复用 64 条并发流，切路不掉线。
 - **零网络侵入**：不建 TUN、不改系统代理、不接管默认路由、不劫持全局 DNS、不改 `hosts`，与 Clash / FlClash 直接共存。
-- **极小原生体积**：macOS **3.09 MiB**、Windows **2.15 MiB**，无 Electron、Node.js 或 Go 运行时。
+- **零运行时依赖**：Blood 0.0.26 原生编译，无 Electron、Node.js 或 Go 运行时。
 - **AI 原生 + 实时速率**：设置页单开关启用本机 Unix Socket RPC（内置 Skill）；macOS 菜单栏常驻上下行速率。
 
 ---

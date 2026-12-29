@@ -2,11 +2,11 @@
 
 [中文](README.md) | **English**
 
-Tandem is a lightweight cross-device connectivity tool built natively with **Blood 0.0.26**. Create an account once, let your devices discover each other automatically, and pair once to trust by default. Its custom **TDP2** encrypted transport prefers LAN TCP, then IPv6 TCP, tries optional UDP hole punching, and falls back to an encrypted TCP relay — without touching your system network.
+**Tandem** is a lightweight Tailscale built with Blood, efficiently connecting machines across different networks into directly reachable nodes (remote desktop, local ports, and services) without changing system networking or interfering with Clash, FlClash, or existing VPNs. Package sizes: macOS **3.09 MiB**, Windows **2.15 MiB**, Linux ARM64 **838 KiB**.
 
 - **Custom TDP2 protocol**: LAN TCP first, then IPv6 TCP, optional UDP direct, and encrypted TCP relay fallback; multiplexes 64 concurrent streams per session without dropping connections on route change.
 - **Zero network takeover**: No TUN interface, system proxy edits, default route changes, global DNS hijack, or `hosts` edits — coexists cleanly with Clash / FlClash / existing VPNs.
-- **Tiny native binaries**: macOS **3.09 MiB**, Windows **2.15 MiB** — no Electron, Node.js, or Go runtime.
+- **Zero runtime dependencies**: Compiled natively with Blood 0.0.26 — no Electron, Node.js, or Go runtime.
 - **AI-native + live rates**: One Settings toggle enables local Unix Socket RPC (built-in Skill); macOS menu bar shows live up/down throughput.
 
 ---
