@@ -143,7 +143,7 @@ priv fn draw_traffic(s: AppState, t: shadcn.Theme, sc: SemanticColors, mut v: ui
                     }
                 }
                 v.row("footer", ui.Box { h: .Hug, gap: 8.0, align: .Center }) { mut v =>
-                    shadcn.para(mut v, "scope", "仅统计账号服务的请求与响应正文大小，保留最近 128 条。", t, 12.0, ui.FACE_REGULAR, t.muted_foreground)
+                    shadcn.para(mut v, "scope", "统计账号请求和设备传输的业务字节，保留最近 128 条。", t, 12.0, ui.FACE_REGULAR, t.muted_foreground)
                     let pages = traffic_pages(b)
                     if pages > 1 {
                         let prev = if b.page > 0 { b.page - 1 } else { 0u64 }

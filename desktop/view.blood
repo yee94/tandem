@@ -655,7 +655,12 @@ priv fn draw_devices_view(s: AppState, t: shadcn.Theme, sc: SemanticColors, mut 
         v.row("dev_toolbar", ui.Box { h: .Fixed { pt: 72.0 }, align: .Center, justify: .SpaceBetween, gap: 12.0, style: hdr_pad }) { mut v =>
             v.row("dev_tb_l", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 8.0 }) { mut v =>
                 shadcn.text(mut v, "dev_h", "设备", t, 23.0, ui.FACE_SEMIBOLD, t.foreground)
-                draw_soft_pill(mut v, "dev_auth", "lock.shield", "同账号设备", t.muted_foreground, sc.surface_soft, t)
+                if s.sharing.active || s.access.active {
+                    let job = if s.access.active { s.access } else { s.sharing }
+                    if parse_card(job.peer) is .Ok(target) {
+                        shadcn.button(mut v, "manage_links", "管理连接", shadcn.ButtonProps { variant: .Secondary, size: .Sm }, t, .ConnectDevice(target.clone()))
+                    }
+                } else { draw_soft_pill(mut v, "dev_auth", "lock.shield", "同账号设备", t.muted_foreground, sc.surface_soft, t) }
             }
             if !empty {
                 draw_pair_actions(can_act, t, mut v)

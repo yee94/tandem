@@ -106,3 +106,18 @@ test "control and data records cannot substitute for each other" {
     assert !valid(encode(ACK, 1, "")) && !valid(encode(DATA, 0, "a"))
     assert !valid(encode(OPEN, 2, "a")) && !valid(encode(PROBE, 0, ""))
 }
+
+test "cumulative acknowledgments cannot retire unsent or missing records" {
+    let w = Window { next: 12 }
+    for seq in 8u64..12u64 {
+        w.pending.push(Flight { seq, sent: 100, wire: encode(DATA, 1, "x") })
+    }
+    w.ack(13, 400)
+    assert w.pending.len() == 4
+    w.ack(10, 400)
+    w.ack(9, 500)
+    assert w.pending.len() == 2 && w.pending[0].seq == 10
+    assert !w.timeout(100+w.rto-1) && w.timeout(100+w.rto)
+    w.ack(12, 600)
+    assert w.pending.is_empty() && !w.timeout(2000000000)
+}

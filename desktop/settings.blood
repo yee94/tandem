@@ -83,7 +83,7 @@ priv fn draw_settings(s: AppState, t: shadcn.Theme, sc: SemanticColors, mut v: u
                     v.row("menu", ui.Box { h: .Hug, style: group, align: .Center, gap: 12.0 }) { mut v =>
                         v.col("info", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
                             shadcn.text(mut v, "title", "在菜单栏显示 Tandem 速率", t, 14.0, ui.FACE_MEDIUM, t.foreground)
-                            shadcn.para(mut v, "detail", "仅统计 Tandem 请求流量。点击菜单栏图标查看已配对服务。", t, 12.5, ui.FACE_REGULAR, t.muted_foreground)
+                            shadcn.para(mut v, "detail", "统计账号请求与设备传输。点击菜单栏图标查看已配对服务。", t, 12.5, ui.FACE_REGULAR, t.muted_foreground)
                         }
                         settings_switch(mut v, s.menu_enabled, t, "在菜单栏显示 Tandem 速率", .ToggleMenu)
                     }
@@ -137,8 +137,8 @@ priv fn draw_settings(s: AppState, t: shadcn.Theme, sc: SemanticColors, mut v: u
                 }
                 v.row("relay", ui.Box { h: .Hug, style: group, align: .Center, gap: 9.0 }) { mut v =>
                     shadcn.icon(mut v, "relay_icon", "arrow.left.arrow.right", 17.0, t.muted_foreground)
-                    shadcn.para(mut v, "name", "设备间流量中继", t, 14.0, ui.FACE_MEDIUM, t.foreground)
-                    shadcn.text(mut v, "state", "尚未接入", t, 13.0, ui.FACE_REGULAR, t.muted_foreground)
+                    shadcn.para(mut v, "name", "设备连接方式", t, 14.0, ui.FACE_MEDIUM, t.foreground)
+                    shadcn.text(mut v, "state", "优先直连，自动切换中继", t, 13.0, ui.FACE_REGULAR, t.muted_foreground)
                 }
             }
         }

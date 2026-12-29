@@ -86,7 +86,7 @@ priv fn multiplex(fd: std.os.Fd, udp: std.os.Fd, listener: std.os.Fd, s: PeerSes
         if now >= beat+10000000000 { control(mut l, fd, transport.BEAT, "")?; beat = now }
         if l.direct.is_some() && (l.window.timeout(now) || now >= l.seen+2500000000) { fallback(mut l, fd)? }
         if now >= l.tick+1000000000 { probes(mut l, udp, now)? }
-        if (l.measure.route == "direct") != l.direct.is_some() || now >= l.started+10000000000 { flush_link(mut l, s, now) }
+        if (l.measure.route == "direct") != l.direct.is_some() || now >= l.started+1000000000 { flush_link(mut l, s, now) }
         if !ready && (l.direct.is_some() || now >= start+350000000) {
             ready = true
             if l.direct.is_none() { std.sys.Stdio.write_out("relay\n")? }
