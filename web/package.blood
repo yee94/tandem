@@ -2,4 +2,5 @@ Package {
     name: "tandem_web"
     entry: "tandem_web.main"
     caps: [.Env, .Fs, .Process, .Stdio]
+    deps: [Dep { name: "i18n", caps: [] }]
 }

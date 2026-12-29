@@ -145,7 +145,7 @@ priv fn path_ready(l: Link, s: PeerSession, elapsed: u64) -> bool {
     l.direct.is_some() || elapsed >= if s.udp_enabled { 700_000_000u64 } else { 350_000_000u64 }
 }
 
-priv fn multiplex(fd: std.os.Fd, server: std.sys.SocketAddr, listener: std.os.Fd, s: PeerSession, sk: [u8], mut l: Link, attached: bool) needs { std.tasks.Tasks, Interfaces, Screen, Windows, std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Clock, std.sys.Stdio, Sodium } fails { std.sys.IoError } {
+priv fn multiplex(fd: std.os.Fd, server: std.sys.SocketAddr, listener: std.os.Fd, s: PeerSession, sk: [u8], mut l: Link, attached: bool) needs { std.tasks.Tasks, Interfaces, Screen, Windows, std.sys.Env, std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Clock, std.sys.Stdio, Sodium } fails { std.sys.IoError } {
     let queue = std.sync.Channel.new<LinkSample>(16)
     defer std.sync.Channel.release(move queue)
     let verified = std.sync.Atomic.new(std.perf.now_ns())
@@ -159,7 +159,7 @@ priv fn multiplex(fd: std.os.Fd, server: std.sys.SocketAddr, listener: std.os.Fd
     }
 }
 
-priv fn pump_link(fd: std.os.Fd, server: std.sys.SocketAddr, listener: std.os.Fd, s: PeerSession, mut l: Link, attached: bool, queue: std.sync.Channel<LinkSample>, verified: std.sync.Atomic<u64>) needs { Interfaces, Screen, Windows, std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, Sodium } fails { std.sys.IoError } {
+priv fn pump_link(fd: std.os.Fd, server: std.sys.SocketAddr, listener: std.os.Fd, s: PeerSession, mut l: Link, attached: bool, queue: std.sync.Channel<LinkSample>, verified: std.sync.Atomic<u64>) needs { Interfaces, Screen, Windows, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, Sodium } fails { std.sys.IoError } {
     let udp: Option<std.os.Fd> = .None
     defer { if move udp is .Some(sock) { std.sys.Net.close_quiet(move sock) } }
     let udp_started = false

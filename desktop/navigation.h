@@ -35,6 +35,7 @@ static const CGFloat navHeight = 44;
 // A single selection model includes Settings below a flexible, non-selectable spacer.
 @interface TandemNavigation : NSTableView <NSTableViewDelegate, NSTableViewDataSource>
 @property(nonatomic,copy) NSString *badge;
+@property(nonatomic,copy) NSArray<NSString *> *titles;
 @property(nonatomic) BOOL syncing;
 @property(nonatomic) NSSize viewport;
 @property(nonatomic,strong) NSView *indicator;
@@ -53,7 +54,8 @@ static const CGFloat navHeight = 44;
         self.allowsMultipleSelection = NO;
         self.allowsEmptySelection = NO;
         self.focusRingType = NSFocusRingTypeNone;
-        self.accessibilityLabel = @"导航";
+        self.accessibilityLabel = @"Navigation";
+        self.titles = @[@"Devices", @"Domains", @"Traffic", @"Identity", @"", @"Settings"];
         NSTableColumn *column = [[NSTableColumn alloc] initWithIdentifier:@"page"];
         [self addTableColumn:column];
 #if !__has_feature(objc_arc)
@@ -147,7 +149,8 @@ static const CGFloat navHeight = 44;
 }
 - (NSView *)tableView:(NSTableView *)table viewForTableColumn:(NSTableColumn *)column row:(NSInteger)row {
     if (row == 4) return nil;
-    NSString *name = @[@"设备",@"域名分配",@"流量",@"本机身份",@"",@"设置"][row];
+    NSArray<NSString *> *defaults = @[@"Devices", @"Domains", @"Traffic", @"Identity", @"", @"Settings"];
+    NSString *name = (self.titles.count == 6 && row < 6) ? self.titles[row] : defaults[row];
     NSString *symbol = @[@"laptopcomputer",@"globe",@"waveform.path.ecg",@"key.horizontal",@"",@"gearshape"][row];
     NSTableCellView *cell = [[NSTableCellView alloc] initWithFrame:NSMakeRect(0,0,column.width,navHeight)];
 #if !__has_feature(objc_arc)
@@ -160,7 +163,9 @@ static const CGFloat navHeight = 44;
     [cell addSubview:glyph];
     NSTextField *title = [NSTextField labelWithString:name];
     title.font = [NSFont systemFontOfSize:14 weight:self.selectedRow == row ? NSFontWeightSemibold : NSFontWeightRegular];
-    title.frame = NSMakeRect(40,13,96,18);
+    CGFloat titleW = MAX(40, column.width - (row == 0 ? 92 : 52));
+    title.frame = NSMakeRect(40, 13, titleW, 18);
+    title.lineBreakMode = NSLineBreakByTruncatingTail;
     [cell addSubview:title];
     cell.textField = title;
     if (row == 0) {
@@ -178,15 +183,20 @@ static const CGFloat navHeight = 44;
     if (!self.syncing) [self placeIndicator:YES];
     if (!self.syncing && self.selectedRow >= 0) [self sendAction:@selector(send:) to:self.target];
 }
-- (void)syncRow:(NSInteger)row badge:(NSString *)badge {
+- (void)syncRow:(NSInteger)row badge:(NSString *)badge label:(NSString *)a11y titles:(NSArray<NSString *> *)titles {
     self.syncing = YES;
     self.badge = badge;
+    if (a11y.length) self.accessibilityLabel = a11y;
+    if (titles.count == 6) self.titles = titles;
     [self selectRowIndexes:[NSIndexSet indexSetWithIndex:row] byExtendingSelection:NO];
     [self reloadDataForRowIndexes:[NSIndexSet indexSetWithIndexesInRange:NSMakeRange(0,6)] columnIndexes:[NSIndexSet indexSetWithIndex:0]];
     self.syncing = NO;
     [self placeIndicator:YES];
 }
+- (void)syncRow:(NSInteger)row badge:(NSString *)badge {
+    [self syncRow:row badge:badge label:nil titles:nil];
+}
 #if !__has_feature(objc_arc)
-- (void)dealloc { [_indicator release]; [_badge release]; [super dealloc]; }
+- (void)dealloc { [_indicator release]; [_badge release]; [_titles release]; [super dealloc]; }
 #endif
 @end

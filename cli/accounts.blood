@@ -1,12 +1,13 @@
 namespace tandem
 
 // The reusable login line is issued once. Only the verification key lives on disk.
-priv fn issue_account(root: str, args: Vec<str>) -> u8 needs { Windows, std.sys.Fs, std.sys.Stdio, Sodium } fails { std.sys.IoError } {
+priv fn issue_account(root: str, args: Vec<str>) -> u8 needs { Windows, std.sys.Env, std.sys.Fs, std.sys.Stdio, Sodium } fails { std.sys.IoError } {
+    let t = cli_strings()
     if args.len() != 4 || !valid_account(args[2]) || !valid_url(args[3]) || !args[3].starts_with("https://") {
-        return error("用法：tandem server create|rotate 账号 HTTPS地址")
+        return error(t.server_issue_usage)
     }
     let file = "$root/account-${args[2]}"
-    if std.sys.Fs.exists(file)? != (args[1] == "rotate") { return error("账号已开通或尚未创建。重置登录密钥请显式使用 rotate。") }
+    if std.sys.Fs.exists(file)? != (args[1] == "rotate") { return error(t.server_account_state_mismatch) }
     let seed = Vec.filled<u8>(32, 0)
     defer Sodium.clear(mut seed)
     let sk = Vec.filled<u8>(64, 0)

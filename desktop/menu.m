@@ -2,6 +2,17 @@
 
 static NSStatusItem *item;
 static BOOL clicked;
+static uint64_t lastUp;
+static uint64_t lastDown;
+static NSString *menuQuitHint;
+static NSString *menuUploadLabel;
+static NSString *menuDownloadLabel;
+static NSString *menuViewServicesLabel;
+
+static NSString *currentQuitHint(void) { return menuQuitHint.length ? menuQuitHint : @"Press ⌘Q again to quit Tandem"; }
+static NSString *currentUploadLabel(void) { return menuUploadLabel.length ? menuUploadLabel : @"Up"; }
+static NSString *currentDownloadLabel(void) { return menuDownloadLabel.length ? menuDownloadLabel : @"Down"; }
+static NSString *currentViewServicesLabel(void) { return menuViewServicesLabel.length ? menuViewServicesLabel : @"View account services"; }
 
 @interface TandemQuitHint : NSVisualEffectView
 @end
@@ -11,6 +22,7 @@ static BOOL clicked;
 @end
 
 static TandemQuitHint *quitHint;
+static NSTextField *quitLabel;
 static NSTimeInterval quitDeadline;
 
 static void cancelQuit(void) {
@@ -18,20 +30,35 @@ static void cancelQuit(void) {
     quitDeadline = 0;
 }
 
+static void layoutQuitHint(void) {
+    if (!quitHint || !quitLabel) return;
+    quitLabel.stringValue = currentQuitHint();
+    [quitLabel sizeToFit];
+    quitLabel.frameOrigin = NSMakePoint(22, 15);
+    NSRect frame = quitHint.frame;
+    frame.size = NSMakeSize(NSWidth(quitLabel.frame)+44, NSHeight(quitLabel.frame)+30);
+    quitHint.frame = frame;
+}
+
 static void showQuitHint(NSWindow *window) {
     if (!quitHint) {
-        NSTextField *label = [NSTextField labelWithString:@"再按一次 ⌘Q 退出 Tandem"];
-        label.font = [NSFont systemFontOfSize:16 weight:NSFontWeightSemibold];
-        [label sizeToFit];
-        label.frameOrigin = NSMakePoint(22, 15);
-        quitHint = [[TandemQuitHint alloc] initWithFrame:NSMakeRect(0, 0, NSWidth(label.frame)+44, NSHeight(label.frame)+30)];
+        quitLabel = [NSTextField labelWithString:currentQuitHint()];
+#if !__has_feature(objc_arc)
+        [quitLabel retain];
+#endif
+        quitLabel.font = [NSFont systemFontOfSize:16 weight:NSFontWeightSemibold];
+        [quitLabel sizeToFit];
+        quitLabel.frameOrigin = NSMakePoint(22, 15);
+        quitHint = [[TandemQuitHint alloc] initWithFrame:NSMakeRect(0, 0, NSWidth(quitLabel.frame)+44, NSHeight(quitLabel.frame)+30)];
         quitHint.material = NSVisualEffectMaterialHUDWindow;
         quitHint.state = NSVisualEffectStateActive;
         quitHint.wantsLayer = YES;
         quitHint.layer.cornerRadius = 14;
         quitHint.layer.masksToBounds = YES;
         quitHint.autoresizingMask = NSViewMinXMargin | NSViewMaxXMargin | NSViewMinYMargin | NSViewMaxYMargin;
-        [quitHint addSubview:label];
+        [quitHint addSubview:quitLabel];
+    } else {
+        layoutQuitHint();
     }
     NSRect bounds = window.contentView.bounds;
     [quitHint setFrameOrigin:NSMakePoint(NSMidX(bounds)-NSWidth(quitHint.frame)/2, NSMidY(bounds)-NSHeight(quitHint.frame)/2)];
@@ -132,11 +159,49 @@ static NSImage *menuImage(NSString *up, NSString *down) {
 
 void tandem_menu_rate(uint64_t up, uint64_t down) {
     @autoreleasepool {
+        lastUp = up;
+        lastDown = down;
+        if (!item) return;
         NSString *send = rate(up), *receive = rate(down);
         item.button.image = menuImage(send, receive);
-        NSString *label = [NSString stringWithFormat:@"Tandem · 上传 %@ · 下载 %@ · 查看同账号服务", send, receive];
+        NSString *label = [NSString stringWithFormat:@"Tandem · %@ %@ · %@ %@ · %@", currentUploadLabel(), send, currentDownloadLabel(), receive, currentViewServicesLabel()];
         item.button.toolTip = label;
         item.button.accessibilityLabel = label;
+    }
+}
+
+uint64_t tandem_system_locale(uint8_t *out, uint64_t capacity) {
+    @autoreleasepool {
+        NSArray<NSString *> *langs = NSLocale.preferredLanguages;
+        NSString *joined = langs.count ? [langs componentsJoinedByString:@","] : @"";
+        uint64_t length = [joined lengthOfBytesUsingEncoding:NSUTF8StringEncoding];
+        if (out && capacity >= length && length) memcpy(out, joined.UTF8String, length);
+        return length;
+    }
+}
+
+void tandem_menu_locale(const uint8_t *bytes, uint64_t len) {
+    @autoreleasepool {
+        NSString *spec = [[NSString alloc] initWithBytes:bytes length:len encoding:NSUTF8StringEncoding];
+        if (!spec) return;
+        NSArray<NSString *> *parts = [spec componentsSeparatedByString:@"\t"];
+        if (parts.count >= 4) {
+#if !__has_feature(objc_arc)
+            [menuQuitHint release];
+            [menuUploadLabel release];
+            [menuDownloadLabel release];
+            [menuViewServicesLabel release];
+#endif
+            menuQuitHint = [parts[0] copy];
+            menuUploadLabel = [parts[1] copy];
+            menuDownloadLabel = [parts[2] copy];
+            menuViewServicesLabel = [parts[3] copy];
+            layoutQuitHint();
+            if (item) tandem_menu_rate(lastUp, lastDown);
+        }
+#if !__has_feature(objc_arc)
+        [spec release];
+#endif
     }
 }
 

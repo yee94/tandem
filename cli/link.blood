@@ -19,15 +19,16 @@ priv fn link_dial(root: str, mut server: std.sys.SocketAddr) -> std.os.Fd from {
 }
 
 priv fn link_command(raw: Vec<str>) -> u8 needs { std.tasks.Tasks, Interfaces, Screen, Windows, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Unix, std.sys.Dns, Sodium } fails { std.sys.IoError } {
+    let t = cli_strings()
     let args = Vec.new<str>()
     let attached = false
     let udp_enabled = !std.os.linux()
-    if raw.contains("--udp") && raw.contains("--no-udp") { return error("--udp 和 --no-udp 不能同时使用。") }
+    if raw.contains("--udp") && raw.contains("--no-udp") { return error(t.link_udp_conflict) }
     for arg in raw {
         if arg == "--udp" { udp_enabled = true }
         else if arg == "--no-udp" { udp_enabled = false }
         else if arg == "--attached" { attached = true }
-        else if arg.starts_with("--") { return error("未知选项。使用 --udp 开启 UDP，--no-udp 关闭 UDP。") }
+        else if arg.starts_with("--") { return error(t.link_unknown_option) }
         else { args.push(arg.clone()) }
     }
     if args.len()==3 && args[1]=="serve" && !attached { return serve_links(endpoint(args[2])?,udp_enabled)? }

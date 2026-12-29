@@ -44,33 +44,37 @@ form { display:grid; gap:18px; padding:30px; min-width:0 }
 #unlock h1 { margin-bottom:-12px; font-size:24px }
 .brand { display:flex; gap:10px; align-items:center; font-weight:650; font-size:20px; letter-spacing:-.5px }
 .brand img { width:30px; height:30px }
+.brand .lang-select { margin-left:auto; max-width:172px; font-size:13px; font-weight:400; letter-spacing:normal; padding:6px 10px; border:1px solid var(--line) }
 .art { width:90%; max-width:310px; justify-self:center }
 details p { margin:12px 0 6px }
 summary:hover { color:var(--blue) }
-#workspace { display:grid; grid-template-columns:212px minmax(0,1fr); min-height:100dvh }
+#workspace { display:grid; grid-template-columns:224px minmax(0,1fr); min-height:100dvh }
 aside { position:sticky; top:0; height:100dvh; background:var(--side); border-right:1px solid var(--line); display:flex; flex-direction:column; padding:26px 12px 18px }
 aside .brand { padding-left:10px }
 #theme { margin-left:auto; font-size:20px; padding:2px 10px }
 nav { display:grid; gap:5px; margin-top:30px }
 nav button,#lock { text-align:left; display:flex; align-items:center; gap:12px }
-nav button:before,#lock:before { content:''; width:18px; height:18px; background:currentColor; mask:url(/key-round.svg) center/contain no-repeat }
+nav button:before,#lock:before { content:''; width:18px; height:18px; flex-shrink:0; background:currentColor; mask:url(/key-round.svg) center/contain no-repeat }
 #devicesTab:before { mask-image:url(/user-round-check.svg) }
 nav [aria-pressed=true] { color:var(--blue); background:var(--active) }
-#lock { margin-top:auto; color:var(--muted) }
+.aside-actions { margin-top:auto; display:grid; gap:8px }
+.aside-actions .lang-select { width:100%; max-width:none; font-size:13px; padding:7px 10px; background:var(--panel); border:1px solid var(--line) }
+#lock { color:var(--muted) }
 #workspace main { width:min(100%,1150px); margin:0 auto; padding:35px clamp(20px,4vw,56px); min-width:0 }
 header,.tools,footer { display:flex; gap:10px; align-items:center }
-header { margin-bottom:28px }
+header { margin-bottom:28px; flex-wrap:wrap }
 header h1 { margin-right:auto }
 .tools>* { background:var(--panel); border:1px solid var(--line) }
-select { max-width:38%; flex-shrink:0 }
+.tools select { max-width:38%; flex-shrink:0 }
 #count { margin:20px 2px 10px }
 #rows { padding:0 20px }
 #rows:empty { display:none }
 #rows p { padding:26px 0 }
-.row { display:grid; grid-template-columns:1.15fr 1fr 1.4fr auto; gap:16px; align-items:center; padding:12px 0; overflow-wrap:anywhere }
+.row { display:grid; grid-template-columns:1.15fr 1fr 1.35fr auto; gap:16px; align-items:center; padding:12px 0; overflow-wrap:anywhere }
 .row+.row { border-top:1px solid var(--line) }
 .row code { color:var(--muted); background:none; padding:0 }
-.row>:last-child { width:145px; text-align:right; font-size:14px }
+.row>:last-child { min-width:176px; width:auto; text-align:right; font-size:14px; white-space:nowrap }
+.row>div { display:flex; justify-content:flex-end; gap:4px; flex-wrap:nowrap }
 .row button { padding:6px 9px }
 .labels>:last-child { padding-right:10px }
 #empty { text-align:center; margin:10vh auto; max-width:390px }
@@ -92,22 +96,24 @@ footer { justify-content:flex-end }
 }
 @media(max-width:720px) {
   #workspace { display:block }
-  aside { position:static; height:auto; border:0; padding:10px 12px; display:grid; grid-template-columns:1fr auto }
+  aside { position:static; height:auto; border:0; padding:10px 12px; display:grid; grid-template-columns:1fr auto; align-items:center; gap:0 8px }
   aside .brand { padding-left:4px }
+  .aside-actions { margin-top:0; display:flex; align-items:center; gap:6px }
+  .aside-actions .lang-select { width:auto; max-width:136px; padding:6px 8px }
   nav { grid-row:2; grid-column:1/-1; display:flex; margin-top:10px }
   nav button { flex:1; justify-content:center }
   #workspace main { padding:22px 14px }
-  header { gap:4px; margin-bottom:18px }
+  header { gap:6px; margin-bottom:18px }
   h1 { font-size:21px }
   button,button.primary { font-size:14px; padding:9px 12px }
   form { padding:22px }
   #rows { padding:0 14px }
-  .row { grid-template-columns:minmax(0,1fr) auto; gap:7px 3px }
-  .row span { text-align:right; max-width:120px }
+  .row { grid-template-columns:minmax(0,1fr) auto; gap:7px 6px }
+  .row span { text-align:right; max-width:160px; overflow-wrap:anywhere }
   .row code { grid-column:1; font-size:11px }
-  .row div { grid-column:2; grid-row:2 }
-  .row>:last-child { width:auto }
-  .row button { padding:5px }
+  .row div { grid-column:2; grid-row:2; flex-wrap:wrap }
+  .row>:last-child { min-width:0; width:auto }
+  .row button { padding:5px 7px }
 }
 #accountList { margin-top:18px; padding:20px }
 #accountList > div { display:flex; align-items:center; gap:8px; padding:8px 0; flex-wrap:wrap }

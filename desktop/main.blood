@@ -14,6 +14,10 @@ priv extern service DesktopPermissions {
     fn request(kind: u32) = "tandem_rd_request_permission"
 }
 
+priv extern service WinLocale {
+    fn default_name(@ptr mut buf: [u16], capacity: i32) -> i32 = "GetUserDefaultLocaleName"
+}
+
 priv extern service MenuBar {
     fn widgets_begin() = "tandem_widgets_begin"
     fn widgets_end() = "tandem_widgets_end"
@@ -23,11 +27,14 @@ priv extern service MenuBar {
     fn controls_open(host: u64) -> i32 = "tandem_controls_open"
     fn controls_sync(page: i32, state: i32, x: f32, y: f32, w: f32, h: f32) = "tandem_controls_sync"
     fn controls_event() -> i32 = "tandem_controls_event"
+    fn controls_locale(bytes: [u8]) = "tandem_controls_locale"
     fn system_dark() -> i32 = "tandem_system_dark"
+    fn system_locale(mut out: [u8]) -> u64 = "tandem_system_locale"
     fn enabled() -> i32 = "tandem_menu_enabled"
     fn set_visible(value: i32) = "tandem_menu_set"
     fn clicked() -> i32 = "tandem_menu_clicked"
     fn rate(up: u64, down: u64) = "tandem_menu_rate"
+    fn menu_locale(bytes: [u8]) = "tandem_menu_locale"
 }
 
 priv fn window_spec(theme: ui.tokens.Theme) -> ui.app.WindowSpec {
@@ -49,7 +56,7 @@ priv fn declare_window(s: AppState, mut sh: ui.app.Shell<ui.app.Main, Msg>) {
     if s.account.is_some() { sh.every("presence", std.time.Duration { ns: if s.presence.probing.is_empty() { 3000000000 } else { 400000000 } }, .Noop) }
     if s.remote_desktop.active { sh.every("link_io", std.time.Duration { ns: 250000000 }, .Noop) }
     if std.os.macos() && (s.menu_enabled || s.nav is .Settings) { sh.every("menu", std.time.Duration { ns: 1_000_000_000 }, .Noop) }
-    if std.os.macos() && s.theme_mode is .System { sh.every("theme", std.time.Duration { ns: 1_000_000_000 }, .Noop) }
+    if std.os.macos() && (s.theme_mode is .System || s.language_mode is .System) { sh.every("theme", std.time.Duration { ns: 1_000_000_000 }, .Noop) }
     if s.account.is_some() && s.nav is .Devices { sh.every("system_domains", std.time.Duration { ns: 1_000_000_000 }, .Noop) }
     if s.account.is_some() && (s.nav is .Devices || s.nav is .Domains) && s.modal is .None {
         sh.every("discovery", std.time.Duration { ns: 15_000_000_000 }, .ScanDevices)
@@ -74,14 +81,16 @@ priv fn take_pending(mut s: AppState) -> PendingAction {
     std.mem.replace(mut s.pending, .None)
 }
 
-priv fn check_update(manual: bool) -> bool needs { std.sys.Process } {
+priv fn check_update(manual: bool, locale: i18n.Locale) -> bool needs { std.sys.Process, std.sys.Env } {
     if !std.os.macos() { return false }
     let exe = std.sys.Process.self_path() ?? ""
     let bin = std.path.parent(exe) ?? ""
     if !bin.ends_with(".app/Contents/MacOS") { return false }
     let contents = std.path.parent(bin) ?? ""
+    let lang = i18n.locale_code(locale)
     let cmd = std.sys.command("/usr/bin/open")
-    cmd.args = ["-g", "$contents/Helpers/Updater.app", "--args", if manual { "manual" } else { "auto" }]
+    cmd.args = ["-g", "--env", "TANDEM_LANG=$lang", "$contents/Helpers/Updater.app", "--args", if manual { "manual" } else { "auto" }]
+    cmd.env = cli_env_with_lang(locale)
     cmd.timeout_ns = 3_000_000_000u64
     let launched: Option<std.sys.Output> = try std.sys.Process.run(cmd)
     launched.is_some()
@@ -90,7 +99,8 @@ priv fn check_update(manual: bool) -> bool needs { std.sys.Process } {
 priv fn flush_pending(
     mut r: ui.app.Runner<ui.app.Main, Msg>,
     mut s: AppState,
-) -> bool needs { ui.WindowHost, std.sys.Process, std.sys.Fs, std.sys.Clock, WinShell, DesktopPermissions } {
+) -> bool needs { ui.WindowHost, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Env, WinShell, DesktopPermissions } {
+    let cat = i18n.catalog(s.locale)
     let action = take_pending(mut s)
     match move action {
         .OpenDeployment => { open_page(mut s, DEPLOYMENT_URL); true }
@@ -99,21 +109,21 @@ priv fn flush_pending(
         .Revoke { card } => {
             let line = ""
             let _ = r.with_window(ui.app.MAIN) { mut w => line = (w.clipboard_read() ?? "").trim() }
-            if private_action(s.cli_path ?? "", ["revoke", card], line).is_ok() {
+            if private_action(s.cli_path ?? "", ["revoke", card], line, s.locale).is_ok() {
                 execute_refresh(mut s)
-                s.notice = .Some(Notice { tone: .Ok, title: "设备已清退", detail: "该设备的访问权限已撤销。" })
-            } else { s.notice = .Some(Notice { tone: .Warn, title: "未能清退设备", detail: "请检查网络，并确认已复制当前账号的完整登录信息。" }) }
+                s.notice = .Some(Notice { tone: .Ok, title: cat.devices.revoke_ok_title, detail: cat.devices.revoke_ok_detail })
+            } else { s.notice = .Some(Notice { tone: .Warn, title: cat.devices.revoke_failed_title, detail: cat.devices.revoke_failed_detail }) }
             true
         }
         .None => false
         .CopyAgent => {
             let .Some(path) = s.cli_path else { return false }
             if !s.agent_enabled { return false }
-            let prompt = agent_prompt(path)
+            let prompt = agent_prompt(path, s.locale)
             let ok = false
             let _ = r.with_window(ui.app.MAIN) { mut w => ok = w.clipboard_write(prompt) }
             s.agent_copied = ok
-            if !ok { s.notice = .Some(Notice { tone: .Warn, title: "未能复制 AI 操作说明", detail: "请稍后重试。" }) }
+            if !ok { s.notice = .Some(Notice { tone: .Warn, title: cat.agent.copy_failed_title, detail: cat.common.retry_later }) }
             true
         }
         .RequestPermission(kind) => {
@@ -121,21 +131,21 @@ priv fn flush_pending(
             true
         }
         .CheckUpdate => {
-            if !check_update(true) { s.notice = .Some(Notice { tone: .Warn, title: "无法启动更新检查", detail: "请从完整的 Tandem.app 打开。" }) }
+            if !check_update(true, s.locale) { s.notice = .Some(Notice { tone: .Warn, title: cat.settings.check_update_failed_title, detail: cat.settings.check_update_failed_detail }) }
             true
         }
         .CopyServer => {
             let copied = false
             let _ = r.with_window(ui.app.MAIN) { mut w => copied = w.clipboard_write(s.server.saved) }
             s.server.copied = copied
-            if !copied { s.notice = .Some(Notice { tone: .Warn, title: "无法复制登录信息", detail: "请稍后重试。" }) }
+            if !copied { s.notice = .Some(Notice { tone: .Warn, title: cat.settings.copy_server_failed_title, detail: cat.common.retry_later }) }
             true
         }
         .CopyDomain { name } => {
             let ok = false
             let _ = r.with_window(ui.app.MAIN) { mut w => ok = w.clipboard_write(name) }
             s.domains.copied = if ok { name.clone() } else { "" }
-            if !ok { s.notice = .Some(Notice { tone: .Warn, title: "无法复制地址", detail: "请稍后重试。" }) }
+            if !ok { s.notice = .Some(Notice { tone: .Warn, title: cat.domains.copy_address_failed, detail: cat.common.retry_later }) }
             true
         }
         .CopyIdentity { card } => {
@@ -152,10 +162,10 @@ priv fn flush_pending(
                 pasted = w.clipboard_read()
             }
             if s.nav is .Domains && s.account.is_some() {
-                if private_action(s.cli_path ?? "", ["domain", "unlock"], pasted ?? "") is .Ok(_) {
+                if private_action(s.cli_path ?? "", ["domain", "unlock"], pasted ?? "", s.locale) is .Ok(_) {
                     execute_domain(mut s, ["domain", "list"])
                 } else {
-                    s.notice = .Some(Notice { tone: .Warn, title: "未能启用同步", detail: "请复制当前账号的完整登录信息，再试一次。" })
+                    s.notice = .Some(Notice { tone: .Warn, title: cat.domains.unlock_sync_failed_title, detail: cat.domains.unlock_sync_failed_detail })
                 }
             } else { apply_paste_login_result(mut s, pasted) }
             true
@@ -190,6 +200,67 @@ priv fn save_theme_mode(marker: Option<str>, mode: ThemeMode) -> bool needs { st
     (try std.sys.write_text(path, theme_mode_key(mode))).is_ok()
 }
 
+priv fn load_language_mode(marker: Option<str>) -> i18n.LanguageMode needs { std.sys.Fs } {
+    let .Some(path) = marker else { return .System }
+    let text: Option<str> = try std.sys.Fs.read_text(path)
+    match text {
+        .Some(raw) => i18n.parse_language_mode(raw)
+        .None => .System
+    }
+}
+
+priv fn save_language_mode(marker: Option<str>, mode: i18n.LanguageMode) -> bool needs { std.sys.Fs } {
+    let .Some(path) = marker else { return false }
+    if (try std.path.parent(path)) is .Ok(dir) && !dir.is_empty() {
+        if (try std.sys.Fs.make_dir_all(dir)).is_err() { return false }
+    }
+    (try std.sys.write_text(path, i18n.language_mode_key(mode))).is_ok()
+}
+
+priv fn detect_env_locale() -> i18n.Locale needs { std.sys.Env } {
+    for key in ["LC_ALL", "LC_MESSAGES", "LANGUAGE", "LANG"] {
+        let raw = (std.sys.Env.var(key) ?? "").trim()
+        if raw.is_empty() { continue }
+        let normalized = raw.replace("\r", ",").replace("\n", ",").replace(":", ",")
+        let has_known = for entry in normalized.split(",") {
+            let primary = entry.split(";")[0]
+            if i18n.parse_locale(primary).is_some() { break true }
+        } else { false }
+        if has_known { return i18n.parse_preferred_locales(raw) }
+    }
+    .En
+}
+
+priv fn detect_system_locale() -> i18n.Locale needs { std.sys.Env, MenuBar, WinLocale } {
+    if std.os.macos() {
+        let buf = std.bytes.Bytes.zeroed(512)
+        let n = MenuBar.system_locale(mut buf.slice_mut(0, 512))
+        if n > 0 && n <= 512 {
+            let raw = (buf.to_str_range(0, n) ?? "").trim()
+            if !raw.is_empty() { return i18n.parse_preferred_locales(raw) }
+        }
+    } else if std.os.windows() {
+        let buf = Vec.filled<u16>(85, 0)
+        let n = WinLocale.default_name(mut buf, 85)
+        if n > 0 && n <= 85 {
+            let end = n.to_u64()
+            while end > 0 && buf[end - 1] == 0 { end -= 1 }
+            let raw = (std.sys.utf16_slice_to_utf8(buf[0..end]) ?? "").trim()
+            if !raw.is_empty() { return i18n.parse_preferred_locales(raw) }
+        }
+    }
+    detect_env_locale()
+}
+
+priv fn sync_native_locale(locale: i18n.Locale) needs { MenuBar } {
+    if !std.os.macos() { return }
+    let cat = i18n.catalog(locale)
+    let menu_spec = "${cat.menu.quit_hint}\t${cat.menu.upload}\t${cat.menu.download}\t${cat.menu.view_services}"
+    MenuBar.menu_locale(menu_spec)
+    let ctrl_spec = "${cat.devices.refresh_button}\t${cat.traffic.filter_all}\t${cat.traffic.filter_lan}\t${cat.traffic.filter_ipv6}\t${cat.traffic.filter_udp}\t${cat.traffic.filter_relay}\t${cat.traffic.filter_failed}"
+    MenuBar.controls_locale(ctrl_spec)
+}
+
 priv fn permissions_missing(s: AppState) -> bool {
     s.system_domains is .Off || (std.os.macos() && s.desktop_permissions != 3)
 }
@@ -202,7 +273,7 @@ priv fn offer_permission_guide(mut s: AppState, seen: bool) -> bool {
     true
 }
 
-priv fn run_desktop() -> u8 needs { ui.WindowHost, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Env, WinShell, MenuBar, DesktopPermissions } {
+priv fn run_desktop() -> u8 needs { ui.WindowHost, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Env, WinShell, WinLocale, MenuBar, DesktopPermissions } {
     let r = ui.app.Runner.open<ui.app.Main, Msg>()
     defer r.close()
 
@@ -210,16 +281,23 @@ priv fn run_desktop() -> u8 needs { ui.WindowHost, std.sys.Process, std.sys.Fs, 
     let marker = desktop_marker("desktop-no-udp")
     let guide_marker = desktop_marker("desktop-permission-guide")
     let theme_marker = desktop_marker("desktop-theme")
+    let lang_marker = desktop_marker("language")
     let guide_seen = if guide_marker is .Some(path) { std.sys.Fs.exists(path) ?? false } else { false }
     if marker is .Some(path) { state.udp_enabled = !(std.sys.Fs.exists(path) ?? true) }
     let udp_enabled = state.udp_enabled
     state.theme_mode = load_theme_mode(theme_marker)
+    state.language_mode = load_language_mode(lang_marker)
+    state.system_locale = detect_system_locale()
+    state.locale = i18n.resolve_locale(state.language_mode, state.system_locale)
+    state.busy_label = i18n.catalog(state.locale).common.busy_loading_devices
     if std.os.macos() {
         state.system_theme = if MenuBar.system_dark() != 0 { .Dark } else { .Light }
         state.menu_enabled = MenuBar.enabled() != 0
     }
     state.theme = resolve_theme(state.theme_mode, state.system_theme)
     let saved_theme_mode = state.theme_mode
+    let saved_language_mode = state.language_mode
+    let synced_locale = state.locale
     let menu_visible = state.menu_enabled
     let meter = MenuMeter {}
 
@@ -234,15 +312,19 @@ priv fn run_desktop() -> u8 needs { ui.WindowHost, std.sys.Process, std.sys.Fs, 
     r.reconcile_windows()
     if !r.is_open(ui.app.MAIN) { return 2u8 }
     if std.os.macos() {
+        sync_native_locale(state.locale)
         MenuBar.set_visible(if menu_visible { 1 } else { 0 })
         if menu_visible { sample_menu(mut meter) }
     }
     apply_glass(mut r, state.theme)
-    if std.os.macos() { state.native_controls = MenuBar.controls_open(r.window_handle(ui.app.MAIN)) != 0 }
+    if std.os.macos() {
+        state.native_controls = MenuBar.controls_open(r.window_handle(ui.app.MAIN)) != 0
+        sync_native_locale(state.locale)
+    }
     let glass_dark = state.theme is .Dark
     state.light_art = attach_art(mut r, false)
     state.dark_art = attach_art(mut r, true)
-    let _ = check_update(false)
+    let _ = check_update(false, state.locale)
 
     let agent: Option<std.sys.IoChild> = .None
     let remote_desktop: Option<std.sys.IoChild> = .None
@@ -283,17 +365,44 @@ priv fn run_desktop() -> u8 needs { ui.WindowHost, std.sys.Process, std.sys.Fs, 
             let _ = save_theme_mode(theme_marker, state.theme_mode)
             saved_theme_mode = state.theme_mode
         }
-        if std.os.macos() && state.theme_mode is .System {
+        if state.language_mode != saved_language_mode {
+            if save_language_mode(lang_marker, state.language_mode) {
+                saved_language_mode = state.language_mode
+            } else {
+                state.language_mode = saved_language_mode
+                state.locale = i18n.resolve_locale(state.language_mode, state.system_locale)
+                let st = i18n.catalog(state.locale).settings
+                state.notice = .Some(Notice { tone: .Warn, title: st.language_save_failed_title, detail: st.language_save_failed_detail })
+                r.invalidate(ui.app.MAIN)
+                r.wake_now()
+            }
+        }
+        if std.os.macos() && (state.theme_mode is .System || state.language_mode is .System) {
             let now = std.perf.now_ns()
             if theme_check == 0 || now - theme_check >= 950000000 {
                 theme_check = now
-                let sys_dark = MenuBar.system_dark() != 0
-                if sys_dark != (state.system_theme is .Dark) {
-                    state.system_theme = if sys_dark { .Dark } else { .Light }
-                    state.theme = resolve_theme(state.theme_mode, state.system_theme)
+                if state.theme_mode is .System {
+                    let sys_dark = MenuBar.system_dark() != 0
+                    if sys_dark != (state.system_theme is .Dark) {
+                        state.system_theme = if sys_dark { .Dark } else { .Light }
+                        state.theme = resolve_theme(state.theme_mode, state.system_theme)
+                    }
+                }
+                if state.language_mode is .System {
+                    let sys_loc = detect_system_locale()
+                    if sys_loc != state.system_locale {
+                        state.system_locale = sys_loc
+                        state.locale = i18n.resolve_locale(state.language_mode, state.system_locale)
+                    }
                 }
             }
         } else { theme_check = 0 }
+        if state.locale != synced_locale {
+            synced_locale = state.locale
+            sync_native_locale(synced_locale)
+            r.invalidate(ui.app.MAIN)
+            r.wake_now()
+        }
         let dark = state.theme is .Dark
         if glass_dark != dark {
             apply_glass(mut r, state.theme)
@@ -329,12 +438,14 @@ priv fn run_desktop() -> u8 needs { ui.WindowHost, std.sys.Process, std.sys.Fs, 
                 else { (try std.sys.write_text(path,"off")).is_ok() }
             } else { false }
             if saved { udp_enabled = state.udp_enabled } else {
+                let st = i18n.catalog(state.locale).settings
                 state.udp_enabled = udp_enabled
-                state.notice = .Some(Notice { tone: .Warn, title: "未能保存 UDP 设置", detail: "请检查本机用户目录权限。" })
+                state.notice = .Some(Notice { tone: .Warn, title: st.udp_save_failed_title, detail: st.udp_save_failed_detail })
                 changed = true
             }
         }
-        let before = "${state.remote_desktop.status}|${state.remote_desktop.route}"
+        let before_phase = state.remote_desktop.phase
+        let before_route = state.remote_desktop.route_key.clone()
         if state.remote_desktop.active && (state.account.is_none() || !has_account_device(state.peers, state.remote_desktop.peer)) { state.remote_desktop = LinkJob {} }
         let cli = state.cli_path.clone() ?? ""
         let host_args: Vec<str> = ["link", "up", "--attached"]
@@ -346,7 +457,7 @@ priv fn run_desktop() -> u8 needs { ui.WindowHost, std.sys.Process, std.sys.Fs, 
         if state.account.is_some() {
             hosting.active = true
             hosting.args = move host_args
-            hosts = sync_link(move hosts, mut hosting, cli)
+            hosts = sync_link(move hosts, mut hosting, cli, state.locale)
         }
         if hosting.system_domains != state.system_domains { state.system_domains = hosting.system_domains; changed = true }
         if offer_permission_guide(mut state, guide_seen) {
@@ -354,12 +465,13 @@ priv fn run_desktop() -> u8 needs { ui.WindowHost, std.sys.Process, std.sys.Fs, 
             if guide_marker is .Some(path) { let _ = try std.sys.write_text(path, "seen") }
             changed = true
         }
-        let opening = state.remote_desktop.active && state.remote_desktop.status != "远程桌面已连接"
-        remote_desktop = sync_link(move remote_desktop, mut state.remote_desktop, cli)
+        let opening = state.remote_desktop.active && !(state.remote_desktop.phase is .Connected)
+        remote_desktop = sync_link(move remote_desktop, mut state.remote_desktop, cli, state.locale)
         if opening && !state.remote_desktop.active {
-            state.notice = .Some(Notice { tone: .Warn, title: "无法连接 ${state.remote_desktop.host} 的桌面", detail: "请确认对方已登录新版 Tandem，并已允许录屏和辅助功能。" })
+            let dev = i18n.catalog(state.locale).devices
+            state.notice = .Some(Notice { tone: .Warn, title: i18n.fmt1(dev.desktop_connect_failed_title, "host", state.remote_desktop.host), detail: dev.desktop_connect_failed_detail })
         }
-        if before != "${state.remote_desktop.status}|${state.remote_desktop.route}" { changed = true }
+        if before_phase != state.remote_desktop.phase || before_route != state.remote_desktop.route_key { changed = true }
         if std.os.macos() {
             if menu_visible != state.menu_enabled {
                 menu_visible = state.menu_enabled
@@ -375,7 +487,7 @@ priv fn run_desktop() -> u8 needs { ui.WindowHost, std.sys.Process, std.sys.Fs, 
         }
         let scanning = state.scanning
         scan = scan_devices(move scan, mut scan_buffer, mut state)
-        probe = sync_presence(move probe,mut state,hosting.active && hosting.status == "ready",mut changed)
+        probe = sync_presence(move probe, mut state, hosting.active && hosting.phase is .Ready, mut changed)
         let requested = state.agent_enabled
         agent = sync_agent(move agent, mut state)
         if changed || scanning != state.scanning || requested != was_enabled || state.agent_enabled != was_enabled {
@@ -394,10 +506,10 @@ priv fn run_desktop() -> u8 needs { ui.WindowHost, std.sys.Process, std.sys.Fs, 
 
 pub fn main() -> u8 {
     provide { ui.WindowHost } {
-        provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live, WinShell, MenuBar, DesktopPermissions } {
+        provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live, WinShell, WinLocale, MenuBar, DesktopPermissions } {
             if std.os.windows() && std.os.args() == ["--check-package"] {
-                let .Ok(path) = resolve_sibling_cli() else { return 3 }
-                if cli_identity(path).is_err() { return 4 }
+                let .Ok(path) = resolve_sibling_cli(.En) else { return 3 }
+                if cli_identity(path, .En).is_err() { return 4 }
                 let dir = std.path.join_in(.Windows, std.path.parent_in(.Windows, path) ?? "", "svg")
                 if raster(dir, "tandem", false).is_none() { return 5 }
                 return 0

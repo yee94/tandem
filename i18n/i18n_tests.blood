@@ -1,0 +1,433 @@
+namespace i18n
+
+priv fn has_han_or_cjk_punct(text: str) -> bool {
+    for c in text.chars() {
+        if (c >= 0x4E00u32 && c <= 0x9FFFu32)
+            || (c >= 0x3400u32 && c <= 0x4DBFu32)
+            || (c >= 0xF900u32 && c <= 0xFAFFu32)
+            || (c >= 0x3000u32 && c <= 0x303Fu32)
+            || (c >= 0xFF00u32 && c <= 0xFFEFu32) {
+            return true
+        }
+    }
+    false
+}
+
+priv fn collect_single_line_fields(move c: Catalog) -> Vec<str> {
+    [
+        // common
+        c.common.close, c.common.close_notice, c.common.cancel, c.common.done, c.common.later,
+        c.common.apply, c.common.remove, c.common.open, c.common.copy, c.common.copied,
+        c.common.view, c.common.paste, c.common.refresh, c.common.reload, c.common.clear,
+        c.common.clear_input, c.common.prev_page, c.common.next_page, c.common.local_device,
+        c.common.granted, c.common.authorize, c.common.retry_later, c.common.open_page_failed,
+        c.common.busy_loading_devices, c.common.busy_refreshing, c.common.read_local_state_failed,
+        c.common.sibling_cli_unavailable,
+        // nav
+        c.nav.a11y_navigation, c.nav.devices, c.nav.domains, c.nav.traffic, c.nav.identity,
+        c.nav.settings, c.nav.appearance_system_tip, c.nav.appearance_light_tip,
+        c.nav.appearance_dark_tip,
+        // auth
+        c.auth.hero_title, c.auth.login_placeholder, c.auth.login_button,
+        c.auth.login_preview_secret_hidden, c.auth.trial_node, c.auth.how_to_get_login,
+        c.auth.self_host, c.auth.account_scope_notice, c.auth.invalid_login_title,
+        c.auth.invalid_login_detail, c.auth.login_params_invalid_title, c.auth.busy_verifying_login,
+        c.auth.busy_verifying_account, c.auth.busy_logging_out, c.auth.clipboard_empty_title,
+        c.auth.clipboard_empty_detail, c.auth.clipboard_pasted_title, c.auth.clipboard_pasted_detail,
+        c.auth.clipboard_pasted_invalid_title, c.auth.clipboard_read_failed_title,
+        c.auth.clipboard_read_failed_detail, c.auth.paste_shortcut_mac, c.auth.paste_shortcut_other,
+        c.auth.login_failed_title, c.auth.account_login_failed_title, c.auth.login_success_title,
+        c.auth.login_success_detail, c.auth.login_recheck_warn_title, c.auth.login_recheck_warn_detail,
+        c.auth.verify_failed_title, c.auth.verify_ok_title, c.auth.verify_ok_detail,
+        c.auth.verify_not_logged_in_title, c.auth.logout_failed_title, c.auth.logout_success_title,
+        c.auth.logout_success_detail, c.auth.logout_confirm_title, c.auth.logout_confirm_detail,
+        c.auth.logout_button, c.auth.join_modal_title, c.auth.join_request_account,
+        c.auth.join_receive_login, c.auth.join_actor_this_computer, c.auth.join_actor_account_server,
+        c.auth.join_step1_title, c.auth.join_step1_hint, c.auth.join_step2_title,
+        c.auth.join_step2_hint, c.auth.join_paste_button,
+        // devices
+        c.devices.title, c.devices.refresh_button, c.devices.scanning, c.devices.empty_prompt,
+        c.devices.peers_discovery_error, c.devices.checking_system_dns, c.devices.system_dns_partial,
+        c.devices.authorize_system_dns, c.devices.system_dns_not_enabled_title,
+        c.devices.system_dns_win_detail, c.devices.system_dns_mac_detail, c.devices.check_code_pill,
+        c.devices.access_button, c.devices.connect_desktop, c.devices.disconnect_desktop,
+        c.devices.cancel_connect, c.devices.revoke_offline, c.devices.remove_from_account,
+        c.devices.revoke_confirm_title, c.devices.revoke_confirm_detail,
+        c.devices.revoke_confirm_action, c.devices.revoke_ok_title, c.devices.revoke_ok_detail,
+        c.devices.revoke_failed_title, c.devices.revoke_failed_detail, c.devices.busy_checking_peer,
+        c.devices.check_peer_cli_failed_title, c.devices.check_peer_ok_title,
+        c.devices.check_peer_ok_detail, c.devices.check_peer_failed_title,
+        c.devices.desktop_connect_failed_title, c.devices.desktop_connect_failed_detail,
+        c.devices.link_verifying, c.devices.link_desktop_connected, c.devices.link_connecting_desktop,
+        c.devices.link_service_unavailable, c.devices.link_desktop_disconnected, c.devices.link_ended,
+        c.devices.access_copy_link, c.devices.access_open_http, c.devices.access_services_heading,
+        c.devices.access_services_count, c.devices.access_services_retry,
+        c.devices.access_assign_service, c.devices.access_open_service_a11y,
+        c.devices.permission_guide_title, c.devices.permission_system_dns_title,
+        c.devices.permission_system_dns_detail,
+        // domains
+        c.domains.title, c.domains.remote_services_title, c.domains.search_placeholder,
+        c.domains.clear_search, c.domains.all_domains_button, c.domains.edit_root_button,
+        c.domains.add_domain_button, c.domains.edit_domain_title, c.domains.device_domains_heading,
+        c.domains.service_domains_heading, c.domains.syncing, c.domains.unlock_sync_button,
+        c.domains.unlock_sync_failed_title, c.domains.unlock_sync_failed_detail,
+        c.domains.empty_remote_services, c.domains.empty_custom_domains, c.domains.empty_hint,
+        c.domains.no_match, c.domains.count_total, c.domains.count_matched, c.domains.synced_scope,
+        c.domains.col_service, c.domains.col_access_address, c.domains.col_target_service,
+        c.domains.copy_url_a11y, c.domains.copy_address_failed, c.domains.open_domain_a11y,
+        c.domains.edit_domain_a11y, c.domains.field_service_name, c.domains.field_service_placeholder,
+        c.domains.field_domain, c.domains.field_domain_placeholder, c.domains.field_device,
+        c.domains.missing_device_warning, c.domains.field_target_url,
+        c.domains.field_target_url_placeholder, c.domains.advanced_options, c.domains.configured_badge,
+        c.domains.path_rewrite, c.domains.keep_query, c.domains.match_prefix_placeholder,
+        c.domains.replace_with_placeholder, c.domains.rewrite_hint, c.domains.preview_path_label,
+        c.domains.preview_path_invalid, c.domains.remove_domain_a11y, c.domains.save_changes,
+        c.domains.save_config, c.domains.edit_root_title, c.domains.edit_root_desc,
+        c.domains.edit_root_examples_hint, c.domains.edit_root_device_example,
+        c.domains.edit_root_service_example, c.domains.remove_confirm_title,
+        c.domains.remove_confirm_desc, c.domains.remove_confirm_keep_running,
+        c.domains.err_invalid_root, c.domains.err_service_name, c.domains.err_target_url,
+        c.domains.err_rewrite_rule, c.domains.err_domain_prefix, c.domains.err_domain_format,
+        c.domains.err_domain_taken, c.domains.err_parse_target, c.domains.err_parse_record,
+        c.domains.err_parse_device, c.domains.err_parse_root,
+        // traffic
+        c.traffic.title, c.traffic.clear_log_button, c.traffic.clear_confirm_title,
+        c.traffic.clear_confirm_detail, c.traffic.filter_all, c.traffic.filter_lan,
+        c.traffic.filter_ipv6, c.traffic.filter_udp, c.traffic.filter_relay, c.traffic.filter_failed,
+        c.traffic.route_lan, c.traffic.route_ipv6, c.traffic.route_udp, c.traffic.route_relay,
+        c.traffic.route_control, c.traffic.route_failed, c.traffic.kind_login, c.traffic.kind_discover,
+        c.traffic.kind_domains, c.traffic.kind_putdomains, c.traffic.kind_inbox, c.traffic.kind_check,
+        c.traffic.kind_pair, c.traffic.kind_forget, c.traffic.kind_desktop, c.traffic.kind_leave,
+        c.traffic.kind_status, c.traffic.kind_transfer, c.traffic.kind_unknown,
+        c.traffic.addr_to_local, c.traffic.addr_direct, c.traffic.addr_relay, c.traffic.addr_ip,
+        c.traffic.count_records, c.traffic.loading, c.traffic.empty_all, c.traffic.empty_filtered,
+        c.traffic.retention_scope, c.traffic.col_time, c.traffic.col_kind, c.traffic.col_route,
+        c.traffic.col_bytes, c.traffic.col_elapsed, c.traffic.col_speed, c.traffic.col_result,
+        c.traffic.result_ok, c.traffic.result_failed, c.traffic.err_format,
+        c.traffic.err_read_or_clear,
+        // identity
+        c.identity.title, c.identity.public_card_heading, c.identity.public_card_modal_title,
+        c.identity.copy_card_button, c.identity.loading, c.identity.account_heading,
+        c.identity.reverify_button, c.identity.copy_unavailable_title,
+        c.identity.copy_unavailable_detail, c.identity.copy_ok_title, c.identity.copy_ok_detail,
+        c.identity.copy_failed_title, c.identity.copy_failed_detail,
+        // settings
+        c.settings.title, c.settings.section_general, c.settings.appearance_label,
+        c.settings.appearance_system, c.settings.appearance_light, c.settings.appearance_dark,
+        c.settings.language_label, c.settings.language_system,
+        c.settings.language_system_with_detected, c.settings.language_save_failed_title,
+        c.settings.language_save_failed_detail, c.settings.menu_rate_title,
+        c.settings.menu_rate_detail, c.settings.auto_update_label, c.settings.check_update_button,
+        c.settings.check_update_failed_title, c.settings.check_update_failed_detail,
+        c.settings.section_permissions, c.settings.perm_screen_title, c.settings.perm_screen_detail,
+        c.settings.perm_accessibility_title, c.settings.perm_accessibility_detail,
+        c.settings.section_network, c.settings.udp_title, c.settings.udp_detail,
+        c.settings.udp_save_failed_title, c.settings.udp_save_failed_detail, c.settings.ai_label,
+        c.settings.ai_copy_button, c.settings.section_account, c.settings.server_info_label,
+        c.settings.copy_server_button, c.settings.copy_server_failed_title,
+        c.settings.server_info_loading, c.settings.server_info_read_failed_title,
+        c.settings.server_url_label, c.settings.server_pin_label, c.settings.current_account_label,
+        c.settings.logout_detail,
+        // menu
+        c.menu.quit_hint, c.menu.upload, c.menu.download, c.menu.view_services,
+        // desktop_cli
+        c.desktop_cli.io_not_found, c.desktop_cli.io_denied, c.desktop_cli.io_exists,
+        c.desktop_cli.io_not_dir, c.desktop_cli.io_is_dir, c.desktop_cli.io_invalid,
+        c.desktop_cli.io_not_empty, c.desktop_cli.io_timed_out, c.desktop_cli.io_broken_pipe,
+        c.desktop_cli.io_unexpected_eof, c.desktop_cli.io_would_block, c.desktop_cli.io_not_permitted,
+        c.desktop_cli.io_other_code, c.desktop_cli.err_resolve_self, c.desktop_cli.err_not_absolute,
+        c.desktop_cli.err_missing_binary, c.desktop_cli.err_spawn_failed, c.desktop_cli.err_timed_out,
+        c.desktop_cli.err_non_zero, c.desktop_cli.err_non_zero_detail, c.desktop_cli.err_signaled,
+        c.desktop_cli.err_signaled_detail, c.desktop_cli.err_unknown_exit,
+        c.desktop_cli.err_unknown_exit_detail, c.desktop_cli.err_bad_output,
+        c.desktop_cli.err_empty_exe_path, c.desktop_cli.err_no_parent_dir,
+        c.desktop_cli.action_locate_cli, c.desktop_cli.action_read_identity,
+        c.desktop_cli.action_login, c.desktop_cli.action_login_short,
+        c.desktop_cli.action_account_verify, c.desktop_cli.action_whoami, c.desktop_cli.action_logout,
+        c.desktop_cli.action_list, c.desktop_cli.action_check, c.desktop_cli.action_load_page,
+        c.desktop_cli.action_read_settings, c.desktop_cli.action_traffic_log,
+        c.desktop_cli.action_root_domain, c.desktop_cli.action_domains,
+        c.desktop_cli.action_system_dns, c.desktop_cli.detail_login_missing_account,
+        c.desktop_cli.detail_whoami_missing_account, c.desktop_cli.detail_check_missing_code,
+        c.desktop_cli.detail_account_verify_failed, c.desktop_cli.detail_repaste_login,
+        c.desktop_cli.detail_check_local_cli, c.desktop_cli.detail_card_list_line_invalid,
+        c.desktop_cli.login_err_empty, c.desktop_cli.login_err_missing_pin,
+        c.desktop_cli.login_err_extra_args, c.desktop_cli.login_err_bad_scheme,
+        c.desktop_cli.login_err_bad_host, c.desktop_cli.login_err_bad_control,
+        c.desktop_cli.login_err_bad_pin_len, c.desktop_cli.login_err_bad_pin_char,
+        c.desktop_cli.card_err_empty, c.desktop_cli.card_err_bad_prefix,
+        c.desktop_cli.card_err_bad_key_len, c.desktop_cli.card_err_bad_key_char,
+        c.desktop_cli.card_err_missing_host, c.desktop_cli.card_err_host_too_long,
+        c.desktop_cli.card_err_bad_host_char, c.desktop_cli.card_err_host_edge_hyphen,
+        c.desktop_cli.card_err_host_not_short,
+        // cli (single-line)
+        c.cli.server_issue_usage, c.cli.server_account_state_mismatch, c.cli.server_dir_required,
+        c.cli.server_https_url_required, c.cli.server_usage, c.cli.server_binding_not_found,
+        c.cli.server_unknown_cmd, c.cli.invalid_card, c.cli.verify_peer_failed,
+        c.cli.invalid_or_local_card, c.cli.domain_sync_error, c.cli.domain_conflict,
+        c.cli.domain_save_unconfirmed, c.cli.domain_bad_url, c.cli.domain_bad_rewrite,
+        c.cli.domain_bad_options, c.cli.domain_rebase_old_zone, c.cli.domain_rebase_invalid,
+        c.cli.domain_bad_args, c.cli.domain_limit_reached, c.cli.domain_select_valid_device,
+        c.cli.domain_bad_service_name, c.cli.domain_bad_name, c.cli.domain_duplicate_id,
+        c.cli.domain_already_assigned, c.cli.domain_record_not_found, c.cli.domain_relogin_required,
+        c.cli.domain_bad_root, c.cli.domain_bad_subdomain, c.cli.domain_reserved_for_device,
+        c.cli.domain_device_unverified, c.cli.domain_bad_preview_path, c.cli.domain_not_found,
+        c.cli.link_udp_conflict, c.cli.link_unknown_option, c.cli.rdp_launch_failed,
+        c.cli.rdp_launched, c.cli.desktop_unsupported_os, c.cli.screen_sharing_launch_failed,
+        c.cli.screen_sharing_launched, c.cli.app_dir_not_found, c.cli.demo_failed,
+        c.cli.network_usage, c.cli.network_script_not_found, c.cli.network_launch_failed,
+        c.cli.network_installed, c.cli.network_removed, c.cli.help_network, c.cli.help_access,
+        c.cli.help_tunnel, c.cli.help_desktop, c.cli.help_priority, c.cli.help_transfer,
+        c.cli.help_forward, c.cli.unknown_command, c.cli.invalid_server_or_pin, c.cli.traffic_usage,
+        c.cli.invalid_args_or_card, c.cli.stdin_login_required, c.cli.login_required,
+        c.cli.identity_gen_failed, c.cli.hostname_failed, c.cli.logout_unconfirmed, c.cli.logout_done,
+        c.cli.wrong_account_login, c.cli.device_removed, c.cli.login_failed, c.cli.bench_auth_failed,
+        c.cli.desktop_not_authorized, c.cli.device_unavailable, c.cli.crypto_init_failed,
+        c.cli.link_closed, c.cli.transfer_failed, c.cli.operation_failed, c.cli.rpc_info_hint,
+        c.cli.rpc_invalid_params, c.cli.rpc_method_not_found, c.cli.rpc_invalid_json,
+        c.cli.rpc_single_request_required, c.cli.rpc_version_id_required,
+        c.cli.rpc_session_unavailable, c.cli.rpc_already_running, c.cli.rpc_single_line_json,
+        c.cli.rpc_unix_only, c.cli.rpc_path_too_long, c.cli.rpc_usage, c.cli.rpc_unavailable,
+        c.cli.transport_bridge_usage, c.cli.transport_usage, c.cli.transport_stats_save_failed,
+        // updater
+        c.updater.button_later, c.updater.button_install, c.updater.button_ok, c.updater.fetch_failed,
+        c.updater.invalid_version, c.updater.up_to_date, c.updater.update_available,
+        c.updater.install_done, c.updater.install_failed,
+        // web_admin
+        c.web_admin.unauthorized, c.web_admin.invalid_length, c.web_admin.unsupported_action,
+        c.web_admin.missing_data_volume, c.web_admin.internal_error,
+        // agent (single-line)
+        c.agent.copy_failed_title, c.agent.stopped_title, c.agent.stopped_detail,
+        c.agent.start_failed_title, c.agent.start_failed_detail,
+    ]
+}
+
+priv fn collect_multiline_fields(move c: Catalog) -> Vec<str> {
+    [
+        c.cli.domain_help,
+        c.cli.help_summary,
+        c.agent.prompt_template,
+    ]
+}
+
+test "parse_locale handles BCP-47 tags, POSIX locales, aliases, and fallbacks" {
+    assert parse_locale("en") == .Some(.En)
+    assert parse_locale("en-US") == .Some(.En)
+    assert parse_locale("en_GB.UTF-8") == .Some(.En)
+    assert parse_locale("EN_us@euro") == .Some(.En)
+    assert parse_locale("zh") == .Some(.Zh)
+    assert parse_locale("zh-CN") == .Some(.Zh)
+    assert parse_locale("zh-Hans-CN") == .Some(.Zh)
+    assert parse_locale("zh_TW") == .Some(.Zh)
+    assert parse_locale("ja") == .Some(.Ja)
+    assert parse_locale("jp") == .Some(.Ja)
+    assert parse_locale("ja-JP") == .Some(.Ja)
+    assert parse_locale("ko") == .Some(.Ko)
+    assert parse_locale("kr") == .Some(.Ko)
+    assert parse_locale("ko-KR") == .Some(.Ko)
+    assert parse_locale("fr") == .Some(.Fr)
+    assert parse_locale("fr-FR") == .Some(.Fr)
+    assert parse_locale("fr_CA") == .Some(.Fr)
+    assert parse_locale("  \"fr_FR.UTF-8\"  ") == .Some(.Fr)
+
+    for unknown in ["", "   ", "C", "C.UTF-8", "POSIX", "de-DE", "es-ES", "pt-BR", "english"] {
+        assert parse_locale(unknown).is_none()
+    }
+}
+
+test "parse_preferred_locales negotiates Accept-Language, POSIX, and Apple lists" {
+    assert parse_preferred_locales("de-DE,fr-FR;q=0.9,en;q=0.8") == .Fr
+    assert parse_preferred_locales("es-ES,de-DE") == .En
+    assert parse_preferred_locales("ja-JP,en-US") == .Ja
+    assert parse_preferred_locales("en-US;q=0.5,fr-FR;q=0.9") == .Fr
+    assert parse_preferred_locales("fr-FR;q=0,en;q=0.8") == .En
+    assert parse_preferred_locales("de_DE:ko_KR:en_US") == .Ko
+    assert parse_preferred_locales("(\n    \"zh-Hans-CN\",\n    \"en-CN\"\n)") == .Zh
+    assert parse_preferred_locales("de-DE;ja-JP") == .Ja
+    assert parse_preferred_locales("") == .En
+    assert parse_preferred_locales("C:POSIX") == .En
+}
+
+test "language mode conversion, indexing, native names, and resolution" {
+    assert ALL_LOCALES.len() == 5u64
+    assert ALL_LANGUAGE_MODES.len() == 6u64
+
+    assert parse_language_mode("") == .System
+    assert parse_language_mode("system") == .System
+    assert parse_language_mode("AUTO") == .System
+    assert parse_language_mode("de-DE") == .System
+    assert parse_language_mode("en-US") == .En
+    assert parse_language_mode("zh-CN") == .Zh
+    assert parse_language_mode("jp") == .Ja
+    assert parse_language_mode("kr") == .Ko
+    assert parse_language_mode("fr-CA") == .Fr
+
+    for mode in ALL_LANGUAGE_MODES {
+        let key = language_mode_key(mode)
+        assert parse_language_mode(key) == mode
+        let idx = language_mode_index(mode)
+        assert language_mode_from_index(idx) == .Some(mode)
+    }
+    assert language_mode_from_index(6u64).is_none()
+    assert language_mode_from_index(99u64).is_none()
+
+    for sys in ALL_LOCALES {
+        assert resolve_locale(.System, sys) == sys
+        assert resolve_locale(.En, sys) == .En
+        assert resolve_locale(.Zh, sys) == .Zh
+        assert resolve_locale(.Ja, sys) == .Ja
+        assert resolve_locale(.Ko, sys) == .Ko
+        assert resolve_locale(.Fr, sys) == .Fr
+    }
+
+    assert locale_code(.En) == "en"
+    assert locale_code(.Zh) == "zh"
+    assert locale_code(.Ja) == "ja"
+    assert locale_code(.Ko) == "ko"
+    assert locale_code(.Fr) == "fr"
+
+    assert locale_html_lang(.En) == "en"
+    assert locale_html_lang(.Zh) == "zh-CN"
+    assert locale_html_lang(.Ja) == "ja"
+    assert locale_html_lang(.Ko) == "ko"
+    assert locale_html_lang(.Fr) == "fr"
+
+    assert locale_native_name(.En) == "English"
+    assert locale_native_name(.Zh) == "简体中文"
+    assert locale_native_name(.Ja) == "日本語"
+    assert locale_native_name(.Ko) == "한국어"
+    assert locale_native_name(.Fr) == "Français"
+}
+
+test "fmt1, fmt2, fmt3 handle reordering, repeats, UTF-8, and value isolation" {
+    assert fmt1("Hello {name}!", "name", "Tandem") == "Hello Tandem!"
+    assert fmt1("No placeholder", "name", "X") == "No placeholder"
+    assert fmt1("{x}-{x}", "x", "42") == "42-42"
+    assert fmt1("「{host}」已连接", "host", "mac-studio") == "「mac-studio」已连接"
+
+    assert fmt2("{b} before {a}", "a", "first", "b", "second") == "second before first"
+    assert fmt2("{a} and {b}", "a", "{b}", "b", "real") == "{b} and real"
+
+    assert fmt3("{c}/{a}/{b}", "a", "1", "b", "2", "c", "3") == "3/1/2"
+    assert fmt3("Run \"{action}\" at {path}: {detail}", "action", "Sign In", "path", "/a/b'c", "detail", "err=100%")
+        == "Run \"Sign In\" at /a/b'c: err=100%"
+}
+
+test "all 5 catalogs are 100% complete, placeholder-consistent, layout-safe, and leak-free" {
+    let catalogs = Vec.new<Catalog>()
+    for loc in ALL_LOCALES {
+        let c = catalog(loc)
+        let single_lines = collect_single_line_fields(c.clone())
+        let multi_lines = collect_multiline_fields(c.clone())
+        assert single_lines.len() > 200u64
+        assert multi_lines.len() == 3u64
+
+        for text in single_lines {
+            assert !text.is_empty()
+            assert !text.contains("\n")
+            assert !text.contains("\r")
+            assert !text.contains("\t")
+            if loc is .En | .Ko | .Fr {
+                assert !has_han_or_cjk_punct(text)
+            }
+        }
+        for text in multi_lines {
+            assert !text.is_empty()
+            assert !text.contains("\t")
+            if loc is .En | .Ko | .Fr {
+                assert !has_han_or_cjk_punct(text)
+            }
+        }
+
+        // AppleScript updater buttons must never contain quotes or backslashes.
+        for btn in [c.updater.button_later.clone(), c.updater.button_install.clone(), c.updater.button_ok.clone()] {
+            assert !btn.contains("\"")
+            assert !btn.contains("\\")
+        }
+
+        // Verify every parameterized template preserves its required placeholders.
+        assert c.auth.login_preview_secret_hidden.contains("{account}") && c.auth.login_preview_secret_hidden.contains("{url}")
+        assert c.auth.clipboard_pasted_detail.contains("{url}")
+        assert c.auth.clipboard_read_failed_detail.contains("{shortcut}")
+        assert c.auth.login_success_title.contains("{account}")
+        assert c.auth.verify_ok_title.contains("{account}")
+
+        assert c.devices.check_code_pill.contains("{code}")
+        assert c.devices.revoke_confirm_title.contains("{host}")
+        assert c.devices.busy_checking_peer.contains("{host}")
+        assert c.devices.check_peer_ok_title.contains("{host}")
+        assert c.devices.check_peer_ok_detail.contains("{code}")
+        assert c.devices.check_peer_failed_title.contains("{host}")
+        assert c.devices.desktop_connect_failed_title.contains("{host}")
+        assert c.devices.access_services_count.contains("{count}")
+        assert c.devices.access_open_service_a11y.contains("{service}") && c.devices.access_open_service_a11y.contains("{name}")
+
+        assert c.domains.count_total.contains("{count}")
+        assert c.domains.count_matched.contains("{matched}") && c.domains.count_matched.contains("{total}")
+        assert c.domains.copy_url_a11y.contains("{url}")
+        assert c.domains.open_domain_a11y.contains("{name}")
+        assert c.domains.edit_domain_a11y.contains("{name}")
+        assert c.domains.missing_device_warning.contains("{host}")
+        assert c.domains.edit_root_device_example.contains("{zone}")
+        assert c.domains.edit_root_service_example.contains("{zone}")
+        assert c.domains.remove_confirm_desc.contains("{name}")
+        assert c.domains.remove_confirm_keep_running.contains("{host}")
+        assert c.domains.err_domain_taken.contains("{service}")
+
+        assert c.traffic.count_records.contains("{count}")
+        assert c.traffic.empty_filtered.contains("{route}")
+
+        assert c.settings.language_system_with_detected.contains("{name}")
+
+        assert c.desktop_cli.io_other_code.contains("{code}")
+        assert c.desktop_cli.err_resolve_self.contains("{detail}")
+        assert c.desktop_cli.err_not_absolute.contains("{path}")
+        assert c.desktop_cli.err_missing_binary.contains("{path}")
+        assert c.desktop_cli.err_spawn_failed.contains("{action}") && c.desktop_cli.err_spawn_failed.contains("{path}") && c.desktop_cli.err_spawn_failed.contains("{detail}")
+        assert c.desktop_cli.err_timed_out.contains("{action}")
+        assert c.desktop_cli.err_non_zero.contains("{action}") && c.desktop_cli.err_non_zero.contains("{code}")
+        assert c.desktop_cli.err_non_zero_detail.contains("{action}") && c.desktop_cli.err_non_zero_detail.contains("{code}") && c.desktop_cli.err_non_zero_detail.contains("{detail}")
+        assert c.desktop_cli.err_signaled.contains("{action}") && c.desktop_cli.err_signaled.contains("{signal}")
+        assert c.desktop_cli.err_signaled_detail.contains("{action}") && c.desktop_cli.err_signaled_detail.contains("{signal}") && c.desktop_cli.err_signaled_detail.contains("{detail}")
+        assert c.desktop_cli.err_unknown_exit.contains("{action}")
+        assert c.desktop_cli.err_unknown_exit_detail.contains("{action}") && c.desktop_cli.err_unknown_exit_detail.contains("{detail}")
+        assert c.desktop_cli.err_bad_output.contains("{action}") && c.desktop_cli.err_bad_output.contains("{detail}")
+        assert c.desktop_cli.err_no_parent_dir.contains("{path}")
+        assert c.desktop_cli.detail_card_list_line_invalid.contains("{line}") && c.desktop_cli.detail_card_list_line_invalid.contains("{reason}")
+
+        assert c.cli.domain_rebase_old_zone.contains("{old}")
+        assert c.cli.domain_rebase_invalid.contains("{old}")
+        assert c.cli.domain_bad_subdomain.contains("{zone}")
+        assert c.cli.network_script_not_found.contains("{path}")
+        assert c.cli.help_summary.contains("{extras}") && c.cli.help_summary.contains("{domain_help}")
+
+        assert c.updater.up_to_date.contains("{current}")
+        assert c.updater.update_available.contains("{next}") && c.updater.update_available.contains("{current}")
+        assert c.updater.install_done.contains("{next}")
+
+        assert c.agent.prompt_template.contains("{cli}")
+
+        catalogs.push(move c)
+    }
+
+    // Every pair of locales must have distinct translations across all 14 domain groups.
+    for i in 0..catalogs.len() {
+        for j in (i + 1u64)..catalogs.len() {
+            assert catalogs[i] != catalogs[j]
+            assert catalogs[i].common != catalogs[j].common
+            assert catalogs[i].nav != catalogs[j].nav
+            assert catalogs[i].auth != catalogs[j].auth
+            assert catalogs[i].devices != catalogs[j].devices
+            assert catalogs[i].domains != catalogs[j].domains
+            assert catalogs[i].traffic != catalogs[j].traffic
+            assert catalogs[i].identity != catalogs[j].identity
+            assert catalogs[i].settings != catalogs[j].settings
+            assert catalogs[i].menu != catalogs[j].menu
+            assert catalogs[i].desktop_cli != catalogs[j].desktop_cli
+            assert catalogs[i].cli != catalogs[j].cli
+            assert catalogs[i].updater != catalogs[j].updater
+            assert catalogs[i].web_admin != catalogs[j].web_admin
+            assert catalogs[i].agent != catalogs[j].agent
+        }
+    }
+}

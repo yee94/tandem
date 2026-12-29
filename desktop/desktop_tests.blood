@@ -189,29 +189,31 @@ test "parse_login_input requires exact two whitespace-separated https url and 64
 }
 
 test "sibling CLI path resolution enforces absolute path without shell" {
-    assert sibling_for(.Windows, "c:/应用 目录/tandem-ui.exe") == .Ok("c:\\应用 目录\\tandem.exe")
-    assert sibling_for(.Windows, "\\\\?\\C:\\Tandem\\tandem-ui.exe") == .Ok("\\\\?\\C:\\Tandem\\tandem.exe")
-    assert sibling_for(.Windows, "\\\\server\\share\\tandem-ui.exe") == .Ok("\\\\server\\share\\tandem.exe")
-    assert sibling_for(.Windows, "C:tandem-ui.exe") is .Err(.NotAbsolute { .. })
-    assert(sibling_for(.Posix, "/opt/tandem/build/tandem-ui") == .Ok("/opt/tandem/build/tandem"))
-    assert(sibling_for(.Posix, "/opt/tandem/a/../build/tandem-ui") == .Ok("/opt/tandem/build/tandem"))
-    assert(sibling_cli_path_from_exe("build/tandem-ui") is .Err(.NotAbsolute { .. }))
-    assert(sibling_cli_path_from_exe("") is .Err(.ResolveSelf { .. }))
+    assert sibling_for(.Windows, "c:/应用 目录/tandem-ui.exe", .En) == .Ok("c:\\应用 目录\\tandem.exe")
+    assert sibling_for(.Windows, "\\\\?\\C:\\Tandem\\tandem-ui.exe", .En) == .Ok("\\\\?\\C:\\Tandem\\tandem.exe")
+    assert sibling_for(.Windows, "\\\\server\\share\\tandem-ui.exe", .En) == .Ok("\\\\server\\share\\tandem.exe")
+    assert sibling_for(.Windows, "C:tandem-ui.exe", .En) is .Err(.NotAbsolute { .. })
+    assert(sibling_for(.Posix, "/opt/tandem/build/tandem-ui", .En) == .Ok("/opt/tandem/build/tandem"))
+    assert(sibling_for(.Posix, "/opt/tandem/a/../build/tandem-ui", .En) == .Ok("/opt/tandem/build/tandem"))
+    assert(sibling_cli_path_from_exe("build/tandem-ui", .En) is .Err(.NotAbsolute { .. }))
+    assert(sibling_cli_path_from_exe("", .En) is .Err(.ResolveSelf { .. }))
 
-    let rel_cmd = build_cli_command("tandem", ["identity"], 1000u64)
-    assert(rel_cmd is .Err(.NotAbsolute { .. }))
-    let abs_cmd = build_cli_command(SAMPLE_CLI_PATH, ["pair", SAMPLE_PEER_CARD], 5000u64)
-    assert(abs_cmd is .Ok(_))
-    if abs_cmd is .Ok(c) {
-        assert(c.program == SAMPLE_CLI_PATH)
-        assert(c.args.len() == 2u64)
-        assert(c.args[0u64] == "pair")
-        assert(c.args[1u64] == SAMPLE_PEER_CARD)
+    provide { std.sys.Env.Empty } {
+        let rel_cmd = build_cli_command("tandem", ["identity"], 1000u64, .En)
+        assert(rel_cmd is .Err(.NotAbsolute { .. }))
+        let abs_cmd = build_cli_command(SAMPLE_CLI_PATH, ["pair", SAMPLE_PEER_CARD], 5000u64, .En)
+        assert(abs_cmd is .Ok(_))
+        if abs_cmd is .Ok(c) {
+            assert(c.program == SAMPLE_CLI_PATH)
+            assert(c.args.len() == 2u64)
+            assert(c.args[0u64] == "pair")
+            assert(c.args[1u64] == SAMPLE_PEER_CARD)
+        }
     }
 }
 
 test "missing sibling CLI reports explicit MissingBinary error" {
-    provide { std.sys.MemFs } {
+    provide { std.sys.MemFs, std.sys.Env.Empty } {
         provide { MockLoggedInProcess } {
             let s = AppState.initial()
             execute_refresh(mut s)
@@ -228,7 +230,7 @@ test "missing sibling CLI reports explicit MissingBinary error" {
 }
 
 test "full logged-in CLI workflow updates account, identity, peers, check code, desktop, and logout" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Env.Empty } {
         seed_mock_cli_fs()?
         provide { MockLoggedInProcess } {
             let s = AppState.initial()
@@ -264,7 +266,7 @@ test "full logged-in CLI workflow updates account, identity, peers, check code, 
 }
 
 test "logged-out startup keeps offline identity working while CLI rejects pair and desktop" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Env.Empty } {
         seed_mock_cli_fs()?
         provide { MockLoggedOutProcess } {
             let s = AppState.initial()
@@ -279,13 +281,13 @@ test "logged-out startup keeps offline identity working while CLI rejects pair a
 }
 
 test "CLI errors, timeouts, and malformed list fail explicitly" {
-    provide { std.sys.MemFs } {
+    provide { std.sys.MemFs, std.sys.Env.Empty } {
         seed_mock_cli_fs()?
         provide { MockFailingProcess } {
-            let list_res = cli_list(SAMPLE_CLI_PATH)
+            let list_res = cli_list(SAMPLE_CLI_PATH, .En)
             assert(list_res is .Err(.BadOutput { .. }))
 
-            let check_res = cli_check(SAMPLE_CLI_PATH, SAMPLE_PEER_CARD)
+            let check_res = cli_check(SAMPLE_CLI_PATH, SAMPLE_PEER_CARD, .En)
             assert(check_res is .Err(.TimedOut { .. }))
 
         }
@@ -595,7 +597,7 @@ test "theme mode supports system, light, dark, persistence, logout preservation,
     }
 
     // 三态切换与登出保留外观偏好
-    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Env.Empty } {
         seed_mock_cli_fs()?
         provide { MockLoggedInProcess } {
             let s = AppState.initial()

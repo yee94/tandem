@@ -30,10 +30,12 @@ int main(void) {
         window = [[NSWindow alloc] initWithContentRect:NSMakeRect(0,0,740,580)
             styleMask:NSWindowStyleMaskTitled backing:NSBackingStoreBuffered defer:NO];
         assert(tandem_controls_open(1));
+        const char *locale_spec = "Actualiser\tTout\tLAN\tIPv6\tUDP\tRelais\tÉchec";
+        tandem_controls_locale((const uint8_t *)locale_spec, strlen(locale_spec));
         tandem_controls_sync(1,10,580,10,124,44);
         settle();
         NSButton *refresh = control(pane, NSButton.class);
-        assert(refresh && refresh.enabled);
+        assert(refresh && refresh.enabled && [refresh.title isEqual:@"Actualiser"]);
         [refresh performClick:nil];
         settle();
         assert(tandem_controls_event() == 1);
@@ -41,6 +43,7 @@ int main(void) {
         settle();
         NSSegmentedControl *routes = control(pane, NSSegmentedControl.class);
         assert(routes && routes.segmentCount == 6 && routes.selectedSegment == 2);
+        assert([[routes labelForSegment:0] isEqual:@"Tout"] && [[routes labelForSegment:4] isEqual:@"Relais"] && [[routes labelForSegment:5] isEqual:@"Échec"]);
         assert(routes.segmentDistribution == NSSegmentDistributionFillEqually && routes.controlSize == NSControlSizeLarge);
         if ([routes respondsToSelector:@selector(setRole:)]) assert([[routes valueForKey:@"role"] integerValue] == 1);
         assert(NSContainsRect(pane.bounds, [routes convertRect:routes.bounds toView:pane]));
@@ -51,16 +54,23 @@ int main(void) {
         tandem_controls_sync(0,0,0,0,0,0);
         assert(pane.hidden);
         tandem_widgets_begin();
-        const char *spec = "appearance\n1\n外观";
-        tandem_widget(40, (const uint8_t *)spec, strlen(spec), NULL, 0, 1, 460,100,240,36, 0,0,0,0);
+        const char *spec = "appearance\n1\nApparence\tSystème\tClair\tSombre";
+        tandem_widget(40, (const uint8_t *)spec, strlen(spec), NULL, 0, 1, 460,100,256,36, 0,0,0,0);
         spec = "switch\n1\n菜单栏速率";
         tandem_widget(41, (const uint8_t *)spec, strlen(spec), NULL, 0, 1, 656,154,44,26, 0,0,0,0);
+        spec = "popup\n2\nLanguage\tFollow System (English)\tEnglish\t简体中文\t日本語\t한국어\tFrançais";
+        tandem_widget(46, (const uint8_t *)spec, strlen(spec), NULL, 0, 1, 460,52,240,32, 0,0,0,0);
         tandem_widgets_end();
         NSSegmentedControl *modes = (id)widgets[@40].control;
         NSSwitch *menu = (id)widgets[@41].control;
+        NSPopUpButton *lang = (id)widgets[@46].control;
         assert(modes && modes.segmentCount == 3 && modes.selectedSegment == 1);
+        assert([modes.accessibilityLabel isEqual:@"Apparence"] && [[modes labelForSegment:0] isEqual:@"Système"] && [[modes labelForSegment:2] isEqual:@"Sombre"]);
         assert(menu && menu.state == NSControlStateValueOn);
+        assert([lang isKindOfClass:NSPopUpButton.class] && lang.numberOfItems == 6 && lang.indexOfSelectedItem == 2);
+        assert([lang.accessibilityLabel isEqual:@"Language"] && [[lang itemTitleAtIndex:5] isEqual:@"Français"]);
         assert(!NSIntersectsRect(menu.superview.frame, modes.superview.frame));
+        assert(!NSIntersectsRect(lang.superview.frame, modes.superview.frame));
         uint8_t text[64];
         [menu performClick:nil];
         settle();
@@ -69,6 +79,10 @@ int main(void) {
         [modes sendAction:modes.action to:modes.target];
         settle();
         assert(tandem_widget_event() == 40 && tandem_widget_text(text,sizeof text) == 1 && text[0] == '2');
+        [lang selectItemAtIndex:5];
+        [lang sendAction:lang.action to:lang.target];
+        settle();
+        assert(tandem_widget_event() == 46 && tandem_widget_text(text,sizeof text) == 1 && text[0] == '5');
         tandem_widgets_begin();
         spec = "primary\nplus\n分配域名";
         tandem_widget(42, (const uint8_t *)spec, strlen(spec), NULL, 0, 1, 220,80,120,36, 220,90,120,90);
@@ -99,11 +113,12 @@ int main(void) {
         assert(tandem_widget_event() == 43);
         assert(tandem_widget_text(text, sizeof text) == strlen("预览") && !memcmp(text,"预览",strlen("预览")));
         tandem_widgets_begin();
-        spec = "navigation\n2\n3";
+        spec = "navigation\n2\n3\tNavigation\tAppareils\tDomaines\tTrafic\tIdentité\tRéglages";
         tandem_widget(44, (const uint8_t *)spec, strlen(spec), NULL, 0, 1, 14,90,180,470, 0,0,0,0);
         tandem_widgets_end();
         TandemNavigation *nav = (id)widgets[@44].control;
         assert(nav.selectedRow == 2 && !nav.allowsMultipleSelection && !tandem_widget_event());
+        assert([nav.accessibilityLabel isEqual:@"Navigation"] && [nav.titles[0] isEqual:@"Appareils"] && [nav.titles[5] isEqual:@"Réglages"]);
         assert(![nav tableView:nav shouldSelectRow:4]);
         assert(NSMaxY([nav rectOfRow:5]) == 470);
         if (@available(macOS 26, *)) {

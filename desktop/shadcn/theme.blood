@@ -5,9 +5,9 @@
 namespace shadcn
 
 /// One complete shadcn token set (one `:root` or `.dark` block).
-@derive(Copy)
 pub struct Theme {
     pub appkit: bool = false
+    pub close_label: str = "Close"
     pub dark: bool
     /// `--radius` in points (shadcn's 0.625rem is 10pt).
     pub radius: f32

@@ -22,12 +22,13 @@ priv fn resolve_machine(raw: str, name: str, zone: str) -> str fails { std.sys.I
     fail refused()
 }
 
-priv fn device_result(root: str, mine: str, sk: [u8], op: str, card: str) -> std.Result<str, str> needs { Windows, std.sys.Fs, std.sys.Process, std.sys.Clock, Sodium } {
-    if op != "whoami" && !valid_card(card) { return .Err("设备标识无效。") }
+priv fn device_result(root: str, mine: str, sk: [u8], op: str, card: str) -> std.Result<str, str> needs { Windows, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, Sodium } {
+    let t = cli_strings()
+    if op != "whoami" && !valid_card(card) { return .Err(t.invalid_card.clone()) }
     let action = if op == "whoami" { "login" } else if op == "status" { "relay" } else { op.clone() }
     let target = if op == "whoami" { "-" } else { card.clone() }
-    let .Ok(state) = try authorize(root, mine, sk, action, target) else { return .Err("无法核验同账号设备。") }
+    let .Ok(state) = try authorize(root, mine, sk, action, target) else { return .Err(t.verify_peer_failed.clone()) }
     if op != "check" { return .Ok(move state) }
-    let .Some(code) = check_code(mine, card) else { return .Err("不能使用本机或无效的设备身份。") }
+    let .Some(code) = check_code(mine, card) else { return .Err(t.invalid_or_local_card.clone()) }
     .Ok(move code)
 }

@@ -4,6 +4,7 @@
 extern void *blood_mac_nswindow(uint64_t host);
 static NSView *pane;
 static void (*tell)(NSString *, NSString *);
+static NSString *controlsLocale;
 static int page, value;
 static NSMutableArray<NSNumber *> *pending;
 
@@ -49,7 +50,26 @@ int32_t tandem_controls_open(uint64_t host) {
     pane.hidden = YES;
     pane.frame = NSMakeRect(0, 0, 480, 44);
     [window.contentView addSubview:pane];
+    if (controlsLocale.length) tell(@"labels", controlsLocale);
     return 1;
+}
+
+void tandem_controls_locale(const uint8_t *bytes, uint64_t len) {
+    @autoreleasepool {
+        NSString *spec = [[NSString alloc] initWithBytes:bytes length:len encoding:NSUTF8StringEncoding];
+        if (!spec) return;
+#if !__has_feature(objc_arc)
+        [controlsLocale release];
+        controlsLocale = [spec copy];
+        [spec release];
+#else
+        controlsLocale = [spec copy];
+#endif
+        if (tell) {
+            tell(@"labels", controlsLocale);
+            dispatch_async(dispatch_get_main_queue(), ^{ if (pane) styleToolbar(pane); });
+        }
+    }
 }
 
 int32_t tandem_controls_event(void) {
@@ -97,6 +117,7 @@ static NSMutableArray<NSArray *> *actions;
 - (void)send:(id)sender {
     if (!self.seen || !self.control.enabled) return;
     NSString *text = [sender isKindOfClass:NSTextField.class] ? [sender stringValue] : @"";
+    if ([sender isKindOfClass:NSPopUpButton.class]) text = @([(NSPopUpButton *)sender indexOfSelectedItem]).stringValue;
     if ([sender isKindOfClass:NSSegmentedControl.class]) text = @([sender selectedSegment]).stringValue;
     if ([sender isKindOfClass:TandemNavigation.class]) text = @([sender selectedRow]).stringValue;
     [actions addObject:@[@(self.key),text]];
@@ -113,11 +134,19 @@ static NSMutableArray<NSArray *> *actions;
     BOOL toggle = [kind isEqual:@"switch"], check = [kind isEqual:@"check"];
     BOOL search = [kind isEqual:@"search"], secure = [kind isEqual:@"secure"];
     BOOL field = search || secure || [kind isEqual:@"field"];
-    BOOL nav = [kind isEqual:@"navigation"];
+    BOOL nav = [kind isEqual:@"navigation"], popup = [kind isEqual:@"popup"];
     if (!self.control) {
         if (nav) _control = [[TandemNavigation alloc] initWithFrame:NSZeroRect];
-        else if ([kind isEqual:@"appearance"]) {
-            self.control = [NSSegmentedControl segmentedControlWithLabels:@[@"跟随系统", @"浅色", @"深色"] trackingMode:NSSegmentSwitchTrackingSelectOne target:self action:@selector(send:)];
+        else if (popup) {
+            NSPopUpButton *btn = [NSPopUpButton new];
+            btn.pullsDown = NO;
+            btn.controlSize = NSControlSizeRegular;
+            self.control = btn;
+#if !__has_feature(objc_arc)
+            [btn release];
+#endif
+        } else if ([kind isEqual:@"appearance"]) {
+            self.control = [NSSegmentedControl segmentedControlWithLabels:@[@"System", @"Light", @"Dark"] trackingMode:NSSegmentSwitchTrackingSelectOne target:self action:@selector(send:)];
             styleToolbar(self.control);
         } else if (toggle) _control = [NSSwitch new];
         else if (check) self.control = [NSButton checkboxWithTitle:label target:self action:@selector(send:)];
@@ -144,20 +173,44 @@ static NSMutableArray<NSArray *> *actions;
     if (nav) {
         TandemNavigation *list = (id)self.control;
         list.target = self;
-        [list syncRow:symbol.integerValue badge:label];
+        NSArray<NSString *> *items = [label componentsSeparatedByString:@"\t"];
+        NSString *badge = items.count > 0 ? items[0] : @"";
+        NSString *a11y = items.count >= 7 ? items[1] : nil;
+        NSArray<NSString *> *titles = items.count >= 7 ? @[items[2], items[3], items[4], items[5], @"", items[6]] : nil;
+        [list syncRow:symbol.integerValue badge:badge label:a11y titles:titles];
+        return;
+    }
+    if (popup) {
+        NSPopUpButton *btn = (id)self.control;
+        NSArray<NSString *> *items = [label componentsSeparatedByString:@"\t"];
+        self.control.accessibilityLabel = items.count > 0 ? items[0] : @"";
+        [btn removeAllItems];
+        for (NSUInteger i = 1; i < items.count; i++) [btn addItemWithTitle:items[i]];
+        NSInteger idx = symbol.integerValue;
+        if (idx >= 0 && idx < btn.numberOfItems) [btn selectItemAtIndex:idx];
+        return;
+    }
+    if ([kind isEqual:@"appearance"]) {
+        NSSegmentedControl *seg = (id)self.control;
+        NSArray<NSString *> *items = [label componentsSeparatedByString:@"\t"];
+        if (items.count >= 4) {
+            self.control.accessibilityLabel = items[0];
+            for (NSInteger i = 0; i < 3; i++) [seg setLabel:items[i + 1] forSegment:i];
+        } else {
+            self.control.accessibilityLabel = label;
+        }
+        [seg setSelectedSegment:symbol.integerValue];
         return;
     }
     self.control.accessibilityLabel = label;
-    if ([kind isEqual:@"appearance"]) {
-        [(NSSegmentedControl *)self.control setSelectedSegment:symbol.integerValue];
-    } else if (field) {
+    if (field) {
         NSTextField *input = (id)self.control;
         input.placeholderString = label;
         input.textColor = [symbol isEqual:@"invalid"] ? NSColor.systemRedColor : NSColor.labelColor;
     } else if (toggle || check) {
         NSInteger state = symbol.boolValue ? NSControlStateValueOn : NSControlStateValueOff;
         if (toggle) { NSSwitch *sw = (id)self.control; sw.controlSize = NSControlSizeSmall; if (sw.state != state) sw.state = state; }
-        else [(NSButton *)self.control setState:state];
+        else { NSButton *cb = (id)self.control; cb.title = label; cb.state = state; }
     } else {
         NSButton *button = (id)self.control;
         BOOL icon = [kind isEqual:@"icon"];
@@ -217,7 +270,7 @@ void tandem_widget(uint64_t key, const uint8_t *bytes, uint64_t len, const uint8
 #if !__has_feature(objc_arc)
         [text release];
 #endif
-    } else if ([c isKindOfClass:NSButton.class]) {
+    } else if ([c isKindOfClass:NSButton.class] && ![c isKindOfClass:NSPopUpButton.class]) {
         c.controlSize = height >= 34 ? NSControlSizeLarge : height < 28 ? NSControlSizeSmall : NSControlSizeRegular;
     }
     CGFloat h = MIN(height, c.intrinsicContentSize.height);

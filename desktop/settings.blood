@@ -2,8 +2,8 @@ namespace tandem_ui
 
 priv const TRIAL_URL: str = "https://tandem.useyuri.top/"
 
-priv fn trial_button(mut v: ui.View<Msg>, t: shadcn.Theme) {
-    shadcn.button(mut v, "trial", "试用节点", shadcn.ButtonProps { variant: .Secondary, size: .Sm, icon: "globe" }, t, .Trial)
+priv fn trial_button(mut v: ui.View<Msg>, locale: i18n.Locale, t: shadcn.Theme) {
+    shadcn.button(mut v, "trial", i18n.catalog(locale).auth.trial_node, shadcn.ButtonProps { variant: .Secondary, size: .Sm, icon: "globe" }, t, .Trial)
 }
 
 priv const DEPLOYMENT_URL: str = "https://github.com/yee94/tandem/blob/main/SELF_HOSTING.md"
@@ -26,9 +26,10 @@ priv extern service WinShell {
 }
 
 priv fn open_page(mut s: AppState, url: str) needs { std.sys.Process, WinShell } {
+    let failed_title = i18n.catalog(s.locale).common.open_page_failed
     if std.os.windows() {
         if WinShell.open(0, 0, std.sys.utf8_to_utf16_nul(url), 0, 0, 1) <= 32 {
-            s.notice = .Some(Notice { tone: .Warn, title: "未能打开网页", detail: url.clone() })
+            s.notice = .Some(Notice { tone: .Warn, title: failed_title, detail: url.clone() })
         }
         return
     }
@@ -37,7 +38,7 @@ priv fn open_page(mut s: AppState, url: str) needs { std.sys.Process, WinShell }
     cmd.timeout_ns = 5000000000
     let result: Option<std.sys.Output> = try std.sys.Process.run(cmd)
     if !(result is .Some(out) && out.status == (.Code { code: 0 })) {
-        s.notice = .Some(Notice { tone: .Warn, title: "未能打开网页", detail: url.clone() })
+        s.notice = .Some(Notice { tone: .Warn, title: failed_title, detail: url.clone() })
     }
 }
 
@@ -46,10 +47,10 @@ pub struct ServerSettings {
     pub copied: bool = false
 }
 
-priv fn load_settings(mut s: AppState) needs { std.sys.Process } {
+priv fn load_settings(mut s: AppState) needs { std.sys.Process, std.sys.Env } {
     s.server = ServerSettings {}
     let .Some(path) = s.cli_path else { return }
-    apply_settings(mut s, run_cli_action(path, "读取服务器配置", ["settings"], CLI_TIMEOUT_NS))
+    apply_settings(mut s, run_cli_action(path, i18n.catalog(s.locale).desktop_cli.action_read_settings, ["settings"], CLI_TIMEOUT_NS, s.locale))
 }
 
 priv fn apply_settings(mut s: AppState, move result: std.Result<str, CliError>) {
@@ -62,31 +63,35 @@ priv fn apply_settings(mut s: AppState, move result: std.Result<str, CliError>) 
                 s.server.saved = raw.trim()
             }
         }
-        .Err(e) => s.notice = .Some(Notice { tone: .Warn, title: "无法读取服务器配置", detail: cli_error_message(e) })
+        .Err(e) => s.notice = .Some(Notice { tone: .Warn, title: i18n.catalog(s.locale).settings.server_info_read_failed_title, detail: cli_error_message(e, s.locale) })
     }
 }
 
-priv fn permission_row(mut v: ui.View<Msg>, key: str, label: str, detail: str, granted: bool, move action: Msg, t: shadcn.Theme) {
+priv fn permission_row(mut v: ui.View<Msg>, key: str, label: str, detail: str, granted: bool, move action: Msg, locale: i18n.Locale, t: shadcn.Theme) {
+    let common = i18n.catalog(locale).common
     v.row(key, ui.Box { h: .Hug, align: .Center, gap: 14.0, pad: ui.Insets.xy(0.0, 10.0) }) { mut v =>
         v.col("info", ui.Box { w: .Fill, h: .Hug, gap: 3.0 }) { mut v =>
             shadcn.text(mut v, "label", label, t, 14.0, ui.FACE_MEDIUM, t.foreground)
             shadcn.para(mut v, "detail", detail, t, 12.0, ui.FACE_REGULAR, t.muted_foreground)
         }
         if granted {
-            shadcn.text(mut v, "granted", "已授权", t, 13.0, ui.FACE_MEDIUM, t.primary)
+            shadcn.text(mut v, "granted", common.granted, t, 13.0, ui.FACE_MEDIUM, t.primary)
         } else {
-            shadcn.button(mut v, "request", "去授权", shadcn.ButtonProps { variant: .Secondary, size: .Sm }, t, move action)
+            shadcn.button(mut v, "request", common.authorize, shadcn.ButtonProps { variant: .Secondary, size: .Sm }, t, move action)
         }
     }
 }
 
 priv fn desktop_permission_rows(s: AppState, t: shadcn.Theme, mut v: ui.View<Msg>) {
-    permission_row(mut v, "screen", "屏幕录制", "允许远程查看这台 Mac 的屏幕", (s.desktop_permissions & 1) != 0, .RequestPermission(0), t)
+    let st = i18n.catalog(s.locale).settings
+    permission_row(mut v, "screen", st.perm_screen_title, st.perm_screen_detail, (s.desktop_permissions & 1) != 0, .RequestPermission(0), s.locale, t)
     shadcn.separator(mut v, "perm_sep", t)
-    permission_row(mut v, "input", "辅助功能", "允许远程控制鼠标和键盘", (s.desktop_permissions & 2) != 0, .RequestPermission(1), t)
+    permission_row(mut v, "input", st.perm_accessibility_title, st.perm_accessibility_detail, (s.desktop_permissions & 2) != 0, .RequestPermission(1), s.locale, t)
 }
 
 priv fn draw_settings(s: AppState, t: shadcn.Theme, sc: SemanticColors, mut v: ui.View<Msg>) {
+    let cat = i18n.catalog(s.locale)
+    let st = cat.settings
     let compact = v.width() < 916.0
     let margin: f32 = if compact { 16.0 } else { 26.0 }
     let card_st = v.style(ui.Style { pad: ui.Insets.xy(16.0, 4.0), ..panel_style(sc, 16.0) })
@@ -100,22 +105,53 @@ priv fn draw_settings(s: AppState, t: shadcn.Theme, sc: SemanticColors, mut v: u
     })
     v.col("settings", ui.Box { w: .Fill, h: .Fill, style: page_st }) { mut v =>
         v.row("toolbar", ui.Box { h: .Fixed { pt: 72.0 }, align: .Center, pad: ui.Insets { top: 6.0 } }) { mut v =>
-            shadcn.text(mut v, "title", "设置", t, 23.0, ui.FACE_SEMIBOLD, t.foreground)
+            shadcn.text(mut v, "title", st.title, t, 23.0, ui.FACE_SEMIBOLD, t.foreground)
         }
         v.scroll("scroll", ui.Box.fill()) { mut v =>
             v.col("body", ui.Box { h: .Hug, gap: 16.0, pad: ui.Insets { top: 10.0, bottom: 24.0 } }) { mut v =>
                 draw_feedback_strip(s, t, sc, mut v)
                 v.col("general_sec", ui.Box { h: .Hug, gap: 7.0 }) { mut v =>
-                    section_heading(mut v, "general_title", "常规", t)
+                    section_heading(mut v, "general_title", st.section_general, t)
                     v.col("general", ui.Box { h: .Hug, style: card_st }) { mut v =>
-                        v.row("appearance", ui.Box { h: .Fixed { pt: 54.0 }, align: .Center, gap: 14.0 }) { mut v =>
-                            shadcn.para(mut v, "label", "外观", t, 14.0, ui.FACE_MEDIUM, t.foreground)
+                        v.row("language", ui.Box { h: .Hug, min_h: 54.0, align: .Center, gap: 14.0, pad: ui.Insets.xy(0.0, 10.0) }) { mut v =>
+                            shadcn.para(mut v, "label", st.language_label, t, 14.0, ui.FACE_MEDIUM, t.foreground)
+                            if t.appkit {
+                                let sys_opt = i18n.fmt1(st.language_system_with_detected, "name", i18n.locale_native_name(s.system_locale))
+                                let descriptor = "${st.language_label}\t$sys_opt\t${i18n.locale_native_name(.En)}\t${i18n.locale_native_name(.Zh)}\t${i18n.locale_native_name(.Ja)}\t${i18n.locale_native_name(.Ko)}\t${i18n.locale_native_name(.Fr)}"
+                                shadcn.native_control(mut v, "lang_mode", "popup", "${i18n.language_mode_index(s.language_mode)}", descriptor, false, .Fixed { pt: 240.0 }, 32.0, .SetLanguageMode(s.language_mode))
+                            } else {
+                                v.col("lang_mode", ui.Box { w: .Hug, h: .Hug, gap: 2.0, align: .End }) { mut v =>
+                                    v.row("row1", ui.Box { w: .Hug, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                                        for (k, lbl, mode) in [
+                                            ("system", st.language_system, i18n.LanguageMode.System),
+                                            ("en", i18n.locale_native_name(.En), i18n.LanguageMode.En),
+                                            ("zh", i18n.locale_native_name(.Zh), i18n.LanguageMode.Zh),
+                                        ] {
+                                            selection_tab(mut v, k, lbl, s.language_mode == mode, "settings_lang_thumb", t, .SetLanguageMode(mode))
+                                        }
+                                    }
+                                    v.row("row2", ui.Box { w: .Hug, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                                        for (k, lbl, mode) in [
+                                            ("ja", i18n.locale_native_name(.Ja), i18n.LanguageMode.Ja),
+                                            ("ko", i18n.locale_native_name(.Ko), i18n.LanguageMode.Ko),
+                                            ("fr", i18n.locale_native_name(.Fr), i18n.LanguageMode.Fr),
+                                        ] {
+                                            selection_tab(mut v, k, lbl, s.language_mode == mode, "settings_lang_thumb", t, .SetLanguageMode(mode))
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        shadcn.separator(mut v, "language_sep", t)
+                        v.row("appearance", ui.Box { h: .Hug, min_h: 54.0, align: .Center, gap: 14.0, pad: ui.Insets.xy(0.0, 10.0) }) { mut v =>
+                            shadcn.para(mut v, "label", st.appearance_label, t, 14.0, ui.FACE_MEDIUM, t.foreground)
                             if t.appkit {
                                 let index = match s.theme_mode { .System => "0", .Light => "1", .Dark => "2" }
-                                shadcn.native_control(mut v, "mode", "appearance", index, "外观", false, .Fixed { pt: 240.0 }, 36.0, .SetThemeMode(s.theme_mode))
+                                let desc = "${st.appearance_label}\t${st.appearance_system}\t${st.appearance_light}\t${st.appearance_dark}"
+                                shadcn.native_control(mut v, "mode", "appearance", index, desc, false, .Fixed { pt: 256.0 }, 36.0, .SetThemeMode(s.theme_mode))
                             } else {
                                 v.row("mode", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
-                                    for (k, lbl, mode) in [("system", "跟随系统", ThemeMode.System), ("light", "浅色", ThemeMode.Light), ("dark", "深色", ThemeMode.Dark)] {
+                                    for (k, lbl, mode) in [("system", st.appearance_system, ThemeMode.System), ("light", st.appearance_light, ThemeMode.Light), ("dark", st.appearance_dark, ThemeMode.Dark)] {
                                         selection_tab(mut v, k, lbl, s.theme_mode == mode, "settings_theme_thumb", t, .SetThemeMode(mode))
                                     }
                                 }
@@ -123,72 +159,76 @@ priv fn draw_settings(s: AppState, t: shadcn.Theme, sc: SemanticColors, mut v: u
                         }
                         if std.os.macos() {
                             shadcn.separator(mut v, "appearance_sep", t)
-                            v.row("menu", ui.Box { h: .Fixed { pt: 54.0 }, align: .Center, gap: 14.0 }) { mut v =>
+                            v.row("menu", ui.Box { h: .Hug, min_h: 54.0, align: .Center, gap: 14.0, pad: ui.Insets.xy(0.0, 10.0) }) { mut v =>
                                 v.col("info", ui.Box { w: .Fill, h: .Hug, gap: 3.0 }) { mut v =>
-                                    shadcn.text(mut v, "title", "在菜单栏显示 Tandem 速率", t, 14.0, ui.FACE_MEDIUM, t.foreground)
-                                    shadcn.para(mut v, "detail", "显示实时速率并快速查看同账号服务", t, 12.0, ui.FACE_REGULAR, t.muted_foreground)
+                                    shadcn.text(mut v, "title", st.menu_rate_title, t, 14.0, ui.FACE_MEDIUM, t.foreground)
+                                    shadcn.para(mut v, "detail", st.menu_rate_detail, t, 12.0, ui.FACE_REGULAR, t.muted_foreground)
                                 }
-                                settings_switch(mut v, s.menu_enabled, t, "在菜单栏显示 Tandem 速率", .ToggleMenu)
+                                settings_switch(mut v, s.menu_enabled, t, st.menu_rate_title, .ToggleMenu)
                             }
                             shadcn.separator(mut v, "general_sep", t)
                         }
                         if std.os.macos() {
-                            v.row("updates", ui.Box { h: .Fixed { pt: 54.0 }, align: .Center, gap: 14.0 }) { mut v =>
-                                shadcn.para(mut v, "name", "启动时自动检查新版本", t, 14.0, ui.FACE_MEDIUM, t.foreground)
-                                shadcn.button(mut v, "check", "检查更新", shadcn.ButtonProps { variant: .Secondary, size: .Sm }, t, .CheckUpdate)
+                            v.row("updates", ui.Box { h: .Hug, min_h: 54.0, align: .Center, gap: 14.0, pad: ui.Insets.xy(0.0, 10.0) }) { mut v =>
+                                shadcn.para(mut v, "name", st.auto_update_label, t, 14.0, ui.FACE_MEDIUM, t.foreground)
+                                shadcn.button(mut v, "check", st.check_update_button, shadcn.ButtonProps { variant: .Secondary, size: .Sm }, t, .CheckUpdate)
                             }
                         }
                     }
                 }
                 if std.os.macos() {
                     v.col("permissions_sec", ui.Box { h: .Hug, gap: 7.0 }) { mut v =>
-                        section_heading(mut v, "permissions_title", "远程桌面授权", t)
+                        section_heading(mut v, "permissions_title", st.section_permissions, t)
                         v.col("permissions", ui.Box { h: .Hug, style: card_st }) { mut v =>
                             desktop_permission_rows(s, t, mut v)
                         }
                     }
                 }
                 v.col("network_sec", ui.Box { h: .Hug, gap: 7.0 }) { mut v =>
-                    section_heading(mut v, "network_title", "网络与工具", t)
+                    section_heading(mut v, "network_title", st.section_network, t)
                     v.col("network", ui.Box { h: .Hug, style: card_st }) { mut v =>
                         v.row("relay", ui.Box { h: .Hug, align: .Center, gap: 14.0, pad: ui.Insets.xy(0.0, 11.0) }) { mut v =>
                             v.col("udp", ui.Box { w: .Fill, h: .Hug, gap: 3.0 }) { mut v =>
-                                shadcn.text(mut v, "name", "允许 UDP 直连", t, 14.0, ui.FACE_MEDIUM, t.foreground)
-                                shadcn.para(mut v, "state", "优先内网与 IPv6 直连，关闭后回退至中继（仅影响新连接）", t, 12.0, ui.FACE_REGULAR, t.muted_foreground)
+                                shadcn.text(mut v, "name", st.udp_title, t, 14.0, ui.FACE_MEDIUM, t.foreground)
+                                shadcn.para(mut v, "state", st.udp_detail, t, 12.0, ui.FACE_REGULAR, t.muted_foreground)
                             }
-                            settings_switch(mut v, s.udp_enabled, t, "允许 UDP 直连", .ToggleUdp)
+                            settings_switch(mut v, s.udp_enabled, t, st.udp_title, .ToggleUdp)
                         }
                         if std.os.macos() {
                             shadcn.separator(mut v, "rpc_sep", t)
                             v.row("rpc", ui.Box { h: .Hug, align: .Center, gap: 12.0, pad: ui.Insets.xy(0.0, 11.0) }) { mut v =>
-                                shadcn.para(mut v, "label", "AI 操作", t, 14.0, ui.FACE_MEDIUM, t.foreground)
+                                shadcn.para(mut v, "label", st.ai_label, t, 14.0, ui.FACE_MEDIUM, t.foreground)
                                 if s.agent_enabled {
-                                    shadcn.button(mut v, "copy", if s.agent_copied { "已复制" } else { "复制给 AI" }, shadcn.ButtonProps { variant: .Ghost, size: .Sm, icon: if s.agent_copied { "checkmark" } else { "doc.on.doc" } }, t, .CopyAgent)
+                                    shadcn.button(mut v, "copy", if s.agent_copied { cat.common.copied } else { st.ai_copy_button }, shadcn.ButtonProps { variant: .Ghost, size: .Sm, icon: if s.agent_copied { "checkmark" } else { "doc.on.doc" } }, t, .CopyAgent)
                                 }
-                                settings_switch(mut v, s.agent_enabled, t, "AI 操作", .ToggleAgent)
+                                settings_switch(mut v, s.agent_enabled, t, st.ai_label, .ToggleAgent)
                             }
                         }
                     }
                 }
                 v.col("account_sec", ui.Box { h: .Hug, gap: 7.0 }) { mut v =>
-                    section_heading(mut v, "account_title", "账号与服务", t)
+                    section_heading(mut v, "account_title", st.section_account, t)
                     v.col("server", ui.Box { h: .Hug, style: card_st }) { mut v =>
                         v.row("head", ui.Box { h: .Hug, gap: 12.0, align: .Center, pad: ui.Insets.xy(0.0, 10.0) }) { mut v =>
-                            shadcn.para(mut v, "label", "账号与服务器信息", t, 14.0, ui.FACE_MEDIUM, t.foreground)
-                            shadcn.button(mut v, "copy", if s.server.copied { "已复制" } else { "复制服务器信息" }, shadcn.ButtonProps { variant: .Ghost, size: .Sm, icon: "doc.on.doc", disabled: items.len() != 2 }, t, .CopyServer)
+                            shadcn.para(mut v, "label", st.server_info_label, t, 14.0, ui.FACE_MEDIUM, t.foreground)
+                            shadcn.button(mut v, "copy", if s.server.copied { cat.common.copied } else { st.copy_server_button }, shadcn.ButtonProps { variant: .Ghost, size: .Sm, icon: "doc.on.doc", disabled: items.len() != 2 }, t, .CopyServer)
                         }
                         if s.loading.is_some() && items.is_empty() {
                             shadcn.separator(mut v, "server_sep", t)
                             v.row("loading_row", ui.Box { h: .Hug, pad: ui.Insets.xy(0.0, 11.0) }) { mut v =>
-                                shadcn.text(mut v, "loading", "正在读取服务器信息…", t, 12.5, ui.FACE_REGULAR, t.muted_foreground)
+                                shadcn.text(mut v, "loading", st.server_info_loading, t, 12.5, ui.FACE_REGULAR, t.muted_foreground)
                             }
                         } else if items.len() == 2 {
                             shadcn.separator(mut v, "server_sep", t)
                             v.col("details", ui.Box { h: .Hug, gap: 10.0, pad: ui.Insets.xy(0.0, 12.0) }) { mut v =>
-                                for (title, value, is_mono) in [("服务器地址", items[0].clone(), false), ("公钥指纹", short_fingerprint(items[1]), true), ("当前账号", (s.account ?? "").clone(), false)] {
-                                    v.row(title, ui.Box { h: .Hug, gap: 12.0, align: .Center }) { mut v =>
-                                        let st = v.style(ui.Style { font: t.font(12.5, ui.FACE_MEDIUM), color: .Some(t.muted_foreground) })
-                                        v.text_box("label", title, .Fixed { pt: 80.0 }, .Hug, st)
+                                for (row_key, title, value, is_mono) in [
+                                    ("server_url", st.server_url_label, items[0].clone(), false),
+                                    ("server_pin", st.server_pin_label, short_fingerprint(items[1]), true),
+                                    ("server_account", st.current_account_label, (s.account ?? "").clone(), false),
+                                ] {
+                                    v.row(row_key, ui.Box { h: .Hug, gap: 12.0, align: .Center }) { mut v =>
+                                        let label_st = v.style(ui.Style { font: t.font(12.5, ui.FACE_MEDIUM), color: .Some(t.muted_foreground) })
+                                        v.text_box("label", title, .Fixed { pt: 124.0 }, .Hug, label_st)
                                         if is_mono {
                                             let mst = v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_MONO), color: .Some(t.foreground) })
                                             v.text_box("value", value, .Fill, .Hug, mst)
@@ -203,10 +243,10 @@ priv fn draw_settings(s: AppState, t: shadcn.Theme, sc: SemanticColors, mut v: u
                 }
                 v.row("logout", ui.Box { h: .Hug, style: logout_st, align: .Center, gap: 14.0 }) { mut v =>
                     v.col("info", ui.Box { w: .Fill, h: .Hug, gap: 3.0 }) { mut v =>
-                        shadcn.text(mut v, "title", "退出登录", t, 14.0, ui.FACE_MEDIUM, t.foreground)
-                        shadcn.para(mut v, "detail", "退出后，这台设备会从当前账号的设备列表中移除。", t, 12.0, ui.FACE_REGULAR, t.muted_foreground)
+                        shadcn.text(mut v, "title", cat.auth.logout_button, t, 14.0, ui.FACE_MEDIUM, t.foreground)
+                        shadcn.para(mut v, "detail", st.logout_detail, t, 12.0, ui.FACE_REGULAR, t.muted_foreground)
                     }
-                    shadcn.button(mut v, "logout_btn", "退出登录", shadcn.ButtonProps { variant: .Destructive, size: .Sm }, t, .RequestLogout)
+                    shadcn.button(mut v, "logout_btn", cat.auth.logout_button, shadcn.ButtonProps { variant: .Destructive, size: .Sm }, t, .RequestLogout)
                 }
             }
         }
@@ -214,21 +254,22 @@ priv fn draw_settings(s: AppState, t: shadcn.Theme, sc: SemanticColors, mut v: u
 }
 
 priv fn draw_exchange(s: AppState, t: shadcn.Theme, sc: SemanticColors, mut v: ui.View<Msg>) {
+    let auth = i18n.catalog(s.locale).auth
     v.stack("exchange", ui.Box { w: .Fixed { pt: 440.0 }, h: .Fixed { pt: 112.0 } }) { mut v =>
         artwork(mut v, "diagram", 440.0, 112.0, marks(s).join)
         v.decorative()
         v.col("labels", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v =>
             v.row("outbound", ui.Box { h: .Fixed { pt: 34.0 }, align: .Center, justify: .Center }) { mut v =>
-                shadcn.text(mut v, "card", "申请账号", t, 13.0, ui.FACE_MEDIUM, t.primary)
+                shadcn.text(mut v, "card", auth.join_request_account, t, 13.0, ui.FACE_MEDIUM, t.primary)
             }
             v.rect("arrows", ui.Box { h: .Fixed { pt: 26.0 } })
             v.decorative()
             v.row("inbound", ui.Box { h: .Fixed { pt: 31.0 }, align: .Center, justify: .Center }) { mut v =>
-                shadcn.text(mut v, "login", "收到登录信息", t, 13.0, ui.FACE_MEDIUM, sc.teal)
+                shadcn.text(mut v, "login", auth.join_receive_login, t, 13.0, ui.FACE_MEDIUM, sc.teal)
             }
             v.row("actors", ui.Box { h: .Fill, justify: .SpaceBetween, align: .Center }) { mut v =>
-                for actor in ["这台电脑", "账号服务器"] {
-                    v.row(actor, ui.Box { w: .Fixed { pt: 128.0 }, h: .Hug, justify: .Center }) { mut v =>
+                for (key, actor) in [("actor_local", auth.join_actor_this_computer), ("actor_server", auth.join_actor_account_server)] {
+                    v.row(key, ui.Box { w: .Fixed { pt: 150.0 }, h: .Hug, justify: .Center }) { mut v =>
                         shadcn.text(mut v, "label", actor, t, 12.5, ui.FACE_MEDIUM, t.muted_foreground)
                     }
                 }
@@ -237,30 +278,32 @@ priv fn draw_exchange(s: AppState, t: shadcn.Theme, sc: SemanticColors, mut v: u
     }
 }
 
-priv fn join_action(first: bool, t: shadcn.Theme, mut v: ui.View<Msg>) {
-    let title = if first { "申请试用账号或联系管理员开户" } else { "在自己的设备上使用同一行登录信息" }
-    let hint = if first { "登录信息含密钥，请妥善保存，不要转发。" } else { "同账号设备可通过设备域名 访问本机 TCP 服务。" }
+priv fn join_action(first: bool, locale: i18n.Locale, t: shadcn.Theme, mut v: ui.View<Msg>) {
+    let auth = i18n.catalog(locale).auth
+    let title = if first { auth.join_step1_title } else { auth.join_step2_title }
+    let hint = if first { auth.join_step1_hint } else { auth.join_step2_hint }
     v.row(if first { "send" } else { "receive" }, ui.Box { h: .Hug, align: .Center, gap: 10.0 }) { mut v =>
         shadcn.icon(mut v, "number", if first { "1.circle.fill" } else { "2.circle.fill" }, 21.0, t.primary)
         v.col("instructions", ui.Box { w: .Fill, h: .Hug, gap: 5.0 }) { mut v =>
-            shadcn.text(mut v, "title", title, t, 14.5, ui.FACE_SEMIBOLD, t.foreground)
-            shadcn.text(mut v, "hint", hint, t, 12.5, ui.FACE_REGULAR, t.muted_foreground)
+            shadcn.para(mut v, "title", title, t, 14.5, ui.FACE_SEMIBOLD, t.foreground)
+            shadcn.para(mut v, "hint", hint, t, 12.5, ui.FACE_REGULAR, t.muted_foreground)
         }
-        if !first { shadcn.button(mut v, "button", "粘贴登录信息", shadcn.ButtonProps { size: .Sm }, t, .PasteLoginFromClipboard) }
+        if !first { shadcn.button(mut v, "button", auth.join_paste_button, shadcn.ButtonProps { size: .Sm }, t, .PasteLoginFromClipboard) }
     }
 }
 
 priv fn draw_server_modals(s: AppState, t: shadcn.Theme, sc: SemanticColors, mut v: ui.View<Msg>) {
+    let auth = i18n.catalog(s.locale).auth
     shadcn.dialog(mut v, "join_guide", s.modal is .JoinHelp, 488.0, t, .CloseModal) { mut v =>
-        shadcn.text(mut v, "title", "获取登录信息", t, 18.0, ui.FACE_SEMIBOLD, t.foreground)
+        shadcn.text(mut v, "title", auth.join_modal_title, t, 18.0, ui.FACE_SEMIBOLD, t.foreground)
         draw_exchange(s, t, sc, mut v)
         v.col("steps", ui.Box { h: .Hug, gap: 20.0, pad: ui.Insets { top: 8.0, bottom: 4.0 } }) { mut v =>
-            join_action(true, t, mut v)
-            join_action(false, t, mut v)
+            join_action(true, s.locale, t, mut v)
+            join_action(false, s.locale, t, mut v)
         }
         v.row("option", ui.Box { h: .Hug, align: .Center, justify: .Center }) { mut v =>
-            shadcn.button(mut v, "trial", "试用节点", shadcn.ButtonProps { variant: .Link, size: .Xs }, t, .Trial)
-            shadcn.button(mut v, "setup", "自己部署", shadcn.ButtonProps { variant: .Link, size: .Xs }, t, .SelfHost)
+            shadcn.button(mut v, "trial", auth.trial_node, shadcn.ButtonProps { variant: .Link, size: .Xs }, t, .Trial)
+            shadcn.button(mut v, "setup", auth.self_host, shadcn.ButtonProps { variant: .Link, size: .Xs }, t, .SelfHost)
         }
     }
 }

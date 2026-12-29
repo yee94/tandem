@@ -133,8 +133,8 @@ test "control logs identify a machine without treating the account server as a p
     let .Ok(peer) = parse_card(SAMPLE_PEER_CARD) else { assert false; return }
     let s = AppState { peers: [peer.clone()] }
     assert traffic_device(s, rows[0].machine) is .Some(card) && card.host == peer.host
-    assert rows[0].address == "https://example.org · IP 192.0.2.1"
-    assert rows[1].machine == "0123456789ab" && rows[1].address.is_empty()
+    assert traffic_address(rows[0], .En) == "https://example.org · IP 192.0.2.1"
+    assert rows[1].machine == "0123456789ab" && traffic_address(rows[1], .En).is_empty()
     assert traffic_device(s, rows[2].machine).is_none()
     s.peers.push(peer.clone())
     assert traffic_device(s, rows[0].machine).is_none()
@@ -145,10 +145,10 @@ test "traffic panel separates four device paths from control traffic and legacy 
         parse_traffic("123 transfer direct 1 2 100 ok\n124 transfer udp 123 456 1000000 ok mac.tandem:3000 192.0.2.1:8082\n125 transfer lan 3 4 200 ok mac.tandem:local:80\n126 transfer relay 5 6 300 ok mac.tandem 192.0.2.2:8082\n127 transfer ipv6 7 8 400 ok mac.tandem:443 [fd42::1]:3000\n128 discover lan 10 10 500 ok https://example.org 192.0.2.3")
     }
     let .Some(rows) = parsed else { assert false; return }
-    assert rows[5].route == "control" && route_title(rows[0].route) == "—"
-    assert rows[0].address.is_empty() && rows[1].address.starts_with("mac.tandem:3000")
-    assert rows[2].address == "mac.tandem → 本机:80"
-    assert rows[3].address.contains("中继 192.0.2.2:8082") && rows[4].address.contains("[fd42::1]:3000")
-    assert rows[5].address.contains("https://example.org") && rows[5].address.contains("192.0.2.3")
+    assert rows[5].route == "control" && route_title(rows[0].route, .En) == "—"
+    assert traffic_address(rows[0], .En).is_empty() && traffic_address(rows[1], .En).starts_with("mac.tandem:3000")
+    assert traffic_address(rows[2], .Zh) == "mac.tandem → 本机:80" && traffic_address(rows[2], .En) == "mac.tandem → Local:80"
+    assert traffic_address(rows[3], .Zh).contains("中继 192.0.2.2:8082") && traffic_address(rows[3], .En).contains("Relay 192.0.2.2:8082") && traffic_address(rows[4], .En).contains("[fd42::1]:3000")
+    assert traffic_address(rows[5], .En).contains("https://example.org") && traffic_address(rows[5], .En).contains("192.0.2.3")
     check_route_filters(rows)
 }

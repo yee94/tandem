@@ -1,0 +1,246 @@
+namespace tandem_ui
+
+test "language mode persists across disk, survives logout, and switches live across all 6 modes" {
+    provide { std.sys.MemFs } {
+        let path = "/mock-home/.tandem/language"
+        assert load_language_mode(.Some(path.clone())) == .System
+        for mode in i18n.ALL_LANGUAGE_MODES {
+            assert save_language_mode(.Some(path.clone()), mode)
+            assert load_language_mode(.Some(path.clone())) == mode
+        }
+    }
+
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Env.Empty } {
+        seed_mock_cli_fs()?
+        provide { MockLoggedInProcess } {
+            let s = AppState.initial()
+            s.system_locale = .Ja
+            s.locale = i18n.resolve_locale(s.language_mode, s.system_locale)
+            assert s.locale == .Ja
+            execute_refresh(mut s)
+            let cmds = ui.Cmds.new<Msg>()
+            for (mode, expected) in [
+                (i18n.LanguageMode.En, i18n.Locale.En),
+                (i18n.LanguageMode.Zh, i18n.Locale.Zh),
+                (i18n.LanguageMode.Ja, i18n.Locale.Ja),
+                (i18n.LanguageMode.Ko, i18n.Locale.Ko),
+                (i18n.LanguageMode.Fr, i18n.Locale.Fr),
+                (i18n.LanguageMode.System, i18n.Locale.Ja),
+            ] {
+                reduce(mut s, .SetLanguageMode(mode), mut cmds)
+                assert s.language_mode == mode && s.locale == expected
+            }
+            reduce(mut s, .SetLanguageMode(.Fr), mut cmds)
+            reduce(mut s, .RequestLogout, mut cmds)
+            reduce(mut s, .ConfirmLogoutSubmit, mut cmds)
+            let act_logout = std.mem.replace(mut s.pending, .None)
+            execute_cli_action(mut s, move act_logout)
+            assert s.language_mode == .Fr && s.system_locale == .Ja && s.locale == .Fr
+        }
+    }
+
+    let s = AppState {}
+    assert widget_action(s, .SetLanguageMode(.System), "0") is .SetLanguageMode(.System)
+    assert widget_action(s, .SetLanguageMode(.System), "1") is .SetLanguageMode(.En)
+    assert widget_action(s, .SetLanguageMode(.System), "2") is .SetLanguageMode(.Zh)
+    assert widget_action(s, .SetLanguageMode(.System), "3") is .SetLanguageMode(.Ja)
+    assert widget_action(s, .SetLanguageMode(.System), "4") is .SetLanguageMode(.Ko)
+    assert widget_action(s, .SetLanguageMode(.System), "5") is .SetLanguageMode(.Fr)
+    assert widget_action(s, .SetLanguageMode(.System), "99") is .Noop
+}
+
+test "env locale fallback skips C and POSIX and CLI subprocess commands receive TANDEM_LANG" {
+    let env_map = std.sys.EnvMap.from([("LC_ALL", "C"), ("LANG", "fr_FR.UTF-8"), ("HOME", "/Users/test")]) ?? std.sys.EnvMap.empty()
+    provide { std.sys.Env.Fixed(move env_map) } {
+        assert detect_env_locale() == .Fr
+        let .Ok(cmd) = build_cli_command(SAMPLE_CLI_PATH, ["whoami"], 1000u64, .Ko) else { assert false; return }
+        let .Some(env_list) = cmd.env else { assert false; return }
+        assert env_list.contains("TANDEM_LANG=ko")
+        assert env_list.contains("HOME=/Users/test")
+    }
+    let override_map = std.sys.EnvMap.from([("TANDEM_LANG", "en"), ("LANG", "ja_JP.UTF-8")]) ?? std.sys.EnvMap.empty()
+    provide { std.sys.Env.Fixed(move override_map) } {
+        assert detect_env_locale() == .Ja
+        let .Ok(cmd) = build_cli_command(SAMPLE_CLI_PATH, ["list"], 1000u64, .Zh) else { assert false; return }
+        let .Some(env_list) = cmd.env else { assert false; return }
+        assert env_list.contains("TANDEM_LANG=zh")
+        assert !env_list.contains("TANDEM_LANG=en")
+    }
+}
+
+test "locale-independent error matching detects relogin and not-logged-in errors across all 5 locales" {
+    assert is_not_logged_in_error("not logged in")
+    for loc in i18n.ALL_LOCALES {
+        let cli = i18n.catalog(loc).cli
+        assert is_not_logged_in_error(cli.login_required)
+        assert needs_domain_unlock(cli.domain_relogin_required)
+    }
+    assert !is_not_logged_in_error("network timeout")
+    assert !needs_domain_unlock("network timeout")
+}
+
+priv fn assert_inside(scene: ui.Scene<Msg>, id: ui.Id, width: f32) {
+    let .Some(rect) = scene.rect_of(id) else { assert false; return }
+    assert rect.w > 0.0 && rect.h > 0.0 && rect.x >= 0.0 && rect.x + rect.w <= width + 0.5
+}
+
+test "all 5 locales render every screen and modal cleanly without horizontal overflow at 740 and 980 widths" {
+    let .Ok(local) = parse_card(SAMPLE_LOCAL_CARD) else { assert false; return }
+    let .Ok(peer) = parse_card(SAMPLE_PEER_CARD) else { assert false; return }
+    let domain_id = "0123456789abcdef0123456789abcdef"
+    let traffic_rows = provide { TrafficClock } {
+        parse_traffic("124 transfer udp 123 456 1000000 ok mac.tandem:3000 192.0.2.1:8082\n125 transfer lan 3 4 200 ok mac.tandem:local:80\n126 transfer relay 5 6 300 failed mac.tandem 192.0.2.2:8082")
+    }
+    let .Some(trows) = traffic_rows else { assert false; return }
+
+    let root = ui.key("root")
+    let main_pane = root.child("ws_root").child("ws_main")
+
+    for loc in i18n.ALL_LOCALES {
+        for (width, height) in [(740.0f32, 580.0f32), (980.0f32, 720.0f32)] {
+            let scene = ui.Scene.open<Msg>(1280u64, width, height)
+            let sh = ui.FakeShell {}
+            let text = ui.OutlineText {}
+
+            // 1. Logged-out login screen + JoinHelp + IdentityDetail
+            let lo = AppState {
+                locale: loc
+                system_locale: loc
+                identity: .Some(local.clone())
+                cli_path: .Some(SAMPLE_CLI_PATH)
+                pending: .None
+            }
+            let _ = scene.step_outline_with(lo, mut sh, text, draw_app)
+            assert_inside(scene, root.child("lo_layout").child("lo_stage").child("lo_col").child("lo_login_zone").child("lo_input_bar").child("submit_login_btn"), width)
+            lo.modal = .JoinHelp
+            scene.invalidate()
+            let _ = scene.step_outline_with(lo, mut sh, text, draw_app)
+            assert_inside(scene, root.child("join_guide").child("center").child("content"), width)
+            lo.modal = .IdentityDetail
+            scene.invalidate()
+            let _ = scene.step_outline_with(lo, mut sh, text, draw_app)
+            assert_inside(scene, root.child("identity_detail_dialog").child("center").child("content"), width)
+
+            // 2. Signed-in Devices view (populated + partial DNS) + Access modal + ConfirmRevoke + PermissionGuide
+            let s = AppState {
+                locale: loc
+                system_locale: loc
+                account: .Some("studio")
+                cli_path: .Some(SAMPLE_CLI_PATH)
+                identity: .Some(local.clone())
+                peers: [peer.clone()]
+                system_domains: .Partial
+                pending: .None
+            }
+            s.domains.rows.push(DomainRow {
+                id: domain_id.clone()
+                service: "Web Preview"
+                name: "preview.tandem"
+                target: routes.Target { url: "http://127.0.0.1:5173" }
+                device: peer.clone()
+            })
+            s.traffic.rows = trows.clone()
+            s.server.saved = "https://auth.example/account $SAMPLE_SERVER_PIN"
+
+            scene.invalidate()
+            let _ = scene.step_outline_with(s, mut sh, text, draw_app)
+            let dev_tb = main_pane.child("dev_page").child("dev_toolbar")
+            assert_inside(scene, dev_tb.child("actions").child("device_actions").child("refresh_btn"), width)
+            assert_inside(scene, dev_tb.child("dev_tb_l").child("partial"), width)
+
+            s.modal = .Access { card: peer.clone() }
+            scene.invalidate()
+            let _ = scene.step_outline_with(s, mut sh, text, draw_app)
+            let acc_body = root.child("access").child("center").child("content").child("body")
+            assert_inside(scene, acc_body.child("device").child("summary").child("actions").child("copy"), width)
+            if std.os.macos() {
+                assert_inside(scene, acc_body.child("device").child("summary").child("actions").child("http"), width)
+            }
+
+            s.modal = .ConfirmRevoke { card: peer.clone() }
+            scene.invalidate()
+            let _ = scene.step_outline_with(s, mut sh, text, draw_app)
+            assert_inside(scene, root.child("remove_device_dialog").child("center").child("content"), width)
+
+            s.modal = .PermissionGuide
+            s.system_domains = .Off
+            scene.invalidate()
+            let _ = scene.step_outline_with(s, mut sh, text, draw_app)
+            assert_inside(scene, root.child("permission_guide").child("center").child("content"), width)
+            s.modal = .None
+            s.system_domains = .Ready
+
+            // 3. Domains view + EditRoot + DomainDrawer (with Advanced expanded)
+            s.nav = .Domains
+            scene.invalidate()
+            let _ = scene.step_outline_with(s, mut sh, text, draw_app)
+            let dom_tb = main_pane.child("domains").child("toolbar")
+            assert_inside(scene, dom_tb.child("edit_root"), width)
+            assert_inside(scene, dom_tb.child("add"), width)
+            let .Some(er) = scene.rect_of(dom_tb.child("edit_root")) else { assert false; return }
+            let .Some(ad) = scene.rect_of(dom_tb.child("add")) else { assert false; return }
+            assert er.x + er.w <= ad.x
+
+            s.modal = .EditRoot
+            scene.invalidate()
+            let _ = scene.step_outline_with(s, mut sh, text, draw_app)
+            assert_inside(scene, root.child("edit_root").child("center").child("content"), width)
+
+            s.modal = .DomainDrawer
+            s.domains.draft.device = .Some(peer.clone())
+            s.domains.draft.advanced = true
+            scene.invalidate()
+            let _ = scene.step_outline_with(s, mut sh, text, draw_app)
+            assert_inside(scene, root.child("domain_sheet").child("edge").child("content"), width)
+            s.modal = .None
+
+            // 4. Traffic view (all 6 filter tabs + table) + ClearTraffic modal
+            s.nav = .Traffic
+            scene.invalidate()
+            let _ = scene.step_outline_with(s, mut sh, text, draw_app)
+            let tr_routes = main_pane.child("traffic").child("scroll").child("body").child("routes")
+            for k in FILTER_KEYS {
+                assert_inside(scene, tr_routes.child(k), width)
+            }
+            s.modal = .ClearTraffic
+            scene.invalidate()
+            let _ = scene.step_outline_with(s, mut sh, text, draw_app)
+            assert_inside(scene, root.child("clear_traffic").child("center").child("content"), width)
+            s.modal = .None
+
+            // 5. Identity view
+            s.nav = .Identity
+            scene.invalidate()
+            let _ = scene.step_outline_with(s, mut sh, text, draw_app)
+            assert_inside(scene, main_pane.child("id_page").child("id_scroll").child("id_body").child("id_card_sec").child("id_well").child("id_sec_hdr").child("copy_id_btn"), width)
+
+            // 6. Settings view (Language 2-row switcher + Appearance + AI controls + Server info + ConfirmLogout)
+            s.nav = .Settings
+            s.agent_enabled = std.os.macos()
+            scene.invalidate()
+            let _ = scene.step_outline_with(s, mut sh, text, draw_app)
+            let set_body = main_pane.child("settings").child("scroll").child("body")
+            let general = set_body.child("general_sec").child("general")
+            let lang_mode = general.child("language").child("lang_mode")
+            for k in ["system", "en", "zh"] {
+                assert_inside(scene, lang_mode.child("row1").child(k), width)
+            }
+            for k in ["ja", "ko", "fr"] {
+                assert_inside(scene, lang_mode.child("row2").child(k), width)
+            }
+            let app_mode = general.child("appearance").child("mode")
+            for k in ["system", "light", "dark"] {
+                assert_inside(scene, app_mode.child(k), width)
+            }
+            if std.os.macos() {
+                let rpc = set_body.child("network_sec").child("network").child("rpc")
+                assert_inside(scene, rpc.child("copy"), width)
+                assert_inside(scene, rpc.child("toggle"), width)
+            }
+            s.modal = .ConfirmLogout
+            scene.invalidate()
+            let _ = scene.step_outline_with(s, mut sh, text, draw_app)
+            assert_inside(scene, root.child("logout_confirm_dialog").child("center").child("content"), width)
+        }
+    }
+}

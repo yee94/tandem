@@ -1,7 +1,7 @@
 namespace tandem
 
-priv fn domain_help() -> str {
-    "设备域名  tandem domain machines | root [SUFFIX]\n账号域名配置  tandem domain list | add NAME CARD URL DOMAIN | edit ID NAME CARD URL DOMAIN | remove ID | preview DOMAIN PATH\n添加和编辑支持  [--rewrite FROM TO] [--drop-query]"
+priv fn domain_help(t: i18n.CliStrings) -> str {
+    t.domain_help.clone()
 }
 
 priv fn canonical_domain(input: str) -> str {
@@ -22,24 +22,24 @@ priv fn valid_service(name: str) -> bool {
     true
 }
 
-priv fn domain_options(args: Vec<str>, url_index: u64) -> std.Result<routes.Target, str> {
+priv fn domain_options(args: Vec<str>, url_index: u64, t: i18n.CliStrings) -> std.Result<routes.Target, str> {
     let .Some(url) = routes.address(args[url_index].trim()) else {
-        return .Err("请填写 HTTP 或 HTTPS 服务地址，不含凭据、查询参数或片段。")
+        return .Err(t.domain_bad_url.clone())
     }
-    let t = routes.Target { url }
+    let t_route = routes.Target { url }
     let i = url_index + 2
     while i < args.len() {
-        if args[i] == "--rewrite" && t.match_path.is_empty() && i + 2 < args.len() {
-            t.match_path = args[i + 1].clone()
-            t.replace_path = args[i + 2].clone()
-            if t.match_path.is_empty() || !t.valid_rule() { return .Err("重写需要两个以 / 开头的路径前缀。") }
+        if args[i] == "--rewrite" && t_route.match_path.is_empty() && i + 2 < args.len() {
+            t_route.match_path = args[i + 1].clone()
+            t_route.replace_path = args[i + 2].clone()
+            if t_route.match_path.is_empty() || !t_route.valid_rule() { return .Err(t.domain_bad_rewrite.clone()) }
             i += 3
-        } else if args[i] == "--drop-query" && t.keep_query {
-            t.keep_query = false
+        } else if args[i] == "--drop-query" && t_route.keep_query {
+            t_route.keep_query = false
             i += 1
-        } else { return .Err("高级选项支持 --rewrite FROM TO 和 --drop-query。") }
+        } else { return .Err(t.domain_bad_options.clone()) }
     }
-    .Ok(move t)
+    .Ok(move t_route)
 }
 
 priv struct DomainConfig { zone: str = routes.DEFAULT_ZONE, rows: Vec<str> = [], revision: u64 = 0 }
@@ -81,15 +81,15 @@ priv fn parse_domain_config(data: [u8]) -> DomainConfig fails { std.sys.IoError 
     DomainConfig { zone, rows }
 }
 
-priv fn rebase_domains(config: DomainConfig, zone: str) -> std.Result<Vec<str>,str> {
+priv fn rebase_domains(config: DomainConfig, zone: str, t: i18n.CliStrings) -> std.Result<Vec<str>,str> {
     let rows = Vec.new<str>()
     let seen = Set.new<str>()
     for row in config.rows {
         let fields = row.split("\t")
         let old = fields[4].clone()
-        if !old.ends_with(".${config.zone}") { return .Err("请先编辑旧域名 $old，使它属于当前根域名。") }
+        if !old.ends_with(".${config.zone}") { return .Err(i18n.fmt1(t.domain_rebase_old_zone, "old", old)) }
         let name = "${old[0..old.len()-config.zone.len()-1]}.$zone"
-        if !routes.valid_dns_name(name) || !seen.insert(name.clone()) { return .Err("域名过长或重复，请检查 $old。") }
+        if !routes.valid_dns_name(name) || !seen.insert(name.clone()) { return .Err(i18n.fmt1(t.domain_rebase_invalid, "old", old)) }
         fields[4] = move name
         rows.push(std.text.join(fields, "\t"))
     }
@@ -97,15 +97,16 @@ priv fn rebase_domains(config: DomainConfig, zone: str) -> std.Result<Vec<str>,s
 }
 
 // Edits keep the service ID and device identity, even when the URL or name changes.
-priv fn change_domains(rows: Vec<str>, args: Vec<str>) -> std.Result<Vec<str>, str> needs { Sodium } {
+priv fn change_domains_in(rows: Vec<str>, args: Vec<str>, locale: i18n.Locale) -> std.Result<Vec<str>, str> needs { Sodium } {
+    let t = i18n.catalog(locale).cli
     let op = args.get_cloned(1) ?? ""
     let add = op == "add"
     let remove = op == "remove"
     if !((add && args.len() >= 6) || (op == "edit" && args.len() >= 7) || (remove && args.len() == 3)) {
-        return .Err("域名参数有误，请查看 tandem help。")
+        return .Err(t.domain_bad_args.clone())
     }
     let id = if add {
-        if rows.len() >= 256 { return .Err("域名数量已达上限。") }
+        if rows.len() >= 256 { return .Err(t.domain_limit_reached.clone()) }
         let bytes = Vec.filled<u8>(16, 0)
         Sodium.random(mut bytes)
         std.enc.hex_str(bytes)
@@ -118,42 +119,46 @@ priv fn change_domains(rows: Vec<str>, args: Vec<str>) -> std.Result<Vec<str>, s
         let service = args[base].trim()
         let target = args[base + 1]
         domain = canonical_domain(args[base + 3])
-        if !valid_card(target) { return .Err("请选择有效设备。") }
-        if !valid_service(service) { return .Err("请填写简短的单行服务名称。") }
-        if domain.is_empty() { return .Err("请输入有效域名，不含协议、端口或路径。") }
-        let t = match domain_options(args, base + 2) {
+        if !valid_card(target) { return .Err(t.domain_select_valid_device.clone()) }
+        if !valid_service(service) { return .Err(t.domain_bad_service_name.clone()) }
+        if domain.is_empty() { return .Err(t.domain_bad_name.clone()) }
+        let target_route = match domain_options(args, base + 2, t) {
             .Ok(value) => move value
             .Err(msg) => return .Err(move msg)
         }
-        replacement = "$id\t$service\t$target\t${t.url}\t$domain"
-        if !t.match_path.is_empty() || !t.keep_query {
-            let query = if t.keep_query { "keep" } else { "drop" }
-            replacement = "$replacement\t${t.match_path}\t${t.replace_path}\t$query"
+        replacement = "$id\t$service\t$target\t${target_route.url}\t$domain"
+        if !target_route.match_path.is_empty() || !target_route.keep_query {
+            let query = if target_route.keep_query { "keep" } else { "drop" }
+            replacement = "$replacement\t${target_route.match_path}\t${target_route.replace_path}\t$query"
         }
     }
     let found = false
     for row in rows {
         let f = row.split("\t")
         if f[0] == id {
-            if add { return .Err("域名记录 ID 重复，请重试。") }
+            if add { return .Err(t.domain_duplicate_id.clone()) }
             found = true
             if !remove { next.push(replacement.clone()) }
         } else {
-            if f[4] == domain { return .Err("这个域名已分配，请换一个。") }
+            if f[4] == domain { return .Err(t.domain_already_assigned.clone()) }
             next.push(row.clone())
         }
     }
-    if add { next.push(replacement.clone()) } else if !found { return .Err("找不到这条配置，请刷新后重试。") }
+    if add { next.push(replacement.clone()) } else if !found { return .Err(t.domain_record_not_found.clone()) }
     .Ok(move next)
 }
 
-priv fn domain_command(args: Vec<str>, root: str, mine: str, sk: [u8]) -> u8 needs { Windows, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock, Sodium } fails { std.sys.IoError } {
+priv fn change_domains(rows: Vec<str>, args: Vec<str>) -> std.Result<Vec<str>, str> needs { Sodium } {
+    change_domains_in(rows, args, .En)
+}
+
+priv fn domain_command(args: Vec<str>, root: str, mine: str, sk: [u8]) -> u8 needs { Windows, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock, Sodium } fails { std.sys.IoError } {
     if args.len() == 2 && args[1] == "directory" {
         let devices = authorize(root, mine, sk, "discover", "-")?
         let .Ok(config) = try domain_config(root) else { return print_line(devices)? }
         return print_line("$devices\n${domain_snapshot(config)}")?
     }
-    if !std.sys.Fs.exists("$root/domain-key")? { return error("请使用完整账号登录信息重新登录，启用域名加密同步。") }
+    if !std.sys.Fs.exists("$root/domain-key")? { return error(cli_strings().domain_relogin_required) }
     if args.len() == 2 && args[1] == "machines" {
         let zone = sync_domains(root, mine, sk)?.zone
         let devices = account_cards(authorize(root, mine, sk, "discover", "-")?)?
@@ -167,18 +172,20 @@ priv fn domain_command(args: Vec<str>, root: str, mine: str, sk: [u8]) -> u8 nee
     }
 }
 
-priv fn domain_result(args: Vec<str>, root: str, mine: str, sk: [u8]) -> std.Result<str, str> needs { Windows, std.sys.Fs, std.sys.Process, std.sys.Clock, Sodium } fails { std.sys.IoError } {
+priv fn domain_result(args: Vec<str>, root: str, mine: str, sk: [u8]) -> std.Result<str, str> needs { Windows, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, Sodium } fails { std.sys.IoError } {
+    let locale = active_locale()
+    let t = i18n.catalog(locale).cli
     let op = args.get_cloned(1) ?? ""
     let listing = op == "list" && args.len() == 2
     let preview = op == "preview" && args.len() == 4
-    let .Ok(config) = try sync_domains(root, mine, sk) else { return .Err(SYNC_ERROR) }
+    let .Ok(config) = try sync_domains(root, mine, sk) else { return .Err(t.domain_sync_error.clone()) }
     let zone = config.zone.clone()
     if op == "root" && args.len() == 2 { return .Ok(zone) }
     if op == "snapshot" && args.len() == 2 { return .Ok(domain_snapshot(config)) }
     if op == "root" && args.len() == 3 {
         let updated = routes.zone_name(args[2])
-        if updated.is_empty() { return .Err("请输入有效的私有根域名，例如 tandem 或 team.test。") }
-        let migrated = match rebase_domains(config,updated) {
+        if updated.is_empty() { return .Err(t.domain_bad_root.clone()) }
+        let migrated = match rebase_domains(config, updated, t) {
             .Ok(value) => move value
             .Err(msg) => return .Err(move msg)
         }
@@ -188,13 +195,13 @@ priv fn domain_result(args: Vec<str>, root: str, mine: str, sk: [u8]) -> std.Res
     let normalized = args.clone()
     if op == "add" || op == "edit" || preview {
         let index = if preview { 2u64 } else if op == "add" { 5u64 } else { 6u64 }
-        if index >= args.len() { return .Err(domain_help()) }
+        if index >= args.len() { return .Err(domain_help(t)) }
         let name = routes.qualified(args[index], zone)
-        if name.is_empty() { return .Err("请填写短名称或以 .$zone 结尾的子域名。") }
+        if name.is_empty() { return .Err(i18n.fmt1(t.domain_bad_subdomain, "zone", zone)) }
         normalized[index] = move name
     }
     let next = if listing || preview { move rows } else {
-        match change_domains(rows, normalized) {
+        match change_domains_in(rows, normalized, locale) {
             .Ok(updated) => updated
             .Err(msg) => return .Err(move msg)
         }
@@ -203,23 +210,23 @@ priv fn domain_result(args: Vec<str>, root: str, mine: str, sk: [u8]) -> std.Res
     if op == "add" || op == "edit" {
         let domain = normalized[if op == "add" { 5u64 } else { 6u64 }]
         if domain == machine_domain(mine,zone) || (try resolve_machine(authorize(root, mine, sk, "discover", "-")?, domain,zone)).is_ok() {
-            return .Err("该域名已自动分配给设备，请使用其他服务域名。")
+            return .Err(t.domain_reserved_for_device.clone())
         }
     }
     if target != mine && (authorize(root, mine, sk, "relay", target) ?? "") != "ready" {
-        return .Err("无法确认设备归属，请检查设备与账号服务。")
+        return .Err(t.domain_device_unverified.clone())
     }
     if preview {
         let name = normalized[2]
         for row in next {
             let fields = row.split("\t")
             if fields[4] == name {
-                let .Some(t) = routes.read_target(fields) else { fail refused() }
-                let .Some(url) = t.resolve(args[3]) else { return .Err("请输入 / 开头的请求路径。") }
+                let .Some(target_route) = routes.read_target(fields) else { fail refused() }
+                let .Some(url) = target_route.resolve(args[3]) else { return .Err(t.domain_bad_preview_path.clone()) }
                 return .Ok(move url)
             }
         }
-        return .Err("未找到该域名。")
+        return .Err(t.domain_not_found.clone())
     }
     if listing { return .Ok(std.text.join(next, "\n")) }
     publish_domains(root, mine, sk, DomainConfig { zone, rows: next, revision: config.revision })?

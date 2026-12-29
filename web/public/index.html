@@ -1,50 +1,54 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Tandem · Relay 管理</title>
+  <title>Tandem · Relay Admin</title>
   <link rel="icon" href="/tandem.svg">
   <link rel="stylesheet" href="/app.css">
+  <script src="/i18n.js" defer></script>
   <script src="/app.js" defer></script>
 </head>
 <body>
   <main id="gate">
     <form id="unlock" class="panel">
-      <div class="brand"><img src="/tandem.svg" alt="">Tandem</div>
+      <div class="brand"><img src="/tandem.svg" alt="">Tandem<select id="gateLang" class="lang-select" data-i18n-aria-label="lang.label" aria-label="Language"></select></div>
       <img class="art" src="/pair.svg" alt="">
-      <h1>管理 Relay</h1>
-      <p>输入本次启动的管理码。后台会在启动 30 分钟后自动关闭。</p>
-      <label>临时管理码<input id="key" type="password" autocomplete="off" required maxlength="32" placeholder="粘贴 32 位管理码"></label>
-      <button class="primary">进入管理后台</button>
-      <details><summary>如何获取管理码？</summary><p>在服务器的 Compose 目录执行</p><code>docker compose exec tandem-web cat /tmp/tandem-key</code></details>
+      <h1 data-i18n="gate.title">Manage Relay</h1>
+      <p data-i18n="gate.subtitle">Enter the admin code from this startup. The console locks automatically 30 minutes after launch.</p>
+      <label><span data-i18n="gate.codeLabel">Temporary admin code</span><input id="key" type="password" autocomplete="off" required maxlength="32" data-i18n-placeholder="gate.codePlaceholder" placeholder="Paste 32-character admin code"></label>
+      <button class="primary" data-i18n="gate.unlock">Unlock Console</button>
+      <details><summary data-i18n="gate.helpSummary">How do I get the admin code?</summary><p data-i18n="gate.helpText">Run this in your server Compose directory:</p><code>docker compose exec tandem-web cat /tmp/tandem-key</code></details>
     </form>
   </main>
   <div id="workspace" hidden>
     <aside>
-      <div class="brand"><img src="/tandem.svg" alt="">Tandem<button id="theme" aria-label="切换主题" title="切换主题">◐</button></div>
-      <nav><button id="serverTab" aria-pressed="true">账号管理</button><button id="devicesTab" aria-pressed="false">设备管理</button></nav>
-      <button id="lock">锁定后台</button>
+      <div class="brand"><img src="/tandem.svg" alt="">Tandem<button id="theme" data-i18n-aria-label="theme.toggle" data-i18n-title="theme.toggle" aria-label="Toggle theme" title="Toggle theme">◐</button></div>
+      <nav><button id="serverTab" aria-pressed="true" data-i18n="nav.accounts">Accounts</button><button id="devicesTab" aria-pressed="false" data-i18n="nav.devices">Devices</button></nav>
+      <div class="aside-actions">
+        <select id="lang" class="lang-select" data-i18n-aria-label="lang.label" aria-label="Language"></select>
+        <button id="lock" data-i18n="nav.lock">Lock Console</button>
+      </div>
     </aside>
     <main>
       <section id="devices">
-        <header><h1>设备管理</h1><button id="refresh">刷新</button><button id="newDevice">手动登记</button></header>
-        <div class="tools"><input id="search" type="search" aria-label="搜索设备" placeholder="搜索设备、账号或公钥"><select id="accounts" aria-label="筛选账号"></select></div>
+        <header><h1 data-i18n="devices.title">Devices</h1><button id="refresh" data-i18n="devices.refresh">Refresh</button><button id="newDevice" data-i18n="devices.new">Register Manually</button></header>
+        <div class="tools"><input id="search" type="search" data-i18n-aria-label="devices.searchAria" data-i18n-placeholder="devices.searchPlaceholder" aria-label="Search devices" placeholder="Search devices, accounts, or public keys"><select id="accounts" data-i18n-aria-label="devices.filterAria" aria-label="Filter by account"></select></div>
         <p id="count"></p>
         <div id="rows" class="panel"></div>
-        <div id="empty" hidden><img src="/pair.svg" alt=""><h2>暂无设备</h2><p>用户在新设备上粘贴账号登录信息后，设备会自动加入。</p></div>
+        <div id="empty" hidden><img src="/pair.svg" alt=""><h2 data-i18n="devices.emptyTitle">No devices yet</h2><p data-i18n="devices.emptyBody">Once a user pastes their account login info on a new device, it will join automatically.</p></div>
       </section>
       <section id="server" hidden>
-        <header><h1>账号管理</h1></header>
+        <header><h1 data-i18n="accounts.title">Accounts</h1></header>
         <form id="connection" class="panel">
-          <h2>开通账号</h2>
-          <p>每位用户只需开通一次。在自己的设备上使用同一行登录信息，登录后自动发现同账号设备。</p>
-          <label>账号名<input id="username" required maxlength="32" pattern="[a-z0-9]+(-+[a-z0-9]+)*" autocomplete="off" list="known" placeholder="例如 studio"></label>
-          <label>服务器公钥<code id="pin"></code></label>
-          <label>客户端使用的 HTTPS 地址<input id="url" type="url" required maxlength="256" placeholder="https://auth.example.com/account"></label>
-          <p id="accountHint">请核对 HTTPS 地址，登录密钥仅显示一次。</p>
-          <button id="issue" class="primary">创建账号</button>
-          <div id="share" hidden><p>请立即保存到密码管理器，只通过加密渠道发给账号持有人。离开此页后无法再次查看。</p><code id="line"></code><button type="button" id="copyLine">复制登录信息</button><button type="button" id="dismiss">清除</button></div>
+          <h2 data-i18n="accounts.createHeading">Create Account</h2>
+          <p data-i18n="accounts.createDesc">Each user only needs to be provisioned once. Paste the same login line on their devices to discover each other automatically.</p>
+          <label><span data-i18n="accounts.nameLabel">Account name</span><input id="username" required maxlength="32" pattern="[a-z0-9]+(-+[a-z0-9]+)*" autocomplete="off" list="known" data-i18n-placeholder="accounts.namePlaceholder" placeholder="e.g. studio"></label>
+          <label><span data-i18n="accounts.pinLabel">Server public key</span><code id="pin"></code></label>
+          <label><span data-i18n="accounts.urlLabel">Client HTTPS URL</span><input id="url" type="url" required maxlength="256" data-i18n-placeholder="accounts.urlPlaceholder" placeholder="https://auth.example.com/account"></label>
+          <p id="accountHint" data-i18n="accounts.hintCreate">Double-check the HTTPS URL. The login key is shown only once.</p>
+          <button id="issue" class="primary" data-i18n="accounts.submitCreate">Create Account</button>
+          <div id="share" hidden><p data-i18n="accounts.shareWarn">Save this to a password manager right away and send it only through an encrypted channel. It cannot be viewed again after leaving this page.</p><code id="line"></code><button type="button" id="copyLine" data-i18n="accounts.copyLine">Copy Login Info</button><button type="button" id="dismiss" data-i18n="accounts.dismiss">Clear</button></div>
         </form>
         <div id="accountList" class="panel"></div>
       </section>
@@ -52,10 +56,10 @@
   </div>
   <dialog id="editor"><form id="change">
     <h2 id="title"></h2>
-    <label>账号名<input id="account" required maxlength="32" pattern="[a-z0-9]+(-+[a-z0-9]+)*" placeholder="例如 studio" list="known"></label><datalist id="known"></datalist>
-    <label>设备标识<textarea id="card" required rows="3" maxlength="160" placeholder="td1.公钥.设备名"></textarea></label>
+    <label><span data-i18n="accounts.nameLabel">Account name</span><input id="account" required maxlength="32" pattern="[a-z0-9]+(-+[a-z0-9]+)*" data-i18n-placeholder="accounts.namePlaceholder" placeholder="e.g. studio" list="known"></label><datalist id="known"></datalist>
+    <label><span data-i18n="dialog.cardLabel">Device card</span><textarea id="card" required rows="3" maxlength="160" data-i18n-placeholder="dialog.cardPlaceholder" placeholder="td1.&lt;public-key&gt;.&lt;device-name&gt;"></textarea></label>
     <p id="hint"></p>
-    <footer><button id="cancel" type="button">取消</button><button id="confirm" class="primary"></button></footer>
+    <footer><button id="cancel" type="button" data-i18n="dialog.cancel">Cancel</button><button id="confirm" class="primary"></button></footer>
   </form></dialog>
   <div id="notice" role="status" hidden></div>
 </body></html>

@@ -8,16 +8,18 @@ priv fn capture_login(mut s: AppState) {
     s.login_input.set("")
     let public = "${parts[0]} ${parts[1]}"
     if parts.len() != 4 || parse_login_input(public).is_err() || parts[2].len() > 32 || parts[3].len() != 64 {
-        s.notice = .Some(Notice { tone: .Warn, title: "账号登录信息无效", detail: "请重新粘贴完整的一行。" })
+        let auth = i18n.catalog(s.locale).auth
+        s.notice = .Some(Notice { tone: .Warn, title: auth.invalid_login_title, detail: auth.invalid_login_detail })
         return
     }
     s.credential = std.text.join(parts, " ")
     s.login_input.set(public)
 }
 
-priv fn private_action(path: str, move args: Vec<str>, line: str) -> std.Result<str, CliError> needs { std.sys.Process } {
-    let failed = CliError.BadOutput { action: "账号验证", detail: "请核对完整登录信息、设备名是否重复及服务器版本。" }
-    let .Ok(cmd) = build_cli_command(path, move args, CLI_TIMEOUT_NS) else { return .Err(move failed) }
+priv fn private_action(path: str, move args: Vec<str>, line: str, locale: i18n.Locale) -> std.Result<str, CliError> needs { std.sys.Process, std.sys.Env } {
+    let dc = i18n.catalog(locale).desktop_cli
+    let failed = CliError.BadOutput { action: dc.action_account_verify, detail: dc.detail_account_verify_failed }
+    let .Ok(cmd) = build_cli_command(path, move args, CLI_TIMEOUT_NS, locale) else { return .Err(move failed) }
     let opts = std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Null, own_group: true, reset_sigpipe: true }
     let spawned: std.Result<std.sys.IoChild, std.sys.IoError> = try std.sys.spawn_io(cmd, opts)
     let .Ok(child) = move spawned else { return .Err(move failed) }
@@ -28,12 +30,15 @@ priv fn private_action(path: str, move args: Vec<str>, line: str) -> std.Result<
     .Ok(result.stdout.trim())
 }
 
-priv fn login_device(mut s: AppState, path: str, url: str, pin: str) -> std.Result<str, CliError> needs { std.sys.Process } {
+priv fn login_device(mut s: AppState, path: str, url: str, pin: str) -> std.Result<str, CliError> needs { std.sys.Process, std.sys.Env } {
     let line = std.mem.replace(mut s.credential, "")
-    if line.is_empty() { return cli_login(path, url, pin) }
+    if line.is_empty() { return cli_login(path, url, pin, s.locale) }
     s.login_input.set("")
-    if !line.starts_with("$url $pin ") { return .Err(.BadOutput { action: "登录", detail: "请重新粘贴账号登录信息。" }) }
-    private_action(path, ["login"], line)
+    if !line.starts_with("$url $pin ") {
+        let dc = i18n.catalog(s.locale).desktop_cli
+        return .Err(.BadOutput { action: dc.action_login_short, detail: dc.detail_repaste_login })
+    }
+    private_action(path, ["login"], line, s.locale)
 }
 
 priv fn parse_directory(raw: str) -> Option<Vec<PairCard>> {
@@ -57,12 +62,12 @@ priv fn finish_discovery(mut s: AppState, result: Option<Vec<PairCard>>) {
         s.peers_error = .None
         if s.device_page * 10 >= list.len() { s.device_page = 0 }
     } else {
-        s.peers_error = .Some("暂时无法核验同账号设备，请检查登录状态并刷新。")
+        s.peers_error = .Some(i18n.catalog(s.locale).devices.peers_discovery_error)
     }
 }
 
 // Drain the CLI pipe between frames so a slow network never blocks the device page.
-priv fn scan_devices(move job: Option<std.sys.IoChild>, mut buffer: std.bytes.Bytes, mut s: AppState) -> Option<std.sys.IoChild> from {} needs { std.sys.Process } {
+priv fn scan_devices(move job: Option<std.sys.IoChild>, mut buffer: std.bytes.Bytes, mut s: AppState) -> Option<std.sys.IoChild> from {} needs { std.sys.Process, std.sys.Env } {
     let active = s.account.is_some() && (s.nav is .Devices || s.nav is .Domains) && s.modal is .None
     if !active || s.scan_due {
         if move job is .Some(child) { child.abort() }
@@ -71,7 +76,7 @@ priv fn scan_devices(move job: Option<std.sys.IoChild>, mut buffer: std.bytes.By
         s.scan_due = false
         buffer.clear()
         let .Some(path) = s.cli_path else { return .None }
-        let .Ok(cmd) = build_cli_command(path, ["domain", "directory"], 7_000_000_000) else { return .None }
+        let .Ok(cmd) = build_cli_command(path, ["domain", "directory"], 7_000_000_000, s.locale) else { return .None }
         let opts = std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .Null, own_group: true, reset_sigpipe: true }
         let spawned: std.Result<std.sys.IoChild, std.sys.IoError> = try std.sys.spawn_io(cmd, opts)
         let .Ok(child) = move spawned else { finish_discovery(mut s, .None); return .None }
@@ -93,7 +98,7 @@ priv fn scan_devices(move job: Option<std.sys.IoChild>, mut buffer: std.bytes.By
         let parts = "$text${done.stdout}".split("\n@root\t")
         finish_discovery(mut s, parse_directory(parts[0]))
         if parts.len() == 2 && s.domains.problem.is_empty() {
-            let rows = parse_snapshot(mut s.domains, "@root\t${parts[1]}")
+            let rows = parse_snapshot(mut s.domains, "@root\t${parts[1]}", s.locale)
             apply_domains(mut s, "list", move rows)
         }
     } else { finish_discovery(mut s, .None) }

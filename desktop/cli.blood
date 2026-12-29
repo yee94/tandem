@@ -17,101 +17,118 @@ pub enum CliError {
     BadOutput { pub action: str, pub detail: str }
 }
 
-priv fn io_kind_label(kind: std.sys.IoKind) -> str {
+priv fn cli_env_with_lang(locale: i18n.Locale) -> Option<Vec<str>> needs { std.sys.Env } {
+    let lang = i18n.locale_code(locale)
+    let vars = std.sys.Env.vars()
+    let out = Vec.with_capacity<str>(vars.len() + 1u64)
+    for (k, v) in vars {
+        if k.is_empty() || k.contains("=") || k.contains("\0") || v.contains("\0") { continue }
+        if k == "TANDEM_LANG" || (std.os.windows() && std.text.lower(k) == "tandem_lang") { continue }
+        if k == "BLOOD_PROFILE_STATS_FD" || k == "BLOOD_PROFILE_ALLOC_SITES" || k == "BLOOD_PROFILE_STATS_PPID" { continue }
+        out.push("$k=$v")
+    }
+    out.push("TANDEM_LANG=$lang")
+    .Some(move out)
+}
+
+priv fn io_kind_label(kind: std.sys.IoKind, locale: i18n.Locale) -> str {
+    let dc = i18n.catalog(locale).desktop_cli
     match kind {
-        .NotFound => "文件或程序不存在"
-        .Denied => "权限不足"
-        .Exists => "目标已存在"
-        .NotDir => "父路径不是目录"
-        .IsDir => "目标是目录而非可执行文件"
-        .Invalid => "参数或路径无效"
-        .NotEmpty => "目录非空"
-        .TimedOut => "执行超时"
-        .BrokenPipe => "管道已断开"
-        .UnexpectedEof => "读取意外结束"
-        .WouldBlock => "操作会阻塞"
-        .NotPermitted => "系统拒绝执行"
-        .Other { code } => "系统错误码 $code"
+        .NotFound => dc.io_not_found
+        .Denied => dc.io_denied
+        .Exists => dc.io_exists
+        .NotDir => dc.io_not_dir
+        .IsDir => dc.io_is_dir
+        .Invalid => dc.io_invalid
+        .NotEmpty => dc.io_not_empty
+        .TimedOut => dc.io_timed_out
+        .BrokenPipe => dc.io_broken_pipe
+        .UnexpectedEof => dc.io_unexpected_eof
+        .WouldBlock => dc.io_would_block
+        .NotPermitted => dc.io_not_permitted
+        .Other { code } => i18n.fmt1(dc.io_other_code, "code", "$code")
     }
 }
 
 /// 将 CLI 调用失败格式化为面向用户的清晰中文说明。
-pub fn cli_error_message(err: CliError) -> str {
+pub fn cli_error_message(err: CliError, locale: i18n.Locale) -> str {
+    let dc = i18n.catalog(locale).desktop_cli
     match err {
-        .ResolveSelf { detail } => "无法确定 Tandem 程序所在目录：$detail"
-        .NotAbsolute { path } => "拒绝启动非绝对路径的 CLI：$path"
-        .MissingBinary { path } => "未找到同目录 CLI 程序：$path（请先完成 cli 构建并输出到 build/tandem）"
-        .SpawnFailed { action, path, detail } => "执行「$action」时无法启动 $path：$detail"
-        .TimedOut { action } => "执行「$action」超时，进程已被终止"
+        .ResolveSelf { detail } => i18n.fmt1(dc.err_resolve_self, "detail", detail)
+        .NotAbsolute { path } => i18n.fmt1(dc.err_not_absolute, "path", path)
+        .MissingBinary { path } => i18n.fmt1(dc.err_missing_binary, "path", path)
+        .SpawnFailed { action, path, detail } => i18n.fmt3(dc.err_spawn_failed, "action", action, "path", path, "detail", detail)
+        .TimedOut { action } => i18n.fmt1(dc.err_timed_out, "action", action)
         .NonZero { action, code, detail } => {
             if detail.is_empty() {
-                "执行「$action」失败（退出码 $code）"
+                i18n.fmt2(dc.err_non_zero, "action", action, "code", "$code")
             } else {
-                "执行「$action」失败（退出码 $code）：$detail"
+                i18n.fmt3(dc.err_non_zero_detail, "action", action, "code", "$code", "detail", detail)
             }
         }
         .Signaled { action, signal, detail } => {
             if detail.is_empty() {
-                "执行「$action」被信号 $signal 终止"
+                i18n.fmt2(dc.err_signaled, "action", action, "signal", "$signal")
             } else {
-                "执行「$action」被信号 $signal 终止：$detail"
+                i18n.fmt3(dc.err_signaled_detail, "action", action, "signal", "$signal", "detail", detail)
             }
         }
         .UnknownExit { action, detail } => {
             if detail.is_empty() {
-                "执行「$action」以未知状态结束"
+                i18n.fmt1(dc.err_unknown_exit, "action", action)
             } else {
-                "执行「$action」以未知状态结束：$detail"
+                i18n.fmt2(dc.err_unknown_exit_detail, "action", action, "detail", detail)
             }
         }
-        .BadOutput { action, detail } => "「$action」返回了无法识别的输出：$detail"
+        .BadOutput { action, detail } => i18n.fmt2(dc.err_bad_output, "action", action, "detail", detail)
     }
 }
 
 /// 根据当前可执行文件路径推算同目录相邻的 `tandem` 绝对路径。
 /// 纯路径计算函数，便于单元测试。
-pub fn sibling_cli_path_from_exe(exe_path: str) -> std.Result<str, CliError> {
-    sibling_for(std.path.host_flavor(), exe_path)
+pub fn sibling_cli_path_from_exe(exe_path: str, locale: i18n.Locale) -> std.Result<str, CliError> {
+    sibling_for(std.path.host_flavor(), exe_path, locale)
 }
 
-priv fn sibling_for(flavor: std.path.PathFlavor, exe_path: str) -> std.Result<str, CliError> {
+priv fn sibling_for(flavor: std.path.PathFlavor, exe_path: str, locale: i18n.Locale) -> std.Result<str, CliError> {
+    let dc = i18n.catalog(locale).desktop_cli
     let trimmed = exe_path.trim()
     if trimmed.is_empty() {
-        return .Err(.ResolveSelf { detail: "当前可执行文件路径为空" })
+        return .Err(.ResolveSelf { detail: dc.err_empty_exe_path })
     }
     let normalized = std.path.normalize_in(flavor, trimmed)
     if !std.path.is_abs_in(flavor, normalized) || (flavor is .Windows && !std.path.is_fully_qualified_win(normalized)) {
         return .Err(.NotAbsolute { path: normalized })
     }
     let dir = std.path.parent_in(flavor, normalized) catch {
-        NotFound {} => return .Err(.ResolveSelf { detail: "无法获取可执行文件父目录：$normalized" })
+        NotFound {} => return .Err(.ResolveSelf { detail: i18n.fmt1(dc.err_no_parent_dir, "path", normalized) })
     }
     .Ok(std.path.join_in(flavor, dir, if flavor is .Windows { "tandem.exe" } else { "tandem" }))
 }
 
 /// 解析与当前运行中的 `tandem-ui` 同目录的 `tandem` 绝对路径，并确认存在。
-pub fn resolve_sibling_cli() -> std.Result<str, CliError> needs { std.sys.Process, std.sys.Fs } {
+pub fn resolve_sibling_cli(locale: i18n.Locale) -> std.Result<str, CliError> needs { std.sys.Process, std.sys.Fs } {
     let raw_exe = std.sys.Process.self_path() catch {
-        std.sys.IoError { kind, .. } => return .Err(.ResolveSelf { detail: io_kind_label(kind) })
+        std.sys.IoError { kind, .. } => return .Err(.ResolveSelf { detail: io_kind_label(kind, locale) })
     }
     let resolved_exe = std.path.resolve(raw_exe) catch {
         std.sys.IoError { kind, .. } => {
             if std.path.is_abs_in(std.path.host_flavor(), raw_exe) {
                 std.path.normalize_in(std.path.host_flavor(), raw_exe)
             } else {
-                return .Err(.ResolveSelf { detail: io_kind_label(kind) })
+                return .Err(.ResolveSelf { detail: io_kind_label(kind, locale) })
             }
         }
     }
-    let cli_path = match sibling_cli_path_from_exe(resolved_exe) {
+    let cli_path = match sibling_cli_path_from_exe(resolved_exe, locale) {
         .Ok(p) => p
         .Err(err) => return .Err(move err)
     }
     let present = std.sys.Fs.exists(cli_path) catch {
         std.sys.IoError { kind, .. } => return .Err(.SpawnFailed {
-            action: "定位 CLI"
+            action: i18n.catalog(locale).desktop_cli.action_locate_cli
             path: cli_path
-            detail: io_kind_label(kind)
+            detail: io_kind_label(kind, locale)
         })
     }
     if !present {
@@ -121,12 +138,13 @@ pub fn resolve_sibling_cli() -> std.Result<str, CliError> needs { std.sys.Proces
 }
 
 /// 构造直接执行的 `std.sys.Command`（参数数组、绝对路径、无 shell、捕获输出）。
-pub fn build_cli_command(cli_path: str, move args: Vec<str>, timeout_ns: u64) -> std.Result<std.sys.Command, CliError> {
+pub fn build_cli_command(cli_path: str, move args: Vec<str>, timeout_ns: u64, locale: i18n.Locale) -> std.Result<std.sys.Command, CliError> needs { std.sys.Env } {
     if !std.path.is_abs_in(std.path.host_flavor(), cli_path) || (std.os.windows() && !std.path.is_fully_qualified_win(cli_path)) {
         return .Err(.NotAbsolute { path: cli_path.clone() })
     }
     let cmd = std.sys.command(cli_path)
     cmd.args = move args
+    cmd.env = cli_env_with_lang(locale)
     cmd.timeout_ns = timeout_ns
     .Ok(move cmd)
 }
@@ -149,8 +167,9 @@ pub fn run_cli_action(
     action: str,
     move args: Vec<str>,
     timeout_ns: u64,
-) -> std.Result<str, CliError> needs { std.sys.Process } {
-    let cmd = match build_cli_command(cli_path, move args, timeout_ns) {
+    locale: i18n.Locale,
+) -> std.Result<str, CliError> needs { std.sys.Process, std.sys.Env } {
+    let cmd = match build_cli_command(cli_path, move args, timeout_ns, locale) {
         .Ok(c) => move c
         .Err(e) => return .Err(move e)
     }
@@ -165,7 +184,7 @@ pub fn run_cli_action(
             return .Err(.SpawnFailed {
                 action: action.clone()
                 path: cli_path.clone()
-                detail: io_kind_label(kind)
+                detail: io_kind_label(kind, locale)
             })
         }
     }
@@ -197,93 +216,98 @@ pub fn run_cli_action(
 }
 
 /// 调用 `tandem identity` 读取本机公开设备标识（可离线获取）。
-pub fn cli_identity(cli_path: str) -> std.Result<PairCard, CliError> needs { std.sys.Process } {
+pub fn cli_identity(cli_path: str, locale: i18n.Locale) -> std.Result<PairCard, CliError> needs { std.sys.Process, std.sys.Env } {
+    let dc = i18n.catalog(locale).desktop_cli
     let args: Vec<str> = ["identity"]
-    let stdout = match run_cli_action(cli_path, "读取本机设备标识", move args, CLI_TIMEOUT_NS) {
+    let stdout = match run_cli_action(cli_path, dc.action_read_identity, move args, CLI_TIMEOUT_NS, locale) {
         .Ok(s) => s
         .Err(e) => return .Err(move e)
     }
     match parse_card(stdout) {
         .Ok(card) => .Ok(move card)
         .Err(err) => .Err(.BadOutput {
-            action: "读取本机设备标识"
-            detail: card_error_text(err)
+            action: dc.action_read_identity
+            detail: card_error_text(err, locale)
         })
     }
 }
 
 /// 调用 `tandem login <url> <pin>` 核验服务端公钥与设备归属后保存配置，成功返回账号名。
-pub fn cli_login(cli_path: str, url: str, pin: str) -> std.Result<str, CliError> needs { std.sys.Process } {
+pub fn cli_login(cli_path: str, url: str, pin: str, locale: i18n.Locale) -> std.Result<str, CliError> needs { std.sys.Process, std.sys.Env } {
+    let dc = i18n.catalog(locale).desktop_cli
     let args: Vec<str> = ["login", url.clone(), pin.clone()]
-    let stdout = match run_cli_action(cli_path, "登录服务端账号", move args, CLI_TIMEOUT_NS) {
+    let stdout = match run_cli_action(cli_path, dc.action_login, move args, CLI_TIMEOUT_NS, locale) {
         .Ok(s) => s
         .Err(e) => return .Err(move e)
     }
-    match parse_single_line(stdout, "登录成功但未返回账号名") {
+    match parse_single_line(stdout, dc.detail_login_missing_account) {
         .Ok(account) => .Ok(account)
         .Err(detail) => .Err(.BadOutput {
-            action: "登录服务端账号"
+            action: dc.action_login
             detail
         })
     }
 }
 
 /// 调用 `tandem whoami` 在线核验并返回当前已登录账号名。
-pub fn cli_whoami(cli_path: str) -> std.Result<str, CliError> needs { std.sys.Process } {
+pub fn cli_whoami(cli_path: str, locale: i18n.Locale) -> std.Result<str, CliError> needs { std.sys.Process, std.sys.Env } {
+    let dc = i18n.catalog(locale).desktop_cli
     let args: Vec<str> = ["whoami"]
-    let stdout = match run_cli_action(cli_path, "核验当前账号", move args, CLI_TIMEOUT_NS) {
+    let stdout = match run_cli_action(cli_path, dc.action_whoami, move args, CLI_TIMEOUT_NS, locale) {
         .Ok(s) => s
         .Err(e) => return .Err(move e)
     }
-    match parse_single_line(stdout, "未返回有效账号名") {
+    match parse_single_line(stdout, dc.detail_whoami_missing_account) {
         .Ok(account) => .Ok(account)
         .Err(detail) => .Err(.BadOutput {
-            action: "核验当前账号"
+            action: dc.action_whoami
             detail
         })
     }
 }
 
 /// 调用 `tandem logout` 从账号移除本机，确认后再清理本地配置。
-pub fn cli_logout(cli_path: str) -> std.Result<str, CliError> needs { std.sys.Process } {
+pub fn cli_logout(cli_path: str, locale: i18n.Locale) -> std.Result<str, CliError> needs { std.sys.Process, std.sys.Env } {
     let args: Vec<str> = ["logout"]
-    run_cli_action(cli_path, "退出登录", move args, CLI_TIMEOUT_NS)
+    run_cli_action(cli_path, i18n.catalog(locale).desktop_cli.action_logout, move args, CLI_TIMEOUT_NS, locale)
 }
 
 /// 调用 `tandem list` 读取本地同账号设备清单（不承诺对端在线）。
-pub fn cli_list(cli_path: str) -> std.Result<Vec<PairCard>, CliError> needs { std.sys.Process } {
+pub fn cli_list(cli_path: str, locale: i18n.Locale) -> std.Result<Vec<PairCard>, CliError> needs { std.sys.Process, std.sys.Env } {
+    let dc = i18n.catalog(locale).desktop_cli
     let args: Vec<str> = ["list"]
-    let stdout = match run_cli_action(cli_path, "读取同账号清单", move args, CLI_TIMEOUT_NS) {
+    let stdout = match run_cli_action(cli_path, dc.action_list, move args, CLI_TIMEOUT_NS, locale) {
         .Ok(s) => s
         .Err(e) => return .Err(move e)
     }
-    match parse_card_list(stdout) {
+    match parse_card_list(stdout, locale) {
         .Ok(list) => .Ok(move list)
         .Err(detail) => .Err(.BadOutput {
-            action: "读取同账号清单"
+            action: dc.action_list
             detail
         })
     }
 }
 
 /// 调用 `tandem check <card>` 在线确认同账号并返回双方可对照的短码。
-pub fn cli_check(cli_path: str, card: str) -> std.Result<str, CliError> needs { std.sys.Process } {
+pub fn cli_check(cli_path: str, card: str, locale: i18n.Locale) -> std.Result<str, CliError> needs { std.sys.Process, std.sys.Env } {
+    let dc = i18n.catalog(locale).desktop_cli
     let validated = match parse_card(card) {
         .Ok(c) => c.raw
         .Err(err) => return .Err(.BadOutput {
-            action: "在线核对同账号短码"
-            detail: card_error_text(err)
+            action: dc.action_check
+            detail: card_error_text(err, locale)
         })
     }
     let args: Vec<str> = ["check", validated]
-    let stdout = match run_cli_action(cli_path, "在线核对同账号短码", move args, CLI_TIMEOUT_NS) {
+    let stdout = match run_cli_action(cli_path, dc.action_check, move args, CLI_TIMEOUT_NS, locale) {
         .Ok(s) => s
         .Err(e) => return .Err(move e)
     }
-    match parse_single_line(stdout, "未返回双方对照短码") {
+    match parse_single_line(stdout, dc.detail_check_missing_code) {
         .Ok(code) => .Ok(code)
         .Err(detail) => .Err(.BadOutput {
-            action: "在线核对同账号短码"
+            action: dc.action_check
             detail
         })
     }

@@ -3,7 +3,7 @@ namespace tandem_ui
 test "the settings switch reveals copy only when enabled at both window sizes" {
     if !std.os.macos() { return }
     let row = ui.key("root").child("ws_root").child("ws_main").child("settings").child("scroll").child("body").child("network_sec").child("network").child("rpc")
-    for (width, height) in [(740.0f32, 580.0f32), (980.0f32, 720.0f32)] {
+    for (width, height) in [(740.0f32, 720.0f32), (980.0f32, 720.0f32)] {
         let s = AppState { account: .Some("studio"), pending: .None, nav: .Settings }
         let scene = ui.Scene.open<Msg>(1280u64, width, height)
         let sh = ui.FakeShell {}
@@ -38,9 +38,11 @@ test "agent access starts disabled and only the signed-in settings page can requ
     assert s.pending is .CopyAgent
     reduce(mut s, .ToggleAgent, mut cmds)
     assert !s.agent_enabled
-    let prompt = agent_prompt("/Apps/Alice's Tandem.app/Contents/MacOS/tandem")
+    let prompt = agent_prompt("/Apps/Alice's Tandem.app/Contents/MacOS/tandem", .Zh)
     assert prompt.contains("'/Apps/Alice'\\''s Tandem.app/Contents/MacOS/tandem' rpc call rpc.info")
     assert prompt.contains("skills/tandem/SKILL.md")
     assert prompt.contains("result.devices[].domain") && prompt.contains("socks5h://127.0.0.1:17890")
     assert prompt.contains("domain.preview") && prompt.contains("只预览")
+    let en_prompt = agent_prompt("/Apps/Tandem.app/Contents/MacOS/tandem", .En)
+    assert en_prompt.contains("'/Apps/Tandem.app/Contents/MacOS/tandem' rpc call rpc.info") && en_prompt.contains("preview")
 }

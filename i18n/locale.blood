@@ -1,0 +1,269 @@
+namespace i18n
+
+@derive(Copy, Eq, Show)
+pub enum Locale {
+    En
+    Zh
+    Ja
+    Ko
+    Fr
+}
+
+@derive(Copy, Eq, Show)
+pub enum LanguageMode {
+    System
+    En
+    Zh
+    Ja
+    Ko
+    Fr
+}
+
+pub const ALL_LOCALES: [Locale; 5] = [.En, .Zh, .Ja, .Ko, .Fr]
+pub const ALL_LANGUAGE_MODES: [LanguageMode; 6] = [.System, .En, .Zh, .Ja, .Ko, .Fr]
+
+pub fn resolve_locale(mode: LanguageMode, system: Locale) -> Locale {
+    match mode {
+        .System => system
+        .En => .En
+        .Zh => .Zh
+        .Ja => .Ja
+        .Ko => .Ko
+        .Fr => .Fr
+    }
+}
+
+priv fn is_wrapper_byte(b: u8) -> bool {
+    b == 32u8 || b == 9u8 || b == 10u8 || b == 13u8 || b == 34u8 || b == 39u8 || b == 40u8 || b == 41u8
+}
+
+priv fn clean_token(raw: str) -> str {
+    let start: u64 = 0u64
+    let end = raw.len()
+    while start < end && is_wrapper_byte(raw.byte(start)) {
+        start += 1u64
+    }
+    while end > start && is_wrapper_byte(raw.byte(end - 1u64)) {
+        end -= 1u64
+    }
+    raw[start..end].clone()
+}
+
+pub fn parse_locale(raw: str) -> Option<Locale> {
+    let cleaned = std.text.lower(clean_token(raw))
+    if cleaned.is_empty() { return .None }
+    let end = cleaned.len()
+    for i in 0..cleaned.len() {
+        let b = cleaned.byte(i)
+        if b == 46u8 || b == 64u8 || b == 45u8 || b == 95u8 {
+            end = i
+            break
+        }
+    }
+    match cleaned[0u64..end] {
+        "en" => .Some(.En)
+        "zh" => .Some(.Zh)
+        "ja" | "jp" => .Some(.Ja)
+        "ko" | "kr" => .Some(.Ko)
+        "fr" => .Some(.Fr)
+        _ => .None
+    }
+}
+
+priv fn parse_q_weight(raw: str) -> Option<u64> {
+    let text = std.text.lower(clean_token(raw))
+    let rest = text.strip_prefix("q") ?? ""
+    if rest.is_empty() && text != "q" { return .None }
+    let after_eq = rest.trim().strip_prefix("=") ?? ""
+    let value = after_eq.trim()
+    if value.is_empty() { return .None }
+    if value == "1" { return .Some(1000u64) }
+    if value == "0" { return .Some(0u64) }
+    if value.starts_with("1.") {
+        let frac = value[2u64..value.len()]
+        if frac.is_empty() || frac.len() > 3u64 { return .None }
+        for i in 0..frac.len() {
+            if frac.byte(i) != 48u8 { return .None }
+        }
+        return .Some(1000u64)
+    }
+    if value.starts_with("0.") {
+        let frac = value[2u64..value.len()]
+        if frac.is_empty() { return .None }
+        let weight: u64 = 0u64
+        let scale: u64 = 100u64
+        for i in 0..frac.len() {
+            let b = frac.byte(i)
+            if b < 48u8 || b > 57u8 { return .None }
+            if scale > 0u64 {
+                weight += (b - 48u8).to_u64() * scale
+                scale /= 10u64
+            }
+        }
+        return .Some(weight)
+    }
+    .None
+}
+
+pub fn parse_preferred_locales(raw: str) -> Locale {
+    let normalized = raw.replace("\r", ",").replace("\n", ",").replace(":", ",")
+    let best = Locale.En
+    let best_weight: u64 = 0u64
+    let found = false
+    for entry in normalized.split(",") {
+        let parts = entry.split(";")
+        if parts.is_empty() { continue }
+        let primary = parts[0u64]
+        let weight: u64 = 1000u64
+        let extras = Vec.new<str>()
+        for i in 1u64..parts.len() {
+            let part = parts[i]
+            if parse_q_weight(part) is .Some(q) {
+                weight = q
+            } else {
+                extras.push(part.clone())
+            }
+        }
+        if weight > 0u64 {
+            if parse_locale(primary) is .Some(loc) {
+                if !found || weight > best_weight {
+                    best = loc
+                    best_weight = weight
+                    found = true
+                }
+            }
+        }
+        for extra in extras {
+            if parse_locale(extra) is .Some(loc) {
+                if !found || 1000u64 > best_weight {
+                    best = loc
+                    best_weight = 1000u64
+                    found = true
+                }
+            }
+        }
+    }
+    best
+}
+
+pub fn parse_language_mode(raw: str) -> LanguageMode {
+    let cleaned = std.text.lower(raw.trim())
+    if cleaned.is_empty() || cleaned == "system" || cleaned == "auto" {
+        return .System
+    }
+    match parse_locale(cleaned) {
+        .Some(.En) => .En
+        .Some(.Zh) => .Zh
+        .Some(.Ja) => .Ja
+        .Some(.Ko) => .Ko
+        .Some(.Fr) => .Fr
+        .None => .System
+    }
+}
+
+pub fn language_mode_key(mode: LanguageMode) -> str {
+    match mode {
+        .System => "system"
+        .En => "en"
+        .Zh => "zh"
+        .Ja => "ja"
+        .Ko => "ko"
+        .Fr => "fr"
+    }
+}
+
+pub fn locale_code(locale: Locale) -> str {
+    match locale {
+        .En => "en"
+        .Zh => "zh"
+        .Ja => "ja"
+        .Ko => "ko"
+        .Fr => "fr"
+    }
+}
+
+pub fn locale_html_lang(locale: Locale) -> str {
+    match locale {
+        .En => "en"
+        .Zh => "zh-CN"
+        .Ja => "ja"
+        .Ko => "ko"
+        .Fr => "fr"
+    }
+}
+
+pub fn locale_native_name(locale: Locale) -> str {
+    match locale {
+        .En => "English"
+        .Zh => "简体中文"
+        .Ja => "日本語"
+        .Ko => "한국어"
+        .Fr => "Français"
+    }
+}
+
+pub fn language_mode_index(mode: LanguageMode) -> u64 {
+    match mode {
+        .System => 0u64
+        .En => 1u64
+        .Zh => 2u64
+        .Ja => 3u64
+        .Ko => 4u64
+        .Fr => 5u64
+    }
+}
+
+pub fn language_mode_from_index(index: u64) -> Option<LanguageMode> {
+    match index {
+        0u64 => .Some(.System)
+        1u64 => .Some(.En)
+        2u64 => .Some(.Zh)
+        3u64 => .Some(.Ja)
+        4u64 => .Some(.Ko)
+        5u64 => .Some(.Fr)
+        _ => .None
+    }
+}
+
+priv fn fmt_many(template: str, keys: [str], vals: [str]) -> str {
+    let tokens = Vec.with_capacity<str>(keys.len)
+    for i in 0..keys.len {
+        tokens.push("{${keys[i]}}")
+    }
+    let out = std.bytes.Bytes.with_capacity(template.len() + 32u64)
+    let len = template.len()
+    let seg: u64 = 0u64
+    let i: u64 = 0u64
+    while i < len {
+        if template.byte(i) == 123u8 {
+            let rest = template[i..len]
+            let matched = for j in 0..tokens.len() {
+                let tok = tokens[j]
+                if rest.starts_with(tok) {
+                    if i > seg { out.push_str(template[seg..i]) }
+                    out.push_str(vals[j])
+                    i += tok.len()
+                    seg = i
+                    break true
+                }
+            } else { false }
+            if matched { continue }
+        }
+        i += 1u64
+    }
+    if seg == 0u64 { return template.clone() }
+    if seg < len { out.push_str(template[seg..len]) }
+    out.to_str() ?? template.clone()
+}
+
+pub fn fmt1(template: str, k1: str, v1: str) -> str {
+    fmt_many(template, [k1.clone()], [v1.clone()])
+}
+
+pub fn fmt2(template: str, k1: str, v1: str, k2: str, v2: str) -> str {
+    fmt_many(template, [k1.clone(), k2.clone()], [v1.clone(), v2.clone()])
+}
+
+pub fn fmt3(template: str, k1: str, v1: str, k2: str, v2: str, k3: str, v3: str) -> str {
+    fmt_many(template, [k1.clone(), k2.clone(), k3.clone()], [v1.clone(), v2.clone(), v3.clone()])
+}

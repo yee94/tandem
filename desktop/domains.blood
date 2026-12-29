@@ -63,8 +63,8 @@ pub enum DomainMsg {
     Remove
 }
 
-priv fn load_zone(path: str, mut board: DomainBoard) needs { std.sys.Process } {
-    if run_cli_action(path, "根域名", ["domain", "root"], CLI_TIMEOUT_NS) is .Ok(text) {
+priv fn load_zone(path: str, mut board: DomainBoard, locale: i18n.Locale) needs { std.sys.Process, std.sys.Env } {
+    if run_cli_action(path, i18n.catalog(locale).desktop_cli.action_root_domain, ["domain", "root"], CLI_TIMEOUT_NS, locale) is .Ok(text) {
         let zone = routes.zone_name(text)
         if !zone.is_empty() { board.zone = move zone }
     }
@@ -88,19 +88,20 @@ priv fn draft_domain(board: DomainBoard) -> str {
     routes.qualified("$prefix.${board.zone}", board.zone)
 }
 
-priv fn domain_issue(board: DomainBoard) -> str {
+priv fn domain_issue(board: DomainBoard, locale: i18n.Locale) -> str {
+    let dom = i18n.catalog(locale).domains
     let d = board.draft
     let service = d.service.value.trim()
-    if service.len() > 96 || has_control_byte(service) { return "请使用简短的单行服务名称。" }
+    if service.len() > 96 || has_control_byte(service) { return dom.err_service_name }
     let target = draft_target(d)
-    if !target.url.is_empty() && routes.address(target.url).is_none() { return "请填写 HTTP 或 HTTPS 地址，不含凭据、查询参数或片段。" }
-    if !target.valid_rule() { return "请填写匹配路径。前缀以 / 开头，除根路径外不以 / 结尾。" }
+    if !target.url.is_empty() && routes.address(target.url).is_none() { return dom.err_target_url }
+    if !target.valid_rule() { return dom.err_rewrite_rule }
     if d.name.value.trim().is_empty() { return "" }
     let name = draft_domain(board)
-    if name.is_empty() { return "请填写有效的域名前缀，后缀由系统自动添加。" }
-    if !valid_domain_text(name) { return "请输入域名，不含协议、端口或路径。" }
+    if name.is_empty() { return dom.err_domain_prefix }
+    if !valid_domain_text(name) { return dom.err_domain_format }
     for row in board.rows {
-        if row.name == name && row.id != d.id { return "这个域名已分配给「${row.service}」。" }
+        if row.name == name && row.id != d.id { return i18n.fmt1(dom.err_domain_taken, "service", row.service) }
     }
     ""
 }
@@ -130,7 +131,7 @@ priv fn matching_domains(board: DomainBoard) -> Vec<u64> {
 
 priv fn ready_to_save(board: DomainBoard) -> bool {
     let d = board.draft
-    d.device.is_some() && !d.name.value.trim().is_empty() && !d.service.value.trim().is_empty() && !d.url.value.trim().is_empty() && domain_issue(board).is_empty()
+    d.device.is_some() && !d.name.value.trim().is_empty() && !d.service.value.trim().is_empty() && !d.url.value.trim().is_empty() && domain_issue(board, .En).is_empty()
 }
 
 priv fn update_domain(mut s: AppState, move event: DomainMsg) {
@@ -146,7 +147,7 @@ priv fn update_domain(mut s: AppState, move event: DomainMsg) {
         .Root(c) => { let _ = s.domains.zone_input.apply_change(c); s.domains.zone_error = "" }
         .ApplyRoot => {
             let zone = routes.zone_name(s.domains.zone_input.value)
-            if zone.is_empty() { s.domains.zone_error = "根域名无效"; return }
+            if zone.is_empty() { s.domains.zone_error = i18n.catalog(s.locale).domains.err_invalid_root; return }
             if zone != s.domains.zone { s.pending = .Domains { args: ["domain", "root", zone] } }
         }
         .New => {
@@ -226,16 +227,21 @@ priv fn update_domain(mut s: AppState, move event: DomainMsg) {
 }
 
 priv fn parse_domains(text: str) -> std.Result<Vec<DomainRow>, str> {
+    parse_domains_for(text, .En)
+}
+
+priv fn parse_domains_for(text: str, locale: i18n.Locale) -> std.Result<Vec<DomainRow>, str> {
+    let dom = i18n.catalog(locale).domains
     let rows = Vec.new<DomainRow>()
     let ids = Set.new<str>()
     let names = Set.new<str>()
     for line in text.lines() {
         let f = line.split("\t")
-        let .Some(target) = routes.read_target(f) else { return .Err("服务地址或重写规则格式有误。") }
+        let .Some(target) = routes.read_target(f) else { return .Err(dom.err_parse_target) }
         if rows.len() >= 256 || f[0].len() != 32 || !ids.insert(f[0].clone()) || !names.insert(f[4].clone()) || f[1].is_empty() || !valid_domain_text(f[4]) {
-            return .Err("域名记录格式有误。")
+            return .Err(dom.err_parse_record)
         }
-        let .Ok(device) = parse_card(f[2]) else { return .Err("域名记录中的设备无效。") }
+        let .Ok(device) = parse_card(f[2]) else { return .Err(dom.err_parse_device) }
         rows.push(DomainRow { id: f[0].clone(), service: f[1].clone(), device: move device, target: move target, name: f[4].clone() })
     }
     .Ok(move rows)
@@ -256,16 +262,16 @@ priv fn remote_services(rows: Vec<DomainRow>, peers: [PairCard]) -> Vec<DomainRo
     rows.filter { row => has_account_device(peers, row.device.raw) }
 }
 
-priv fn execute_domain(mut s: AppState, move args: Vec<str>) needs { std.sys.Process } {
+priv fn execute_domain(mut s: AppState, move args: Vec<str>) needs { std.sys.Process, std.sys.Env } {
     let .Some(path) = s.cli_path else { return }
     let action = args[1].clone()
     if action == "list" { args[1] = "snapshot" }
-    let result: std.Result<Vec<DomainRow>, str> = match run_cli_action(path, "域名分配", move args, CLI_TIMEOUT_NS) {
-        .Ok(text) => if action == "list" { parse_snapshot(mut s.domains, text) } else { parse_domains(text) }
+    let result: std.Result<Vec<DomainRow>, str> = match run_cli_action(path, i18n.catalog(s.locale).desktop_cli.action_domains, move args, CLI_TIMEOUT_NS, s.locale) {
+        .Ok(text) => if action == "list" { parse_snapshot(mut s.domains, text, s.locale) } else { parse_domains_for(text, s.locale) }
         .Err(.NonZero { detail, .. }) => .Err(detail.clone())
-        .Err(e) => .Err(cli_error_message(e))
+        .Err(e) => .Err(cli_error_message(e, s.locale))
     }
-    if action == "root" && result.is_ok() { load_zone(path, mut s.domains); s.domains.zone_error = "" }
+    if action == "root" && result.is_ok() { load_zone(path, mut s.domains, s.locale); s.domains.zone_error = "" }
     apply_domains(mut s, action, move result)
 }
 

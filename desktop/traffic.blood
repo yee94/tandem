@@ -4,8 +4,9 @@ priv const TRAFFIC_PAGE: u64 = 10
 
 pub struct TrafficItem {
     pub local_time: str
-    pub kind: str
-    pub address: str = ""
+    pub kind_key: str
+    pub target: str = ""
+    pub peer_addr: str = ""
     pub machine: str = ""
     pub route: str
     pub up: u64
@@ -21,35 +22,66 @@ pub struct TrafficBoard {
     pub problem: str = ""
 }
 
-priv fn traffic_kind(kind: str) -> str {
+priv fn traffic_kind(kind: str, locale: i18n.Locale) -> str {
+    let tr = i18n.catalog(locale).traffic
     match kind {
-        "login" => "账号认证"
-        "discover" => "设备发现"
-        "domains" => "同步域名"
-        "putdomains" => "更新域名"
-        "inbox" => "收取邀请"
-        "check" => "核对设备"
-        "pair" => "设备配对"
-        "forget" => "解除配对"
-        "desktop" => "桌面授权"
-        "leave" => "退出登录"
-        "status" => "设备核验"
-        "transfer" => "设备传输"
-        _ => "未知请求"
+        "login" => tr.kind_login
+        "discover" => tr.kind_discover
+        "domains" => tr.kind_domains
+        "putdomains" => tr.kind_putdomains
+        "inbox" => tr.kind_inbox
+        "check" => tr.kind_check
+        "pair" => tr.kind_pair
+        "forget" => tr.kind_forget
+        "desktop" => tr.kind_desktop
+        "leave" => tr.kind_leave
+        "status" => tr.kind_status
+        "transfer" => tr.kind_transfer
+        _ => tr.kind_unknown
     }
 }
 
-priv fn route_title(route: str) -> str {
+priv fn traffic_filter_title(route: str, locale: i18n.Locale) -> str {
+    let tr = i18n.catalog(locale).traffic
     match route {
-        "all" => "全部"
-        "failed" => "失败"
-        "lan" => "内网直连"
-        "ipv6" => "IPv6 直连"
-        "control" => "控制流量"
-        "udp" => "UDP 直连"
-        "relay" => "中继"
+        "all" => tr.filter_all
+        "failed" => tr.filter_failed
+        "lan" => tr.filter_lan
+        "ipv6" => tr.filter_ipv6
+        "udp" => tr.filter_udp
+        "relay" => tr.filter_relay
         _ => "—"
     }
+}
+
+priv fn route_title(route: str, locale: i18n.Locale) -> str {
+    let tr = i18n.catalog(locale).traffic
+    match route {
+        "all" => tr.filter_all
+        "failed" => tr.route_failed
+        "lan" => tr.route_lan
+        "ipv6" => tr.route_ipv6
+        "control" => tr.route_control
+        "udp" => tr.route_udp
+        "relay" => tr.route_relay
+        _ => "—"
+    }
+}
+
+priv fn traffic_address(r: TrafficItem, locale: i18n.Locale) -> str {
+    let tr = i18n.catalog(locale).traffic
+    let base = if r.target.is_empty() {
+        ""
+    } else if r.kind_key == "transfer" {
+        r.target.replace(":local:", tr.addr_to_local)
+    } else {
+        r.target.clone()
+    }
+    if !r.peer_addr.is_empty() {
+        let label = if r.route == "relay" { tr.addr_relay } else if r.route == "control" { tr.addr_ip } else { tr.addr_direct }
+        return "$base · $label ${r.peer_addr}"
+    }
+    base
 }
 
 priv fn parse_traffic(text: str) -> Option<Vec<TrafficItem>> needs { std.sys.Clock } {
@@ -73,12 +105,9 @@ priv fn parse_traffic(text: str) -> Option<Vec<TrafficItem>> needs { std.sys.Clo
             numbers.push(value)
         }
         let route = if f[1] == "transfer" { f[2].clone() } else { "control" }
-        let address = if f.len() < 8 { "" } else if f[1] == "transfer" { f[7].replace(":local:", " → 本机:") } else { f[7].clone() }
-        if f.len() == 9 {
-            let label = if route == "relay" { "中继" } else if route == "control" { "IP" } else { "直连" }
-            address = "$address · $label ${f[8]}"
-        }
-        rows.push(TrafficItem { local_time: transfer_time(numbers[0]), kind: traffic_kind(f[1]), machine, address, route, up: numbers[1], down: numbers[2], micros: numbers[3], ok: f[6] == "ok" })
+        let target = if f.len() < 8 { "" } else { f[7].clone() }
+        let peer_addr = if f.len() == 9 { f[8].clone() } else { "" }
+        rows.push(TrafficItem { local_time: transfer_time(numbers[0]), kind_key: f[1].clone(), target, peer_addr, machine, route, up: numbers[1], down: numbers[2], micros: numbers[3], ok: f[6] == "ok" })
     }
     .Some(move rows)
 }
@@ -89,20 +118,21 @@ priv fn traffic_matches(b: TrafficBoard) -> Vec<TrafficItem> {
 
 priv fn traffic_pages(b: TrafficBoard) -> u64 { (traffic_matches(b).len() + TRAFFIC_PAGE - 1) / TRAFFIC_PAGE }
 
-priv fn load_traffic(mut s: AppState, clear: bool) needs { std.sys.Process, std.sys.Clock } {
+priv fn load_traffic(mut s: AppState, clear: bool) needs { std.sys.Process, std.sys.Clock, std.sys.Env } {
     let .Some(path) = s.cli_path else { return }
     let args: Vec<str> = if clear { ["traffic", "clear"] } else { ["traffic"] }
-    let result = run_cli_action(path, "流量日志", move args, CLI_TIMEOUT_NS)
+    let result = run_cli_action(path, i18n.catalog(s.locale).desktop_cli.action_traffic_log, move args, CLI_TIMEOUT_NS, s.locale)
     apply_traffic(mut s, move result, clear)
 }
 
 priv fn apply_traffic(mut s: AppState, move result: std.Result<str, CliError>, clear: bool) needs { std.sys.Clock } {
+    let tr = i18n.catalog(s.locale).traffic
     match move result {
         .Ok(text) => {
-            let .Some(rows) = parse_traffic(text) else { s.traffic = TrafficBoard { problem: "日志格式有误。" }; return }
+            let .Some(rows) = parse_traffic(text) else { s.traffic = TrafficBoard { problem: tr.err_format }; return }
             s.traffic = TrafficBoard { rows: move rows, filter: if clear { "all" } else { s.traffic.filter.clone() } }
         }
-        .Err(_) => s.traffic = TrafficBoard { problem: "无法读取或清空流量日志，请检查本机文件权限。" }
+        .Err(_) => s.traffic = TrafficBoard { problem: tr.err_read_or_clear }
     }
 }
 
@@ -126,6 +156,8 @@ priv fn transfer_speed(r: TrafficItem) -> str {
 }
 
 priv fn draw_traffic(s: AppState, t: shadcn.Theme, sc: SemanticColors, mut v: ui.View<Msg>) {
+    let cat = i18n.catalog(s.locale)
+    let tr = cat.traffic
     let b = s.traffic
     let rows = traffic_matches(b)
     let compact = v.width() < 916.0
@@ -141,17 +173,17 @@ priv fn draw_traffic(s: AppState, t: shadcn.Theme, sc: SemanticColors, mut v: ui
     })
     v.col("traffic", ui.Box { w: .Fill, h: .Fill, style: page_st }) { mut v =>
         v.row("toolbar", ui.Box { h: .Fixed { pt: 72.0 }, align: .Center, gap: 10.0, pad: ui.Insets { top: 6.0 } }) { mut v =>
-            shadcn.para(mut v, "title", "流量", t, 23.0, ui.FACE_SEMIBOLD, t.foreground)
-            shadcn.button(mut v, "clear", "清空日志", shadcn.ButtonProps { variant: .Ghost, icon: "trash", disabled: b.rows.is_empty() && b.problem.is_empty() }, t, .ClearTraffic)
-            shadcn.button(mut v, "refresh", "刷新", shadcn.ButtonProps { variant: .Secondary, icon: "arrow.clockwise" }, t, .LoadTraffic)
+            shadcn.para(mut v, "title", tr.title, t, 23.0, ui.FACE_SEMIBOLD, t.foreground)
+            shadcn.button(mut v, "clear", tr.clear_log_button, shadcn.ButtonProps { variant: .Ghost, icon: "trash", disabled: b.rows.is_empty() && b.problem.is_empty() }, t, .ClearTraffic)
+            shadcn.button(mut v, "refresh", cat.common.refresh, shadcn.ButtonProps { variant: .Secondary, icon: "arrow.clockwise" }, t, .LoadTraffic)
         }
         if s.native_controls { v.spacer("native", .Fill, .Fixed { pt: 44.0 }) }
         v.scroll("scroll", ui.Box.fill()) { mut v =>
             v.col("body", ui.Box { h: .Hug, gap: 14.0, pad: ui.Insets.xy(0.0, 12.0) }) { mut v =>
                 if !s.native_controls {
-                    v.row("routes", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                    v.row("routes", ui.Box { w: .Hug, h: .Hug, gap: if compact { 4.0 } else { 8.0 }, align: .Center }) { mut v =>
                         for route in FILTER_KEYS {
-                            selection_tab(mut v, route, route_title(route), b.filter == route, "traffic_route_thumb", t, .FilterTraffic(route.clone()))
+                            selection_tab(mut v, route, traffic_filter_title(route, s.locale), b.filter == route, "traffic_route_thumb", t, .FilterTraffic(route.clone()))
                         }
                     }
                 }
@@ -161,7 +193,7 @@ priv fn draw_traffic(s: AppState, t: shadcn.Theme, sc: SemanticColors, mut v: ui
                 })
                 v.col("table", ui.Box { h: .Hug, style: panel }) { mut v =>
                     v.row("usage", ui.Box { h: .Fixed { pt: 44.0 }, align: .Center, gap: 8.0, pad: ui.Insets.xy(6.0, 0.0) }) { mut v =>
-                        shadcn.para(mut v, "count", "${rows.len()} 条记录", t, 14.5, ui.FACE_SEMIBOLD, t.foreground)
+                        shadcn.para(mut v, "count", i18n.fmt1(tr.count_records, "count", "${rows.len()}"), t, 14.5, ui.FACE_SEMIBOLD, t.foreground)
                         shadcn.icon(mut v, "upload", "arrow.up", 13.5, t.primary)
                         let up_st = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_MONO), color: .Some(t.foreground) })
                         shadcn.line(mut v, "up", transfer_size(up), ui.Font.sized(13.0, ui.FACE_MONO), up_st)
@@ -171,7 +203,7 @@ priv fn draw_traffic(s: AppState, t: shadcn.Theme, sc: SemanticColors, mut v: ui
                     }
                     shadcn.separator(mut v, "usage_rule", t)
                     if rows.is_empty() {
-                        let msg = if s.loading.is_some() { "正在读取流量日志…" } else if !b.problem.is_empty() { b.problem.clone() } else if b.filter == "all" { "暂无流量记录" } else { "暂无${route_title(b.filter)}记录" }
+                        let msg = if s.loading.is_some() { tr.loading } else if !b.problem.is_empty() { b.problem.clone() } else if b.filter == "all" { tr.empty_all } else { i18n.fmt1(tr.empty_filtered, "route", route_title(b.filter, s.locale)) }
                         v.row("empty", ui.Box { h: .Fixed { pt: 104.0 }, align: .Center, justify: .Center }) { mut v =>
                             shadcn.text(mut v, "message", msg, t, 13.5, ui.FACE_MEDIUM, t.muted_foreground)
                         }
@@ -187,13 +219,13 @@ priv fn draw_traffic(s: AppState, t: shadcn.Theme, sc: SemanticColors, mut v: ui
                     }
                 }
                 v.row("footer", ui.Box { h: .Hug, gap: 8.0, align: .Center, pad: ui.Insets.xy(6.0, 0.0) }) { mut v =>
-                    shadcn.para(mut v, "scope", "保留最近 128 条记录", t, 12.0, ui.FACE_REGULAR, t.muted_foreground)
+                    shadcn.para(mut v, "scope", tr.retention_scope, t, 12.0, ui.FACE_REGULAR, t.muted_foreground)
                     let pages = traffic_pages(b)
                     if pages > 1 {
                         let prev = if b.page > 0 { b.page - 1 } else { 0u64 }
-                        shadcn.button(mut v, "prev", "上一页", shadcn.ButtonProps { variant: .Ghost, size: .IconXs, icon: "chevron.left", disabled: b.page == 0 }, t, .TrafficPage(prev))
+                        shadcn.button(mut v, "prev", cat.common.prev_page, shadcn.ButtonProps { variant: .Ghost, size: .IconXs, icon: "chevron.left", disabled: b.page == 0 }, t, .TrafficPage(prev))
                         shadcn.text(mut v, "pages", "${b.page + 1} / $pages", t, 12.0, ui.FACE_MEDIUM, t.foreground)
-                        shadcn.button(mut v, "next", "下一页", shadcn.ButtonProps { variant: .Ghost, size: .IconXs, icon: "chevron.right", disabled: b.page + 1 == pages }, t, .TrafficPage(b.page + 1))
+                        shadcn.button(mut v, "next", cat.common.next_page, shadcn.ButtonProps { variant: .Ghost, size: .IconXs, icon: "chevron.right", disabled: b.page + 1 == pages }, t, .TrafficPage(b.page + 1))
                     }
                 }
             }
@@ -214,6 +246,8 @@ priv fn traffic_device(s: AppState, prefix: str) -> Option<PairCard> {
 }
 
 priv fn draw_transfer(s: AppState, item: Option<TrafficItem>, index: u64, compact: bool, t: shadcn.Theme, sc: SemanticColors, mut v: ui.View<Msg>) {
+    let cat = i18n.catalog(s.locale)
+    let tr = cat.traffic
     let header = item.is_none()
     let fg = if header { t.muted_foreground } else { t.foreground }
     let font = t.font(if compact { 11.5 } else { 12.5 }, ui.FACE_MEDIUM)
@@ -221,31 +255,31 @@ priv fn draw_transfer(s: AppState, item: Option<TrafficItem>, index: u64, compac
     let style = v.style(ui.Style { font, color: .Some(fg) })
     let muted = v.style(ui.Style { font, color: .Some(t.muted_foreground) })
     let mono = v.style(ui.Style { font: mono_font, color: .Some(fg) })
-    let time: ui.Sizing = .Fixed { pt: if compact { 58.0 } else { 82.0 } }
-    let request: ui.Sizing = .Fixed { pt: if compact { 52.0 } else { 90.0 } }
-    let route: ui.Sizing = .Fixed { pt: if compact { 58.0 } else { 86.0 } }
-    let elapsed: ui.Sizing = .Fixed { pt: if compact { 62.0 } else { 82.0 } }
-    let rate: ui.Sizing = .Fixed { pt: if compact { 76.0 } else { 96.0 } }
-    let status: ui.Sizing = .Fixed { pt: if compact { 30.0 } else { 40.0 } }
-    let col_gap: f32 = if compact { 4.0 } else { 9.0 }
+    let time: ui.Sizing = .Fixed { pt: if compact { 56.0 } else { 76.0 } }
+    let request: ui.Sizing = .Fixed { pt: if compact { 64.0 } else { 96.0 } }
+    let route: ui.Sizing = .Fixed { pt: if compact { 64.0 } else { 84.0 } }
+    let elapsed: ui.Sizing = .Fixed { pt: if compact { 54.0 } else { 74.0 } }
+    let rate: ui.Sizing = .Fixed { pt: if compact { 68.0 } else { 88.0 } }
+    let status: ui.Sizing = .Fixed { pt: if compact { 46.0 } else { 54.0 } }
+    let col_gap: f32 = if compact { 4.0 } else { 8.0 }
     if header {
-        v.row_ix(index, ui.Box { h: .Fixed { pt: 36.0 }, align: .Center, gap: col_gap, pad: ui.Insets.xy(6.0, 0.0) }) { mut v =>
-            v.text_box("time", "本地时间", time, .Hug, style)
-            v.text_box("kind", "请求", request, .Hug, style)
-            v.text_box("route", "路径", route, .Hug, style)
-            v.text_box("bytes", "上行 / 下行", .Fill, .Hug, style)
-            v.text_box("elapsed", "耗时", elapsed, .Hug, style)
-            v.text_box("speed", "平均速率", rate, .Hug, style)
-            v.text_box("result", "结果", status, .Hug, style)
+        v.row_ix(index, ui.Box { h: .Hug, min_h: 36.0, align: .Center, gap: col_gap, pad: ui.Insets.xy(6.0, 8.0) }) { mut v =>
+            v.text_box("time", tr.col_time, time, .Hug, style)
+            v.text_box("kind", tr.col_kind, request, .Hug, style)
+            v.text_box("route", tr.col_route, route, .Hug, style)
+            v.text_box("bytes", tr.col_bytes, .Fill, .Hug, style)
+            v.text_box("elapsed", tr.col_elapsed, elapsed, .Hug, style)
+            v.text_box("speed", tr.col_speed, rate, .Hug, style)
+            v.text_box("result", tr.col_result, status, .Hug, style)
         }
         return
     }
     let .Some(r) = item else { return }
     let device = traffic_device(s, r.machine)
     let label = if device is .Some(card) {
-        if is_local_card(s.identity, card.raw) { "本机" } else { card.host.clone() }
+        if is_local_card(s.identity, card.raw) { cat.common.local_device } else { card.host.clone() }
     } else { "" }
-    let detail = r.address.clone()
+    let detail = traffic_address(r, s.locale)
     if !r.machine.is_empty() {
         let short = if compact { r.machine[0..8].clone() } else { r.machine.clone() }
         let name = if label.is_empty() { short.clone() } else { "$label  $short" }
@@ -260,11 +294,11 @@ priv fn draw_transfer(s: AppState, item: Option<TrafficItem>, index: u64, compac
     v.col_ix(index, ui.Box { h: .Hug, gap: 1.0, style: row_st }) { mut v =>
         v.row("main", ui.Box { h: .Hug, min_h: if detail.is_empty() { 34.0 } else { 24.0 }, align: .Center, gap: col_gap }) { mut v =>
             v.text_box("time", r.local_time, time, .Hug, mono)
-            v.text_box("kind", r.kind, request, .Hug, style)
+            v.text_box("kind", traffic_kind(r.kind_key, s.locale), request, .Hug, style)
             let path = if r.route == "control" { muted } else { style }
-            v.text_box("route", route_title(r.route), route, .Hug, path)
+            v.text_box("route", route_title(r.route, s.locale), route, .Hug, path)
             let sizes = "${transfer_size(r.up)} / ${transfer_size(r.down)}"
-            if compact && v.measure_text(sizes, mono_font) > 110.0 {
+            if compact && v.measure_text(sizes, mono_font) > 90.0 {
                 v.col("bytes", ui.Box { w: .Fill, h: .Hug }) { mut v =>
                     v.text_box("up", "↑ ${transfer_size(r.up)}", .Fill, .Hug, mono)
                     v.text_box("down", "↓ ${transfer_size(r.down)}", .Fill, .Hug, mono)
@@ -273,7 +307,7 @@ priv fn draw_transfer(s: AppState, item: Option<TrafficItem>, index: u64, compac
             v.text_box("elapsed", "${r.micros / 1000}.${r.micros % 1000 / 100} ms", elapsed, .Hug, mono)
             v.text_box("speed", transfer_speed(r), rate, .Hug, mono)
             let outcome = v.style(ui.Style { font, color: .Some(if r.ok { sc.teal } else { sc.warn }) })
-            v.text_box("result", if r.ok { "成功" } else { "失败" }, status, .Hug, outcome)
+            v.text_box("result", if r.ok { tr.result_ok } else { tr.result_failed }, status, .Hug, outcome)
         }
         if !detail.is_empty() {
             v.row("address", ui.Box { h: .Hug, align: .Center, gap: col_gap, pad: ui.Insets { bottom: 2.0 } }) { mut v =>

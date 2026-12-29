@@ -63,7 +63,7 @@ priv struct RpcInfo {
         "domain.edit {id,service,card,name,url,match_path?,replace_path?,keep_query?}",
         "domain.preview {name,path}", "domain.remove {id}",
     ]
-    hint: str = "device.list 返回 devices[].domain，设备访问直接使用该域名和 TCP 端口。ready 只表示同账号授权。根域名和服务别名在同账号设备间加密同步。简单回环服务别名按端口转发，路径重写仅预览。编辑时保留原 id 和未修改的字段，更换所在设备时更新 card。keep_query 是布尔值，默认 true。"
+    hint: str = ""
 }
 
 priv struct RpcAction {
@@ -73,8 +73,9 @@ priv struct RpcAction {
 }
 
 // The method table is closed. No client-supplied command, executable or authority URL is run.
-priv fn rpc_action(req: RpcRequest) -> std.Result<RpcAction, RpcError> {
-    let invalid = RpcError { code: -32602, message: "请求参数有误，请核对字段、类型和必填项。" }
+priv fn rpc_action_in(req: RpcRequest, locale: i18n.Locale) -> std.Result<RpcAction, RpcError> {
+    let t = i18n.catalog(locale).cli
+    let invalid = RpcError { code: -32602, message: t.rpc_invalid_params.clone() }
     let params = req.params
     match req.method {
         "rpc.info" | "device.list" | "domain.list" => {
@@ -116,8 +117,12 @@ priv fn rpc_action(req: RpcRequest) -> std.Result<RpcAction, RpcError> {
             if !p.keep_query { args.push("--drop-query") }
             .Ok(RpcAction { op: "domain", domain: move args })
         }
-        _ => .Err(RpcError { code: -32601, message: "未开放此方法。" })
+        _ => .Err(RpcError { code: -32601, message: t.rpc_method_not_found.clone() })
     }
+}
+
+priv fn rpc_action(req: RpcRequest) -> std.Result<RpcAction, RpcError> {
+    rpc_action_in(req, .En)
 }
 
 priv fn rpc_domains(text: str) -> str fails { std.sys.IoError } {
@@ -138,7 +143,7 @@ priv fn rpc_execute(session: RpcSession, action: RpcAction) -> std.Result<str, s
     defer std.sys.Fs.close_quiet(move lock)
     // Login is atomically replaced even on re-login. Never transfer a grant to the new session.
     if std.sys.Fs.stat("$root/login")? != session.login { fail refused() }
-    if action.op == "info" { return .Ok(std.json.encode(RpcInfo {})) }
+    if action.op == "info" { return .Ok(std.json.encode(RpcInfo { hint: cli_strings().rpc_info_hint.clone() })) }
     let seed = read_seed(root)?
     defer Sodium.clear(mut seed)
     let pk = Vec.filled<u8>(32, 0)
@@ -177,18 +182,20 @@ priv fn rpc_failure(id: str, code: i32, message: str) -> str {
 }
 
 priv fn rpc_dispatch(session: RpcSession, text: str) -> str needs { Windows, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process, Sodium } {
+    let locale = active_locale()
+    let t = i18n.catalog(locale).cli
     let .Ok(req) = try std.json.decode<RpcRequest>(text) else {
-        if (try std.json.decode<std.json.Value>(text)).is_err() { return rpc_failure("null", -32700, "JSON 无效。") }
-        return rpc_failure("null", -32600, "需要单个带 id 的 JSON-RPC 2.0 请求。")
+        if (try std.json.decode<std.json.Value>(text)).is_err() { return rpc_failure("null", -32700, t.rpc_invalid_json) }
+        return rpc_failure("null", -32600, t.rpc_single_request_required)
     }
     if req.jsonrpc != "2.0" || ((try std.json.decode<i64>(req.id)).is_err() && (try std.json.decode<str>(req.id)).is_err()) {
-        return rpc_failure("null", -32600, "请使用 JSON-RPC 2.0 和整数或字符串 id。")
+        return rpc_failure("null", -32600, t.rpc_version_id_required)
     }
-    let action = match rpc_action(req) {
+    let action = match rpc_action_in(req, locale) {
         .Err(e) => return rpc_failure(req.id, e.code, e.message)
         .Ok(value) => move value
     }
-    let result = rpc_execute(session, action) catch { std.sys.IoError { .. } => return rpc_failure(req.id, -32002, "登录状态已变化或本机存储不可用，请检查后重新开启接口。") }
+    let result = rpc_execute(session, action) catch { std.sys.IoError { .. } => return rpc_failure(req.id, -32002, t.rpc_session_unavailable) }
     match result {
         .Err(msg) => rpc_failure(req.id, -32003, msg)
         .Ok(value) => std.json.encode(RpcReply { id: req.id.clone(), result: move value })

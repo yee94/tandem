@@ -15,10 +15,15 @@ static TandemRdSurfaceView *surface;
 static NSStackView *bar;
 static NSTextField *connecting;
 static NSStatusItem *sharing;
+static const TandemRdStrings *strings;
 static CGSize picture;
 static double resizeDue, jpegSent;
 static uint8_t quality;
 static BOOL folded, zoomed;
+
+static inline const TandemRdStrings *td_strings(void) {
+    return strings ? strings : tandem_rd_strings(TD_LOCALE_EN);
+}
 
 static void enqueue(const void *bytes, size_t count) {
     @synchronized (queue) {
@@ -111,26 +116,39 @@ static uint8_t flags(NSEvent *e) { return (e.modifierFlags >> 17 & 15) | ((e.mod
     bar.frame = NSMakeRect(round((self.bounds.size.width-size.width)/2),self.bounds.size.height-size.height-10,size.width,size.height);
 }
 - (void)fold {
+    const TandemRdStrings *s = td_strings();
     for (NSButton *b in bar.arrangedSubviews) {
-        if (b.tag == 0) b.title = folded ? @"展开" : @"收起";
-        else if (b.tag > 0) b.hidden = folded;
+        if (b.tag == 0) {
+            b.title = td_ns(folded ? s->toolbar_expand : s->toolbar_collapse);
+            [b sizeToFit];
+        } else if (b.tag > 0) b.hidden = folded;
     }
+    [bar layoutSubtreeIfNeeded];
     self.needsLayout = YES;
 }
 - (void)action:(NSButton *)button {
+    const TandemRdStrings *s = td_strings();
     switch (button.tag) {
         case 0:
             folded = !folded;
             [NSUserDefaults.standardUserDefaults setBool:folded forKey:@"TandemScreenFolded"];
             [self fold]; break;
         case 1: [window toggleFullScreen:nil]; break;
-        case 2:
+        case 2: {
             quality = (quality+1)%3;
-            button.title = @[@"自动",@"高清",@"省流"][quality];
+            const char *titles[3] = { s->quality_auto, s->quality_hd, s->quality_saver };
+            button.title = td_ns(titles[quality]);
+            [button sizeToFit];
+            [bar layoutSubtreeIfNeeded];
+            self.needsLayout = YES;
             sendSize(); break;
+        }
         case 3:
             zoomed = !zoomed;
-            button.title = zoomed ? @"适应" : @"原画";
+            button.title = td_ns(zoomed ? s->zoom_fit : s->zoom_native);
+            [button sizeToFit];
+            [bar layoutSubtreeIfNeeded];
+            self.needsLayout = YES;
             enqueue((uint8_t[]){18,zoomed},2); break;
         case 4: {
             NSString *text = [NSPasteboard.generalPasteboard stringForType:NSPasteboardTypeString];
@@ -154,6 +172,7 @@ static uint8_t flags(NSEvent *e) { return (e.modifierFlags >> 17 & 15) | ((e.mod
 @end
 
 static void viewer(NSString *host) {
+    const TandemRdStrings *s = td_strings();
     NSRect rect = NSMakeRect(0,0,MIN(1280,NSScreen.mainScreen.visibleFrame.size.width),MIN(800,NSScreen.mainScreen.visibleFrame.size.height));
     window = [[NSWindow alloc] initWithContentRect:rect styleMask:NSWindowStyleMaskTitled|NSWindowStyleMaskFullSizeContentView|NSWindowStyleMaskClosable|NSWindowStyleMaskResizable|NSWindowStyleMaskMiniaturizable backing:NSBackingStoreBuffered defer:NO];
     window.title = host;
@@ -169,7 +188,7 @@ static void viewer(NSString *host) {
     surface = [[TandemRdSurfaceView alloc] initWithFrame:rect];
     surface.autoresizingMask = NSViewWidthSizable|NSViewHeightSizable;
     [canvas addSubview:surface];
-    connecting = [NSTextField labelWithString:[NSString stringWithFormat:@"正在等待 %@ 的画面…",host]];
+    connecting = [NSTextField labelWithString:[NSString stringWithFormat:td_ns(s->waiting_fmt),host]];
     connecting.textColor = NSColor.whiteColor;
     connecting.alignment = NSTextAlignmentCenter;
     connecting.frame = NSMakeRect(0,NSMidY(rect)-12,rect.size.width,24);
@@ -184,13 +203,24 @@ static void viewer(NSString *host) {
     TDGrip *grip = [TDGrip labelWithString:@"⠿"];
     grip.tag = -1; grip.textColor = NSColor.whiteColor;
     [bar addArrangedSubview:grip];
-    for (NSString *label in @[@"收起",@"全屏",@"自动",@"原画",@"粘贴文本",@"断开"]) {
+    for (NSString *label in @[
+        td_ns(s->toolbar_collapse),
+        td_ns(s->toolbar_fullscreen),
+        td_ns(s->quality_auto),
+        td_ns(s->zoom_native),
+        td_ns(s->toolbar_paste),
+        td_ns(s->toolbar_disconnect)
+    ]) {
         NSButton *b = [NSButton buttonWithTitle:label target:canvas action:@selector(action:)];
         b.tag = bar.arrangedSubviews.count-1;
         b.bezelStyle = NSBezelStyleAccessoryBarAction;
+        [b setContentCompressionResistancePriority:NSLayoutPriorityRequired forOrientation:NSLayoutConstraintOrientationHorizontal];
+        [b sizeToFit];
         [bar addArrangedSubview:b];
     }
     [canvas addSubview:bar];
+    [bar layoutSubtreeIfNeeded];
+    window.minSize = NSMakeSize(MAX(560, ceil(bar.fittingSize.width) + 24), 320);
     folded = [NSUserDefaults.standardUserDefaults boolForKey:@"TandemScreenFolded"];
     [canvas fold];
     [window center]; [window makeKeyAndOrderFront:nil]; [window makeFirstResponder:canvas];
@@ -213,6 +243,7 @@ int32_t td_screen_open(uint32_t mode, const uint8_t *name, size_t len) {
         NSString *host = [[NSString alloc] initWithBytes:name length:len encoding:NSUTF8StringEncoding];
         queue = [NSMutableArray array];
         role = mode;
+        strings = tandem_rd_strings(tandem_rd_resolve_locale());
         if (role == 4) viewer(host);
         else {
             // Several authenticated peers can reach this machine concurrently.
@@ -224,13 +255,15 @@ int32_t td_screen_open(uint32_t mode, const uint8_t *name, size_t len) {
             tandem_rd_check_permissions(&screen,&input);
             if (!screen || !input) {
                 tandem_rd_request_permission(screen ? 1 : 0);
+                const TandemRdStrings *s = td_strings();
                 NSAlert *alert = [NSAlert new];
-                alert.messageText = screen ? @"请允许 Tandem 使用辅助功能" : @"请允许 Tandem 录制屏幕";
-                alert.informativeText = @"授权后请重新打开 Tandem，再次共享。";
+                alert.messageText = td_ns(screen ? s->perm_accessibility_title : s->perm_screen_title);
+                alert.informativeText = td_ns(s->perm_info);
                 [alert runModal]; return 0;
             }
+            const TandemRdStrings *s = td_strings();
             sharing = [NSStatusBar.systemStatusBar statusItemWithLength:NSVariableStatusItemLength];
-            sharing.button.title = [NSString stringWithFormat:@"停止共享 · %@",host];
+            sharing.button.title = [NSString stringWithFormat:td_ns(s->stop_sharing_fmt),host];
             sharing.button.target = TDStop.class;
             sharing.button.action = @selector(stop:);
         }

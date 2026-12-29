@@ -10,13 +10,14 @@ priv fn print_line(text: str) -> u8 needs { std.sys.Stdio } fails { std.sys.IoEr
     0
 }
 
-priv fn desktop(card: str) -> u8 needs { Windows, std.sys.Stdio, std.sys.Process } fails { std.sys.IoError } {
-    if !valid_card(card) { return error("设备标识无效。") }
+priv fn desktop(card: str) -> u8 needs { Windows, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process } fails { std.sys.IoError } {
+    if !valid_card(card) { return error(cli_strings().invalid_card) }
     let host = card[69..card.len()]
     launch_desktop(if std.os.windows() { host.clone() } else { "$host.local" })?
 }
 
-priv fn launch_desktop(host: str) -> u8 needs { Windows, std.sys.Stdio, std.sys.Process } fails { std.sys.IoError } {
+priv fn launch_desktop(host: str) -> u8 needs { Windows, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process } fails { std.sys.IoError } {
+    let t = cli_strings()
     if std.os.windows() {
         let cmd = std.sys.command(system_program("mstsc.exe")?)
         cmd.args = ["/v:$host", "/prompt"]
@@ -25,27 +26,28 @@ priv fn launch_desktop(host: str) -> u8 needs { Windows, std.sys.Stdio, std.sys.
             .Ok(_) => {}
             .Err(std.sys.IoDetachError { child: leftover, .. }) => {
                 std.sys.IoChild.abort(move leftover)
-                return error("无法启动 Windows 远程桌面。")
+                return error(t.rdp_launch_failed)
             }
         }
-        return print_line("已交给 Windows 远程桌面，请在系统窗口核验目标并登录。")?
+        return print_line(t.rdp_launched)?
     }
-    if !std.os.macos() { return error("桌面连接仅在 macOS 和 Windows 可用。") }
+    if !std.os.macos() { return error(t.desktop_unsupported_os) }
     let open = std.sys.command("/usr/bin/open")
     open.args = ["-a", "/System/Applications/Utilities/Screen Sharing.app", "vnc://$host"]
     open.timeout_ns = 5000000000
     let result: Option<std.sys.Output> = try std.sys.Process.run(open)
-    if result.is_none() { return error("无法打开系统屏幕共享。") }
-    print_line("已交给系统屏幕共享，请在系统窗口核验目标并登录。")?
+    if result.is_none() { return error(t.screen_sharing_launch_failed) }
+    print_line(t.screen_sharing_launched)?
 }
 
-priv fn run_demo() -> u8 needs { std.sys.Stdio, std.sys.Process } fails { std.sys.IoError } {
+priv fn run_demo() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process } fails { std.sys.IoError } {
+    let t = cli_strings()
     let base = std.path.parent(std.sys.Process.self_path()?) ?? ""
-    if !base.starts_with("/") { return error("找不到程序目录。") }
+    if !base.starts_with("/") { return error(t.app_dir_not_found) }
     let cmd = std.sys.command("$base/tandem-lab")
     cmd.timeout_ns = 15000000000
     let result: Option<std.sys.Output> = try std.sys.Process.run(cmd)
-    let .Some(out) = result else { return error("合成帧验证失败，请检查 tandem-lab。") }
+    let .Some(out) = result else { return error(t.demo_failed) }
     print_line(out.stdout.trim())?
 }
 
@@ -75,48 +77,49 @@ priv fn client_root() -> str needs { std.sys.Env } fails { std.sys.IoError } {
 }
 
 priv fn run(args: Vec<str>, lab: bool) -> u8 needs { Windows, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Env, std.sys.Clock, Sodium } fails { std.sys.IoError } {
+    let t = cli_strings()
     let op = args.get_cloned(0) ?? "help"
     if op=="network" && !std.os.macos() {
-        if args.len()!=2 || (args[1]!="install" && args[1]!="remove") { return error("tandem network install | remove") }
+        if args.len()!=2 || (args[1]!="install" && args[1]!="remove") { return error(t.network_usage) }
         let flavor=std.path.host_flavor()
         let exe=std.path.normalize_in(flavor,std.sys.Process.self_path()?)
         let .Ok(bin)=try std.path.parent_in(flavor,exe) else { fail refused() }
         let script=std.path.join_in(flavor,bin,if std.os.windows() { "network-setup.ps1" } else { "network-setup.sh" })
-        if !std.path.is_abs_in(flavor,script) || !std.sys.Fs.exists(script)? { return error("找不到系统解析安装脚本：$script") }
+        if !std.path.is_abs_in(flavor,script) || !std.sys.Fs.exists(script)? { return error(i18n.fmt1(t.network_script_not_found, "path", script)) }
         let cmd=std.sys.command(if std.os.windows() { system_program("WindowsPowerShell\\v1.0\\powershell.exe")? } else { "/bin/sh" })
         cmd.args=if std.os.windows() {
             ["-NoProfile","-NonInteractive","-ExecutionPolicy","RemoteSigned","-File",script.clone(),"-Action",args[1].clone()]
         } else { [script.clone(),args[1].clone()] }
         cmd.timeout_ns=120000000000
-        let .Ok(output)=try std.sys.Process.run_status(cmd) else { return error("无法启动系统解析配置程序。") }
+        let .Ok(output)=try std.sys.Process.run_status(cmd) else { return error(t.network_launch_failed) }
         if output.status!=(.Code { code:0 }) { return error(output.stderr) }
-        return print_line(if args[1]=="install" { "系统解析已安装。" } else { "系统解析已移除。" })?
+        return print_line(if args[1]=="install" { t.network_installed } else { t.network_removed })?
     }
     if op == "help" || op == "--help" {
-        if !std.os.macos() { let _=print_line("系统解析  network install | network remove")? }
+        if !std.os.macos() { let _=print_line(t.help_network)? }
         let extras = if lab { " | demo | bench-account CARD" } else { "" }
-        let _ = print_line("设备访问  link up | link access HOST.tandem PORT [LOCAL] | link socks HOST.tandem LOCAL")?
-        let _ = print_line("自动加密通道  link share CARD PORT | link connect CARD PORT [LOCAL] | link desktop CARD PORT | link serve IP:PORT")?
-        if std.os.macos() { let _ = print_line("连接远程桌面  link desktop HOST.tandem")? }
-        let _ = print_line("link 优先级  内网直连 > IPv6 直连 > UDP 直连 > 中继。Linux 默认关闭 UDP，使用 --udp 开启，--no-udp 关闭。")?
-        let _ = print_line("加密传输  send CARD IP:PORT[,IP:PORT] [RELAY] | receive CARD IP:PORT [RELAY] | server bridge IP:PORT")?
-        let _ = print_line("单连接端口转发  connect CARD IP:PORT[,IP:PORT] [LOCAL:]SERVICE [RELAY] | share CARD IP:PORT SERVICE [RELAY]")?
-        return print_line("Tandem  •  identity | login [URL PIN] | settings | traffic [clear] | whoami | logout | discover | list | check CARD | revoke CARD | desktop CARD | status CARD$extras\nlogin 和 revoke 从标准输入读取完整账号登录信息。\n${domain_help()}\nAI 操作  tandem rpc serve | rpc call METHOD [JSON]\n管理端  tandem server init [HTTPS_URL] | create ACCOUNT URL | rotate ACCOUNT URL | list | add ACCOUNT CARD | remove ACCOUNT CARD")?
+        let _ = print_line(t.help_access)?
+        let _ = print_line(t.help_tunnel)?
+        if std.os.macos() { let _ = print_line(t.help_desktop)? }
+        let _ = print_line(t.help_priority)?
+        let _ = print_line(t.help_transfer)?
+        let _ = print_line(t.help_forward)?
+        return print_line(i18n.fmt2(t.help_summary, "extras", extras, "domain_help", domain_help(t)))?
     }
     if op == "server" { return admin(args)? }
     if lab && op == "demo" && args.len() == 1 { return run_demo()? }
     let simple = op == "identity" || op == "list" || op == "logout" || op == "whoami" || op == "settings" || op == "traffic" || op == "discover"
     let unlock = op == "domain" && args.len() == 2 && args[1] == "unlock"
-    if !simple && op != "domain" && op != "check" && op != "revoke" && op != "desktop" && op != "login" && op != "status" && !(lab && op == "bench-account") { return error("未知命令，运行 tandem help。") }
+    if !simple && op != "domain" && op != "check" && op != "revoke" && op != "desktop" && op != "login" && op != "status" && !(lab && op == "bench-account") { return error(t.unknown_command) }
     let card = args.get_cloned(1) ?? ""
     if op == "login" {
-        if args.len() != 1 && (args.len() != 3 || !valid_url(args[1]) || !valid_key(args[2])) { return error("服务器地址或公钥无效。") }
+        if args.len() != 1 && (args.len() != 3 || !valid_url(args[1]) || !valid_key(args[2])) { return error(t.invalid_server_or_pin) }
     } else if op == "traffic" {
-        if args.len() != 1 && !(args.len() == 2 && card == "clear") { return error("用法  tandem traffic [clear]") }
-    } else if op != "domain" && ((simple && args.len() != 1) || (!simple && (args.len() != 2 || !valid_card(card)))) { return error("参数或设备标识无效。") }
+        if args.len() != 1 && !(args.len() == 2 && card == "clear") { return error(t.traffic_usage) }
+    } else if op != "domain" && ((simple && args.len() != 1) || (!simple && (args.len() != 2 || !valid_card(card)))) { return error(t.invalid_args_or_card) }
     let account = (op == "login" && args.len() == 1) || op == "revoke" || unlock
     let line = if account { (std.sys.Stdio.read_all_bytes(512)?.to_str() ?? "").trim().split(" ") } else { Vec.new<str>() }
-    if account && (line.len() != 4 || !valid_url(line[0]) || !valid_key(line[1]) || !valid_account(line[2]) || line[3].len() != 64) { return error("请通过标准输入提供完整账号登录信息。") }
+    if account && (line.len() != 4 || !valid_url(line[0]) || !valid_key(line[1]) || !valid_account(line[2]) || line[3].len() != 64) { return error(t.stdin_login_required) }
     let root = client_root()?
     let lock = lock_store(root)?
     defer { std.sys.Fs.close(move lock) ?? () }
@@ -130,7 +133,7 @@ priv fn run(args: Vec<str>, lab: bool) -> u8 needs { Windows, std.sys.Fs, std.sy
             if std.sys.Fs.exists("$root/traffic")? { std.sys.Fs.remove("$root/traffic")? }
             return 0
         }
-        if !std.sys.Fs.exists("$root/login")? { return error("请先登录账号。") }
+        if !std.sys.Fs.exists("$root/login")? { return error(t.login_required) }
         for row in traffic_rows(root)? { let _ = print_line(row)? }
         return 0
     }
@@ -139,20 +142,20 @@ priv fn run(args: Vec<str>, lab: bool) -> u8 needs { Windows, std.sys.Fs, std.sy
     let pk = Vec.filled<u8>(32, 0)
     let sk = Vec.filled<u8>(64, 0)
     defer Sodium.clear(mut sk)
-    if Sodium.derive(mut pk, mut sk, seed) != 0 { return error("设备身份生成失败。") }
-    let mine = local_card(pk) catch { std.sys.IoError { .. } => return error("无法读取有效的本机局域网名称。") }
+    if Sodium.derive(mut pk, mut sk, seed) != 0 { return error(t.identity_gen_failed) }
+    let mine = local_card(pk) catch { std.sys.IoError { .. } => return error(t.hostname_failed) }
     if op == "identity" { return print_line(mine)? }
     if op == "logout" {
         if std.sys.Fs.exists("$root/login")? {
             let result = authorize(root, mine, sk, "leave", "-") ?? ""
-            if result != "left" { return error("未能确认本机已从账号移除。请检查网络和账号服务器版本后重试。") }
+            if result != "left" { return error(t.logout_unconfirmed) }
         }
         logout(root)?
-        return print_line("已退出并清空本机域名与流量记录。")?
+        return print_line(t.logout_done)?
     }
     if op == "revoke" || unlock {
         let config = login_config(root)?
-        if config.url != line[0] || config.pin != line[1] || config.expected != line[2] { return error("请使用当前账号的登录信息。") }
+        if config.url != line[0] || config.pin != line[1] || config.expected != line[2] { return error(t.wrong_account_login) }
         config.credential = line[3].clone()
         if unlock {
             let _ = query(root, config, mine, sk, "join:${line[2]}", "-")?
@@ -160,14 +163,14 @@ priv fn run(args: Vec<str>, lab: bool) -> u8 needs { Windows, std.sys.Fs, std.sy
             return print_line(config.expected)?
         }
         let _ = query(root, config, mine, sk, "revoke:${line[2]}", card)?
-        return print_line("已移除设备。")?
+        return print_line(t.device_removed)?
     }
     if op == "login" {
         let server = if account { AccountServer { url: line[0].clone(), pin: line[1].clone(), expected: line[2].clone(), credential: line[3].clone() } }
             else { AccountServer { url: args[1].clone(), pin: args[2].clone() } }
         let action = if account { "join:${server.expected}" } else { "login" }
         let result = try query(root, server, mine, sk, action, "-")
-        let .Ok(reply) = result else { return error("登录失败。请检查账号登录信息、设备名是否重复及服务器版本。") }
+        let .Ok(reply) = result else { return error(t.login_failed) }
         let id = reply.account.clone()
         let config = "${server.url} ${server.pin} $id"
         let previous = read_private("$root/login", 512) ?? []
@@ -177,7 +180,7 @@ priv fn run(args: Vec<str>, lab: bool) -> u8 needs { Windows, std.sys.Fs, std.sy
         record_transfer(root, "login", reply.at, reply.sample, reply.micros, true) ?? ()
         return print_line(id)?
     }
-    if !std.sys.Fs.exists("$root/login")? { return error("请先登录账号。") }
+    if !std.sys.Fs.exists("$root/login")? { return error(t.login_required) }
     if op == "list" { return print_line(std.text.join(account_cards(authorize(root, mine, sk, "discover", "-")?)?, "\n"))? }
     if op == "discover" { return print_line(authorize(root, mine, sk, "discover", "-")?)? }
     if op == "domain" { return domain_command(args, root, mine, sk)? }
@@ -186,16 +189,16 @@ priv fn run(args: Vec<str>, lab: bool) -> u8 needs { Windows, std.sys.Fs, std.sy
         for i in 0..105u64 {
             let start = std.perf.now_ns()
             let live = authorize(root, mine, sk, "relay", card) ?? ""
-            if live != "ready" { return error("授权未通过，停止测量。") }
+            if live != "ready" { return error(t.bench_auth_failed) }
             if i >= 5 { samples.push(std.perf.now_ns() - start) }
         }
         std.slice.sort_u64(mut samples.view_of_mut())
         return print_line("account_admission warmup=5 requests=100 p50_ns=${samples[49]} p95_ns=${samples[94]} p99_ns=${samples[98]}")?
     }
     if op == "desktop" {
-        if check_code(mine, card).is_none() { return error("不能使用本机或无效的设备身份。") }
-        let state = authorize(root, mine, sk, "desktop", card) catch { std.sys.IoError { .. } => return error("未获准。请检查服务器、同账号归属。") }
-        if state != "ready" { return error("设备不可用。") }
+        if check_code(mine, card).is_none() { return error(t.invalid_or_local_card) }
+        let state = authorize(root, mine, sk, "desktop", card) catch { std.sys.IoError { .. } => return error(t.desktop_not_authorized) }
+        if state != "ready" { return error(t.device_unavailable) }
         return desktop(card)?
     }
     let state = match device_result(root, mine, sk, op, card) {
@@ -206,17 +209,18 @@ priv fn run(args: Vec<str>, lab: bool) -> u8 needs { Windows, std.sys.Fs, std.sy
 }
 
 pub fn client(args: Vec<str>, lab: bool) -> u8 needs { std.tasks.Tasks, Interfaces, Screen, Windows, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Dns, Sodium } {
-    if Sodium.init() < 0 { return error("无法初始化系统密码库。") }
+    let t = cli_strings()
+    if Sodium.init() < 0 { return error(t.crypto_init_failed) }
     if args.get_cloned(0) == .Some("link") {
-        return link_command(args) catch { std.sys.IoError { .. } => error("通道已关闭，请检查账号、共享端口和传输服务。") }
+        return link_command(args) catch { std.sys.IoError { .. } => error(t.link_closed) }
     }
     if !args.is_empty() && (args[0] == "send" || args[0] == "receive" || args[0] == "share" || args[0] == "connect" || (args[0] == "server" && args.get_cloned(1) == .Some("bridge"))) {
-        return transfer(args) catch { std.sys.IoError { .. } => error("传输失败，请检查账号、地址、连接与身份验证。不要使用未完成的数据。") }
+        return transfer(args) catch { std.sys.IoError { .. } => error(t.transfer_failed) }
     }
     if args.get_cloned(0) == .Some("rpc") {
         return rpc_command(args)
     }
-    run(args, lab) catch { std.sys.IoError { .. } => error("操作失败。请检查本机身份文件和用户目录的完整性及权限。") }
+    run(args, lab) catch { std.sys.IoError { .. } => error(t.operation_failed) }
 }
 
 pub fn main() -> u8 {

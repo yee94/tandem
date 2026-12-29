@@ -3,7 +3,7 @@ set -eu
 cd "$(dirname "$0")/.."
 export PATH="$HOME/.blood/bin:$PATH"
 sh scripts/build.sh
-set -- cli routes web transport
+set -- cli i18n routes web transport
 if [ "$(uname -s)" = Darwin ]; then set -- "$@" desktop updater; fi
 blood check "$@"
 blood lint "$@"
@@ -27,7 +27,9 @@ if [ "$(uname -s)" = Darwin ]; then
     help=$("$bin/tandem" help)
     if echo "$help" | grep -Eq 'demo|bench-account'; then exit 1; fi
     for command in demo bench-account; do
-        if "$bin/tandem" "$command" 2>&1 | grep -q '未知命令'; then continue; fi
-        exit 1
+        if out=$(TANDEM_LANG=en "$bin/tandem" "$command" 2>&1); then exit 1; fi
+        echo "$out" | grep -q 'Unknown command'
+        if out=$(TANDEM_LANG=zh "$bin/tandem" "$command" 2>&1); then exit 1; fi
+        echo "$out" | grep -q '未知命令'
     done
 fi

@@ -11,14 +11,24 @@ pub enum LinkMsg {
     OpenHttp
 }
 
+@derive(Copy, Eq, Show)
+pub enum LinkPhase {
+    Idle
+    CheckingAccount
+    Connecting
+    Connected
+    LocalUnavailable
+    Ready
+}
+
 pub struct LinkJob {
     pub system_domains: ResolutionStatus = .Checking
     pub active: bool = false
     pub peer: str = ""
     pub host: str = ""
     pub args: Vec<str> = []
-    pub status: str = ""
-    pub route: str = ""
+    pub phase: LinkPhase = .Idle
+    pub route_key: str = ""
     pub tail: str = ""
 }
 
@@ -60,7 +70,7 @@ priv fn update_link(mut s: AppState, move event: LinkMsg) {
 priv fn link_job(card: PairCard, move args: Vec<str>, udp: bool) -> LinkJob {
     if !udp { args.push("--no-udp") }
     args.push("--attached")
-    LinkJob { active: true, peer: card.raw.clone(), host: card.host.clone(), args: move args, status: "正在核验账号…" }
+    LinkJob { active: true, peer: card.raw.clone(), host: card.host.clone(), args: move args, phase: .CheckingAccount }
 }
 
 priv fn link_output(mut job: LinkJob, chunk: str) {
@@ -68,15 +78,15 @@ priv fn link_output(mut job: LinkJob, chunk: str) {
     let lines = job.tail.split("\n")
     for i in 0..(lines.len()-1) {
         let line = lines[i].trim()
-        if line == "ready" { job.status = "ready" }
+        if line == "ready" { job.phase = .Ready }
         else if line == "system-ready" || line == "system-partial" || line == "system-off" {
             job.system_domains = if line == "system-ready" { .Ready } else if line == "system-partial" { .Partial } else { .Off }
         }
-        else if line == "lan" || line == "ipv6" || line == "udp" || line == "relay" { job.route = route_title(line) }
-        else if line == "direct" { job.route = route_title("udp") }
-        else if line == "screen" || (line.starts_with("local ") && job.args.get_cloned(1) == .Some("desktop")) { job.status = "远程桌面已连接" }
-        else if line == "waiting" { job.status = "正在连接桌面…" }
-        else if line == "unavailable" { job.status = "本机服务未响应，请检查端口" }
+        else if line == "lan" || line == "ipv6" || line == "udp" || line == "relay" { job.route_key = line.clone() }
+        else if line == "direct" { job.route_key = "udp" }
+        else if line == "screen" || (line.starts_with("local ") && job.args.get_cloned(1) == .Some("desktop")) { job.phase = .Connected }
+        else if line == "waiting" { job.phase = .Connecting }
+        else if line == "unavailable" { job.phase = .LocalUnavailable }
     }
     job.tail = lines[lines.len()-1].clone()
     if job.tail.len() > 1024 { job.tail = "" }
@@ -92,7 +102,7 @@ priv fn stop_link(move current: Option<std.sys.IoChild>) needs { std.sys.Process
     }
 }
 
-priv fn sync_link(move current: Option<std.sys.IoChild>, mut job: LinkJob, cli: str) -> Option<std.sys.IoChild> from {} needs { std.sys.Process } {
+priv fn sync_link(move current: Option<std.sys.IoChild>, mut job: LinkJob, cli: str, locale: i18n.Locale) -> Option<std.sys.IoChild> from {} needs { std.sys.Process, std.sys.Env } {
     if !job.active { stop_link(move current); return .None }
     if move current is .Some(child) {
         let b = std.bytes.Bytes.with_capacity(512)
@@ -103,22 +113,24 @@ priv fn sync_link(move current: Option<std.sys.IoChild>, mut job: LinkJob, cli: 
     } else if std.path.is_abs(cli) {
         let cmd = std.sys.command(cli)
         cmd.args = job.args.clone()
+        cmd.env = cli_env_with_lang(locale)
         let opts = std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Null, own_group: true, reset_sigpipe: true }
         let result: std.Result<std.sys.IoChild,std.sys.IoError> = try std.sys.spawn_io(cmd, opts)
         if move result is .Ok(child) { return .Some(move child) }
     }
     job.active = false
     job.system_domains = .Checking
-    job.route = ""
-    job.status = if job.status == "远程桌面已连接" { "远程桌面已断开" } else { "连接已结束，请检查对方设备是否在线。" }
+    job.route_key = ""
+    job.phase = .Idle
     .None
 }
 
-priv fn draw_access_service(row: DomainRow, t: shadcn.Theme, sc: SemanticColors, mut v: ui.View<Msg>) {
+priv fn draw_access_service(row: DomainRow, locale: i18n.Locale, t: shadcn.Theme, sc: SemanticColors, mut v: ui.View<Msg>) {
+    let cat = i18n.catalog(locale)
     let style = v.style(ui.Style { hover_bg: .Some(sc.surface_hover), radius: 10.0, corners: .Rounded, pad: ui.Insets.xy(12.0, 10.0) })
     v.row(row.id, ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 10.0, style }) { mut v =>
         v.on_click(.Link(.OpenService(row.id.clone())))
-        v.describe(0u8,"在浏览器打开 ${row.service} ${row.name}")
+        v.describe(0u8, i18n.fmt2(cat.devices.access_open_service_a11y, "service", row.service, "name", row.name))
         shadcn.icon(mut v,"site","globe",18.0,t.primary)
         v.col("info",ui.Box { w: .Fill, h: .Hug, gap: 3.0 }) { mut v =>
             let title = v.style(ui.Style { font: t.font(14.0,ui.FACE_MEDIUM), color: .Some(t.foreground) })
@@ -130,14 +142,15 @@ priv fn draw_access_service(row: DomainRow, t: shadcn.Theme, sc: SemanticColors,
             let port = url.port ?? (if url.scheme == "https" { 443u16 } else { 80u16 })
             shadcn.text(mut v,"port",":$port",t,12.0,ui.FACE_MONO,t.muted_foreground)
         }
-        shadcn.text(mut v,"open","打开",t,13.0,ui.FACE_MEDIUM,t.primary)
+        shadcn.text(mut v,"open",cat.common.open,t,13.0,ui.FACE_MEDIUM,t.primary)
         shadcn.icon(mut v,"open_ic","arrow.up.right",11.5,t.primary)
     }
 }
 
 priv fn draw_access_services(s: AppState, card: PairCard, t: shadcn.Theme, sc: SemanticColors, mut v: ui.View<Msg>) {
+    let cat = i18n.catalog(s.locale)
     if !s.domains.problem.is_empty() {
-        shadcn.button(mut v,"retry","服务列表加载失败，重试",shadcn.ButtonProps { variant: .Ghost, icon: "arrow.clockwise", full: true },t,.Link(.ReloadServices))
+        shadcn.button(mut v,"retry",cat.devices.access_services_retry,shadcn.ButtonProps { variant: .Ghost, icon: "arrow.clockwise", full: true },t,.Link(.ReloadServices))
         return
     }
     let indices = Vec.new<u64>()
@@ -147,13 +160,13 @@ priv fn draw_access_services(s: AppState, card: PairCard, t: shadcn.Theme, sc: S
     let group = v.style(ui.Style { pad: ui.Insets.all(4.0), ..panel_style(sc, 14.0) })
     if !indices.is_empty() {
         v.row("section",ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween }) { mut v =>
-            shadcn.text(mut v,"label","服务与域名",t,14.0,ui.FACE_SEMIBOLD,t.foreground)
-            shadcn.text(mut v,"count","${indices.len()} 项",t,12.0,ui.FACE_REGULAR,t.muted_foreground)
+            shadcn.text(mut v,"label",cat.devices.access_services_heading,t,14.0,ui.FACE_SEMIBOLD,t.foreground)
+            shadcn.text(mut v,"count",i18n.fmt1(cat.devices.access_services_count, "count", "${indices.len()}"),t,12.0,ui.FACE_REGULAR,t.muted_foreground)
         }
         let height = if indices.len() == 1 { 68.0f32 } else if indices.len() == 2 { 128.0f32 } else if indices.len() == 3 { 188.0f32 } else { 244.0f32 }
         v.scroll("services",ui.Box { w: .Fill, h: .Fixed { pt: height }, style: group }) { mut v =>
             v.col("list",ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
-                for i in indices { draw_access_service(s.domains.rows[i],t,sc,mut v) }
+                for i in indices { draw_access_service(s.domains.rows[i],s.locale,t,sc,mut v) }
             }
         }
     }
@@ -168,15 +181,16 @@ priv fn draw_access_services(s: AppState, card: PairCard, t: shadcn.Theme, sc: S
     })
     v.row("assign",ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center, style: add }) { mut v =>
         v.on_click(.Link(.Assign))
-        v.describe(0u8,"分配服务与域名")
+        v.describe(0u8,cat.devices.access_assign_service)
         shadcn.icon(mut v,"plus","plus",16.0,t.primary)
         let label = v.style(ui.Style { font: t.font(14.0,ui.FACE_MEDIUM), color: .Some(t.primary) })
-        v.text_box("label","分配服务与域名",.Fill,.Hug,label)
+        v.text_box("label",cat.devices.access_assign_service,.Fill,.Hug,label)
         shadcn.icon(mut v,"go","chevron.right",12.0,t.primary)
     }
 }
 
 priv fn draw_links(s: AppState, t: shadcn.Theme, sc: SemanticColors, mut v: ui.View<Msg>) {
+    let cat = i18n.catalog(s.locale)
     shadcn.dialog(mut v, "access", s.modal is .Access { .. }, 448.0, t, .CloseModal) { mut v =>
         if s.modal is .Access { card } {
             let domain = "${std.text.lower(card.host)}.${s.domains.zone}"
@@ -193,8 +207,8 @@ priv fn draw_links(s: AppState, t: shadcn.Theme, sc: SemanticColors, mut v: ui.V
                         v.describe_heading()
                     }
                     v.row("actions",ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 8.0 }) { mut v =>
-                        shadcn.button(mut v,"copy",if copied { "已复制" } else { "复制链接" },shadcn.ButtonProps { size: .Sm, variant: .Secondary, icon: if copied { "checkmark" } else { "doc.on.doc" } },t,.Link(.Copy))
-                        if std.os.macos() { shadcn.button(mut v,"http","打开 HTTP",shadcn.ButtonProps { size: .Sm, variant: .Secondary, icon: "globe" },t,.Link(.OpenHttp)) }
+                        shadcn.button(mut v,"copy",if copied { cat.common.copied } else { cat.devices.access_copy_link },shadcn.ButtonProps { size: .Sm, variant: .Secondary, icon: if copied { "checkmark" } else { "doc.on.doc" } },t,.Link(.Copy))
+                        if std.os.macos() { shadcn.button(mut v,"http",cat.devices.access_open_http,shadcn.ButtonProps { size: .Sm, variant: .Secondary, icon: "globe" },t,.Link(.OpenHttp)) }
                     }
                 }
             }

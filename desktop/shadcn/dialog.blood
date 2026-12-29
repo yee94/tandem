@@ -71,12 +71,12 @@ priv fn modal<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, key: str, widt
                 if close_x {
                     v.row("x_row", ui.Box { h: .Hug, justify: .End }) { mut v =>
                         if t.appkit {
-                            native_control(mut v, "close", "icon", "xmark", "关闭", false, .Fixed { pt: 26.0 }, 26.0, on_close.clone())
+                            native_control(mut v, "close", "icon", "xmark", t.close_label, false, .Fixed { pt: 26.0 }, 26.0, on_close.clone())
                         } else {
                             let xs = v.style(ui.Style { opacity: 0.72, hover_opacity: .Some(1.0), hover_bg: .Some(t.accent.scale_alpha(0.55)), corners: .Capsule })
                             v.row("close", ui.Box { style: xs, w: .Fixed { pt: 26.0 }, h: .Fixed { pt: 26.0 }, align: .Center, justify: .Center }) { mut v =>
                                 v.on_click(on_close.clone())
-                                v.describe(0u8, "Close")
+                                v.describe(0u8, t.close_label)
                                 icon(mut v, "x", "xmark", 12.5, t.foreground)
                             }
                         }
@@ -169,12 +169,12 @@ priv fn sheet_panel<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, side: Si
         v.col("body", ui.Box { h: if vertical { .Fill } else { .Hug }, gap: 16.0 }) { mut v => body(mut v) }
         v.row("x_row", ui.Box { h: .Hug, justify: .End, pad: ui.Insets { top: 14.0, right: 16.0 } }) { mut v =>
             if t.appkit {
-                native_control(mut v, "close", "icon", "xmark", "关闭", false, .Fixed { pt: 26.0 }, 26.0, on_close.clone())
+                native_control(mut v, "close", "icon", "xmark", t.close_label, false, .Fixed { pt: 26.0 }, 26.0, on_close.clone())
             } else {
                 let xs = v.style(ui.Style { opacity: 0.72, hover_opacity: .Some(1.0), hover_bg: .Some(t.accent.scale_alpha(0.55)), corners: .Capsule })
                 v.row("close", ui.Box { style: xs, w: .Fixed { pt: 26.0 }, h: .Fixed { pt: 26.0 }, align: .Center, justify: .Center }) { mut v =>
                     v.on_click(on_close.clone())
-                    v.describe(0u8, "Close")
+                    v.describe(0u8, t.close_label)
                     icon(mut v, "x", "xmark", 12.5, t.foreground)
                 }
             }

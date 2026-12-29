@@ -131,16 +131,17 @@ pub fn parse_login_input(input: str) -> std.Result<LoginArgs, LoginInputError> {
 }
 
 /// 将登录输入校验错误转换为清晰的中文提示。
-pub fn login_error_text(err: LoginInputError) -> str {
+pub fn login_error_text(err: LoginInputError, locale: i18n.Locale) -> str {
+    let dc = i18n.catalog(locale).desktop_cli
     match err {
-        .Empty => "请输入「HTTPS 服务端地址 64位小写十六进制服务端公钥」（用空格分隔两个参数）"
-        .MissingPin => "缺少第二个参数：请在 HTTPS 地址后加空格并输入 64 位小写十六进制服务端公钥"
-        .ExtraArgs => "检测到多余参数：仅接受「HTTPS 地址」与「服务端公钥」两个空格分隔参数"
-        .BadUrlScheme => "服务端地址必须以 https:// 开头"
-        .BadUrlHost => "服务端 HTTPS 地址缺少有效主机名"
-        .BadUrlControl => "服务端地址包含无效控制字符"
-        .BadPinLength => "服务端公钥必须为固定 64 位小写十六进制字符"
-        .BadPinChar => "服务端公钥仅允许小写十六进制字符（0–9、a–f）"
+        .Empty => dc.login_err_empty
+        .MissingPin => dc.login_err_missing_pin
+        .ExtraArgs => dc.login_err_extra_args
+        .BadUrlScheme => dc.login_err_bad_scheme
+        .BadUrlHost => dc.login_err_bad_host
+        .BadUrlControl => dc.login_err_bad_control
+        .BadPinLength => dc.login_err_bad_pin_len
+        .BadPinChar => dc.login_err_bad_pin_char
     }
 }
 
@@ -199,17 +200,18 @@ pub fn parse_card(input: str) -> std.Result<PairCard, CardError> {
 }
 
 /// 将设备标识校验错误转换为清晰的中文提示。
-pub fn card_error_text(err: CardError) -> str {
+pub fn card_error_text(err: CardError, locale: i18n.Locale) -> str {
+    let dc = i18n.catalog(locale).desktop_cli
     match err {
-        .Empty => "请输入或粘贴对端设备标识（格式：td1.<64位小写十六进制公钥>.<短主机名>）"
-        .BadPrefix => "设备标识必须以 td1. 开头"
-        .BadKeyLength => "公钥段必须为固定 64 位小写十六进制字符"
-        .BadKeyChar => "公钥段仅允许小写十六进制字符（0–9、a–f）"
-        .MissingHost => "缺少主机名段，格式应为 td1.<公钥>.<短主机名>"
-        .HostTooLong => "短主机名长度不能超过 63 个字符"
-        .BadHostChar => "主机名仅允许 ASCII 字母、数字和连字符（-）"
-        .HostEdgeHyphen => "主机名不能以连字符（-）开头或结尾"
-        .HostNotShort => "仅允许短主机名，不能包含点号（.）或域名后缀"
+        .Empty => dc.card_err_empty
+        .BadPrefix => dc.card_err_bad_prefix
+        .BadKeyLength => dc.card_err_bad_key_len
+        .BadKeyChar => dc.card_err_bad_key_char
+        .MissingHost => dc.card_err_missing_host
+        .HostTooLong => dc.card_err_host_too_long
+        .BadHostChar => dc.card_err_bad_host_char
+        .HostEdgeHyphen => dc.card_err_host_edge_hyphen
+        .HostNotShort => dc.card_err_host_not_short
     }
 }
 
@@ -241,7 +243,7 @@ pub fn grouped_key_hex(key_hex: str) -> str {
 }
 
 /// 解析 `tandem list` 的多行输出（每行一张卡）。
-pub fn parse_card_list(stdout: str) -> std.Result<Vec<PairCard>, str> {
+pub fn parse_card_list(stdout: str, locale: i18n.Locale) -> std.Result<Vec<PairCard>, str> {
     let cards: Vec<PairCard> = []
     let lines = stdout.lines()
     for i in 0..lines.len() {
@@ -252,9 +254,9 @@ pub fn parse_card_list(stdout: str) -> std.Result<Vec<PairCard>, str> {
         match parse_card(line) {
             .Ok(card) => cards.push(move card)
             .Err(err) => {
-                let reason = card_error_text(err)
+                let reason = card_error_text(err, locale)
                 let line_no = i + 1u64
-                return .Err("同账号清单第 $line_no 行格式无效（$reason）")
+                return .Err(i18n.fmt2(i18n.catalog(locale).desktop_cli.detail_card_list_line_invalid, "line", "$line_no", "reason", reason))
             }
         }
     }

@@ -1,0 +1,65 @@
+namespace tandem
+
+priv fn resolve_cli_locale(
+    tandem_lang: Option<str>,
+    pref_text: Option<str>,
+    lc_all: Option<str>,
+    lc_messages: Option<str>,
+    language: Option<str>,
+    lang: Option<str>,
+) -> i18n.Locale {
+    if tandem_lang is .Some(v) {
+        if i18n.parse_locale(v) is .Some(loc) { return loc }
+    }
+    if pref_text is .Some(raw) {
+        let mode = i18n.parse_language_mode(raw)
+        if mode != .System { return i18n.resolve_locale(mode, .En) }
+    }
+    if lc_all is .Some(v) {
+        let trimmed = v.trim()
+        if !trimmed.is_empty() { return i18n.parse_preferred_locales(trimmed) }
+    }
+    if lc_messages is .Some(v) {
+        let trimmed = v.trim()
+        if !trimmed.is_empty() { return i18n.parse_preferred_locales(trimmed) }
+    }
+    if language is .Some(v) {
+        let trimmed = v.trim()
+        if !trimmed.is_empty() { return i18n.parse_preferred_locales(trimmed) }
+    }
+    if lang is .Some(v) {
+        let trimmed = v.trim()
+        if !trimmed.is_empty() { return i18n.parse_preferred_locales(trimmed) }
+    }
+    .En
+}
+
+pub fn env_locale() -> i18n.Locale needs { std.sys.Env } {
+    resolve_cli_locale(
+        std.sys.Env.var("TANDEM_LANG"),
+        .None,
+        std.sys.Env.var("LC_ALL"),
+        std.sys.Env.var("LC_MESSAGES"),
+        std.sys.Env.var("LANGUAGE"),
+        std.sys.Env.var("LANG"),
+    )
+}
+
+pub fn active_locale() -> i18n.Locale needs { std.sys.Env, std.sys.Fs } {
+    if std.sys.Env.var("TANDEM_LANG") is .Some(v) {
+        if i18n.parse_locale(v) is .Some(loc) { return loc }
+    }
+    let pref: Option<str> = if (try client_root()) is .Ok(root) {
+        let path = std.path.join_in(std.path.host_flavor(), root, "language")
+        try std.sys.Fs.read_text(path)
+    } else { .None }
+    if pref is .Some(raw) {
+        let mode = i18n.parse_language_mode(raw)
+        if mode != .System { return i18n.resolve_locale(mode, .En) }
+    }
+    env_locale()
+}
+
+pub fn cli_strings() -> i18n.CliStrings needs { std.sys.Env, std.sys.Fs } {
+    i18n.catalog(active_locale()).cli
+}

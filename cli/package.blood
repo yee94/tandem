@@ -1,7 +1,7 @@
 Package {
     name: "tandem"
     entry: "tandem.main"
-    deps: [Dep { name: "routes", caps: [] }, Dep { name: "record", caps: [] }, Dep { name: "transport", caps: [] }]
+    deps: [Dep { name: "i18n", caps: [] }, Dep { name: "routes", caps: [] }, Dep { name: "record", caps: [] }, Dep { name: "transport", caps: [] }]
     version: "0.3.0"
     ffi: Ffi {
         symbols: ["td_screen_open", "td_screen_pump", "td_screen_take", "td_screen_apply", "td_screen_resize", "td_screen_close",

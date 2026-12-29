@@ -101,14 +101,14 @@ test "one click opens the account desktop without a dialog, port or host setting
     assert s.remote_desktop.args == ["link","desktop",SAMPLE_PEER_CARD,"--no-udp","--attached"]
     link_output(mut s.remote_desktop,"waiting\nlan\nscreen\n")
     reduce(mut s,.OpenDesktop(peer.clone()),mut cmds)
-    assert s.remote_desktop.status == "远程桌面已连接"
+    assert s.remote_desktop.phase is .Connected
     reduce(mut s,.DisconnectDesktop,mut cmds)
     assert !s.remote_desktop.active
 }
 
 priv fn check_route_filters(rows: Vec<TrafficItem>) {
     let routes = ui.key("root").child("ws_root").child("ws_main").child("traffic").child("scroll").child("body").child("routes")
-    assert route_title("udp") == "UDP 直连"
+    assert route_title("udp", .Zh) == "UDP 直连" && route_title("udp", .En) == "UDP Direct"
     for width in [740.0f32,980.0f32] {
         let s = AppState { account: .Some("studio"), nav: .Traffic, pending: .None }
         s.traffic.rows = rows.clone()
@@ -130,7 +130,7 @@ priv fn check_route_filters(rows: Vec<TrafficItem>) {
             if route == "udp" { assert transfer_speed(filtered[0]) == "579 B/s" }
             let job = LinkJob {}
             link_output(mut job,"$route\n")
-            assert job.route == route_title(route)
+            assert job.route_key == route
         }
     }
 }
@@ -138,9 +138,9 @@ priv fn check_route_filters(rows: Vec<TrafficItem>) {
 test "desktop status handles split output and route changes" {
     let job = LinkJob {}
     link_output(mut job,"waiting\ndirect\nscr")
-    assert job.status == "正在连接桌面…" && job.route == "UDP 直连"
+    assert job.phase is .Connecting && job.route_key == "udp"
     link_output(mut job,"een\nrelay\n")
-    assert job.status == "远程桌面已连接" && job.route == "中继"
+    assert job.phase is .Connected && job.route_key == "relay"
 }
 
 test "UDP preference affects new jobs only and LAN remains available" {
@@ -152,7 +152,7 @@ test "UDP preference affects new jobs only and LAN remains available" {
     reduce(mut s, .OpenDesktop(peer.clone()), mut cmds)
     assert s.remote_desktop.args.contains("--no-udp")
     link_output(mut s.remote_desktop,"lan\nscreen\n")
-    assert s.remote_desktop.route == "内网直连"
+    assert s.remote_desktop.route_key == "lan"
     reduce(mut s, .ToggleUdp, mut cmds)
     assert s.remote_desktop.args.contains("--no-udp")
     reduce(mut s,.DisconnectDesktop,mut cmds)

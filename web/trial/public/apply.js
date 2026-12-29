@@ -1,12 +1,27 @@
 const byId = id => document.getElementById(id)
+const i18n = window.TandemI18n
+const t = (key, vars) => i18n.t(key, vars)
 const hex = bytes => Array.from(new Uint8Array(bytes), b => b.toString(16).padStart(2, '0')).join('')
 const statusText = byId('status')
 const line = byId('line')
 let pair
+let issuedName = ''
+let statusKey = ''
+
+function setStatus(key) {
+  statusKey = key
+  statusText.textContent = key ? t(key) : ''
+}
+
+function renderDynamic() {
+  if (issuedName) byId('name').textContent = t('issued.account', { name: issuedName })
+  byId('show').textContent = t(line.type === 'password' ? 'issued.show' : 'issued.hide')
+  statusText.textContent = statusKey ? t(statusKey) : ''
+}
 
 byId('apply').onclick = async () => {
   byId('apply').disabled = true
-  statusText.textContent = '正在申请…'
+  setStatus('status.applying')
   try {
     pair ??= await crypto.subtle.generateKey('Ed25519', true, ['sign', 'verify'])
     const key = hex(await crypto.subtle.exportKey('raw', pair.publicKey))
@@ -17,7 +32,7 @@ byId('apply').onclick = async () => {
     if (seed.length !== 64) throw new Error()
     const response = await fetch('/apply', { method: 'POST', body: `${key}:${signature}`, redirect: 'error', signal: AbortSignal.timeout(12000) })
     if (response.status === 429) {
-      statusText.textContent = '申请过于频繁，请一分钟后重试。'
+      setStatus('status.rateLimited')
       return
     }
     if (!response.ok) throw new Error()
@@ -25,13 +40,14 @@ byId('apply').onclick = async () => {
     if (!/^td-[0-9a-f]{20}$/.test(name) || !/^[0-9a-f]{64}$/.test(pin)) throw new Error()
     line.value = `${location.origin}/account ${pin} ${name} ${seed}`
     pair = undefined
-    byId('name').textContent = `账号 ${name}`
+    issuedName = name
+    byId('name').textContent = t('issued.account', { name })
     byId('welcome').hidden = true
     byId('issued').hidden = false
-    statusText.textContent = ''
+    setStatus('')
     byId('copy').focus()
   } catch (error) {
-    statusText.textContent = error.name === 'NotSupportedError' ? '请使用支持 Ed25519 的新版浏览器。' : '申请未完成，请检查网络后重试。'
+    setStatus(error.name === 'NotSupportedError' ? 'status.noEd25519' : 'status.failed')
   } finally {
     byId('apply').disabled = false
   }
@@ -39,22 +55,31 @@ byId('apply').onclick = async () => {
 byId('copy').onclick = async () => {
   try {
     await navigator.clipboard.writeText(line.value)
-    statusText.textContent = '已复制，请保存后再关闭页面。'
+    setStatus('status.copied')
   } catch {
-    statusText.textContent = '请点「显示」，选中完整内容并复制。'
+    setStatus('status.copyFallback')
   }
 }
 byId('show').onclick = () => {
   line.type = line.type === 'password' ? 'text' : 'password'
-  byId('show').textContent = line.type === 'password' ? '显示' : '隐藏'
+  byId('show').textContent = t(line.type === 'password' ? 'issued.show' : 'issued.hide')
   if (line.type === 'text') line.select()
 }
 window.addEventListener('pagehide', () => {
   line.value = ''
   line.type = 'password'
-  byId('show').textContent = '显示'
+  issuedName = ''
+  byId('name').textContent = ''
+  byId('show').textContent = t('issued.show')
   pair = undefined
   byId('issued').hidden = true
   byId('welcome').hidden = false
-  statusText.textContent = ''
+  setStatus('')
 })
+
+byId('lang').addEventListener('change', event => {
+  i18n.setMode(event.target.value)
+})
+i18n.onChange(renderDynamic)
+i18n.apply()
+renderDynamic()

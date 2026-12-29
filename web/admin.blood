@@ -28,17 +28,46 @@ priv fn authorized() -> bool needs { std.sys.Fs, std.sys.Env } {
     diff == 0
 }
 
-priv fn handle() -> (str, str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
-    if !authorized() { return ("401 Unauthorized", "管理码无效，请在服务器上重新查看。") }
+priv fn negotiate_locale(header_lang: Option<str>, accept_lang: Option<str>) -> i18n.Locale {
+    if header_lang is .Some(raw) {
+        if i18n.parse_locale(raw) is .Some(loc) { return loc }
+    }
+    if accept_lang is .Some(raw) {
+        let trimmed = raw.trim()
+        if !trimmed.is_empty() { return i18n.parse_preferred_locales(trimmed) }
+    }
+    .En
+}
+
+priv fn request_locale() -> i18n.Locale needs { std.sys.Env } {
+    negotiate_locale(
+        std.sys.Env.var("HTTP_X_TANDEM_LANG"),
+        std.sys.Env.var("HTTP_ACCEPT_LANGUAGE"),
+    )
+}
+
+priv fn child_env(locale: i18n.Locale) -> Vec<str> needs { std.sys.Env } {
+    let env = Vec.new<str>()
+    for (k, v) in std.sys.Env.vars() {
+        if k != "TANDEM_LANG" { env.push("$k=$v") }
+    }
+    env.push("TANDEM_LANG=${i18n.locale_code(locale)}")
+    move env
+}
+
+priv fn handle(locale: i18n.Locale) -> (str, str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
+    let t = i18n.catalog(locale).web_admin
+    if !authorized() { return ("401 Unauthorized", t.unauthorized.clone()) }
     let size = std.num.parse_u64(std.sys.Env.var("CONTENT_LENGTH") ?? "") ?? 0
-    if size == 0 || size > 512 { return ("400 Bad Request", "请求长度无效。") }
+    if size == 0 || size > 512 { return ("400 Bad Request", t.invalid_length.clone()) }
     let data = std.sys.Stdio.read_all_bytes(512)?
-    let .Some(args) = command(data.to_str() ?? "") else { return ("400 Bad Request", "不支持此操作。") }
+    let .Some(args) = command(data.to_str() ?? "") else { return ("400 Bad Request", t.unsupported_action.clone()) }
     if !std.sys.Fs.exists("/data/identity")? || !std.sys.Fs.exists("/data/accounts")? {
-        return ("503 Service Unavailable", "未找到已初始化的 Relay 数据卷。")
+        return ("503 Service Unavailable", t.missing_data_volume.clone())
     }
     let cmd = std.sys.command("/usr/local/bin/tandem")
     cmd.args = move args
+    cmd.env = .Some(child_env(locale))
     cmd.timeout_ns = 5_000_000_000u64
     let result = std.sys.Process.run_status(cmd)?
     if result.status == (.Code { code: 0u8 }) { return ("200 OK", result.stdout.trim()) }
@@ -47,7 +76,8 @@ priv fn handle() -> (str, str) needs { std.sys.Fs, std.sys.Env, std.sys.Process,
 
 pub fn main() -> u8 {
     provide { std.sys.Host } {
-        let (status, body) = handle() ?? ("500 Internal Server Error", "无法读取 Relay 数据，请检查服务日志。")
+        let locale = request_locale()
+        let (status, body) = handle(locale) ?? ("500 Internal Server Error", i18n.catalog(locale).web_admin.internal_error.clone())
         let sent = try std.sys.Stdio.write_out("Status: $status\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n$body")
         if sent.is_ok() { 0 } else { 1 }
     }
@@ -60,5 +90,37 @@ test "admin only forwards exact argument arrays" {
     assert command("add\tstudio\tcard") == .Some(["server", "add", "studio", "card"])
     for bad in ["rpc", "init\thttp://localhost", "remove\ta", "add\ta\tb\tc", "list\n", "init\0"] {
         assert command(bad).is_none()
+    }
+}
+
+test "admin negotiates locale from X-Tandem-Lang and Accept-Language across all 5 locales" {
+    assert negotiate_locale(.Some("en"), .Some("zh-CN")) == .En
+    assert negotiate_locale(.Some("zh-CN"), .Some("en-US")) == .Zh
+    assert negotiate_locale(.Some("ja"), .Some("fr")) == .Ja
+    assert negotiate_locale(.Some("ko-KR"), .Some("en")) == .Ko
+    assert negotiate_locale(.Some("fr-FR"), .Some("ja")) == .Fr
+    assert negotiate_locale(.Some("invalid"), .Some("ja-JP,ja;q=0.9,en;q=0.8")) == .Ja
+    assert negotiate_locale(.None, .Some("de-DE,fr-FR;q=0.8,zh-CN;q=0.6")) == .Fr
+    assert negotiate_locale(.None, .Some("ko;q=0.9,en;q=0.5")) == .Ko
+    assert negotiate_locale(.None, .Some("zh-Hans,en;q=0.7")) == .Zh
+    assert negotiate_locale(.None, .Some("de-DE,es-ES;q=0.8")) == .En
+    assert negotiate_locale(.None, .None) == .En
+    for loc in i18n.ALL_LOCALES {
+        let t = i18n.catalog(loc).web_admin
+        assert !t.unauthorized.is_empty()
+        assert !t.invalid_length.is_empty()
+        assert !t.unsupported_action.is_empty()
+        assert !t.missing_data_volume.is_empty()
+        assert !t.internal_error.is_empty()
+    }
+}
+
+test "admin child_env sets TANDEM_LANG and preserves TANDEM_SERVER_DIR" {
+    let map = std.sys.EnvMap.from([("TANDEM_SERVER_DIR", "/data"), ("TANDEM_LANG", "zh")])?
+    provide { std.sys.Env.Fixed(move map) } {
+        let env = child_env(.Fr)
+        assert env.contains("TANDEM_SERVER_DIR=/data")
+        assert env.contains("TANDEM_LANG=fr")
+        assert !env.contains("TANDEM_LANG=zh")
     }
 }

@@ -9,5 +9,6 @@
   <key>CFBundleVersion</key><string>1</string>
   <key>CFBundleShortVersionString</key><string>0.4.5</string>
   <key>LSMinimumSystemVersion</key><string>27.0</string>
+  <key>CFBundleLocalizations</key><array><string>en</string><string>zh_CN</string><string>ja</string><string>ko</string><string>fr</string></array>
   <key>NSHighResolutionCapable</key><true/>
 </dict></plist>

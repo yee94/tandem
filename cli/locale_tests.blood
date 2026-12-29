@@ -1,0 +1,94 @@
+namespace tandem
+
+test "CLI resolves locale from TANDEM_LANG, preference file, POSIX env, and falls back to English" {
+    assert resolve_cli_locale(.Some("zh"), .Some("ja"), .Some("fr_FR.UTF-8"), .None, .None, .None) == .Zh
+    assert resolve_cli_locale(.Some("ja-JP"), .None, .None, .None, .None, .Some("ko_KR.UTF-8")) == .Ja
+    assert resolve_cli_locale(.Some("invalid"), .Some("ko\n"), .Some("en_US.UTF-8"), .None, .None, .None) == .Ko
+    assert resolve_cli_locale(.None, .Some("system"), .Some("fr_FR.UTF-8"), .None, .None, .Some("zh_CN.UTF-8")) == .Fr
+    assert resolve_cli_locale(.None, .Some("system"), .Some(""), .Some("ja_JP.UTF-8"), .None, .Some("en_US.UTF-8")) == .Ja
+    assert resolve_cli_locale(.None, .None, .None, .None, .Some("de:ko:en"), .Some("zh_CN.UTF-8")) == .Ko
+    assert resolve_cli_locale(.None, .None, .None, .None, .None, .Some("zh_CN.UTF-8")) == .Zh
+    assert resolve_cli_locale(.None, .None, .Some("C"), .None, .None, .Some("zh_CN.UTF-8")) == .En
+    assert resolve_cli_locale(.None, .None, .None, .None, .None, .Some("de_DE.UTF-8")) == .En
+    assert resolve_cli_locale(.None, .None, .None, .None, .None, .None) == .En
+}
+
+test "CLI active_locale and env_locale honor TANDEM_LANG and ~/.tandem/language" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("tdlocale")?
+        defer tmp.close_quiet()
+        let home = tmp.path()
+        let root = std.path.join_in(std.path.host_flavor(), home, ".tandem")
+        std.sys.Fs.make_dir_all(root)?
+        let pref = std.path.join_in(std.path.host_flavor(), root, "language")
+        std.sys.write_text(pref, "ja\n")?
+
+        let home_key = if std.os.windows() { "LOCALAPPDATA" } else { "HOME" }
+
+        let env_override = std.sys.EnvMap.from([(home_key.clone(), home.clone()), ("TANDEM_LANG", "fr"), ("LANG", "zh_CN.UTF-8")])?
+        provide { std.sys.Env.Fixed(move env_override) } {
+            assert active_locale() == .Fr
+            assert env_locale() == .Fr
+        }
+
+        let file_pref = std.sys.EnvMap.from([(home_key.clone(), home.clone()), ("LANG", "en_US.UTF-8")])?
+        provide { std.sys.Env.Fixed(move file_pref) } {
+            assert active_locale() == .Ja
+            assert env_locale() == .En
+        }
+
+        std.sys.write_text(pref, "system\n")?
+        let sys_fallback = std.sys.EnvMap.from([(home_key.clone(), home.clone()), ("LANG", "ko_KR.UTF-8")])?
+        provide { std.sys.Env.Fixed(move sys_fallback) } {
+            assert active_locale() == .Ko
+            assert env_locale() == .Ko
+        }
+
+        let unknown_fallback = std.sys.EnvMap.from([(home_key, home), ("LANG", "POSIX")])?
+        provide { std.sys.Env.Fixed(move unknown_fallback) } {
+            assert active_locale() == .En
+            assert env_locale() == .En
+        }
+    }
+}
+
+test "CLI localized errors match catalog across en, zh, ja, ko, and fr" {
+    provide { Sodium } {
+        assert Sodium.init() >= 0
+        for loc in i18n.ALL_LOCALES {
+            let expected = i18n.catalog(loc).cli
+            let .Err(domain_err) = change_domains_in([], ["domain", "edit"], loc) else { assert false; return }
+            assert domain_err == expected.domain_bad_args
+
+            let req = RpcRequest { jsonrpc: "2.0", id: "1", method: "unknown.method", params: "{}" }
+            let .Err(rpc_err) = rpc_action_in(req, loc) else { assert false; return }
+            assert rpc_err.code == -32601 && rpc_err.message == expected.rpc_method_not_found
+        }
+    }
+}
+
+test "RPC dispatch reflects TANDEM_LANG for error messages and rpc.info hint" {
+    if std.os.windows() { return }
+    provide { std.sys.Host, Windows, Sodium } {
+        let tmp = std.r#test.TempDir.with_prefix("tdrpci18n")?
+        defer tmp.close_quiet()
+        let root = tmp.path()
+        std.sys.write_text("$root/login", "session")?
+        let session = RpcSession { root: root.clone(), login: std.sys.Fs.stat("$root/login")? }
+        let info_req = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"rpc.info\"}"
+
+        for loc in i18n.ALL_LOCALES {
+            let expected = i18n.catalog(loc).cli
+            let env_map = std.sys.EnvMap.from([("TANDEM_LANG", i18n.locale_code(loc))])?
+            provide { std.sys.Env.Fixed(move env_map) } {
+                let .Ok(info_reply) = try std.json.decode<RpcReply>(rpc_dispatch(session, info_req)) else { assert false; return }
+                let .Ok(info) = try std.json.decode<RpcInfo>(info_reply.result) else { assert false; return }
+                assert info.hint == expected.rpc_info_hint
+
+                let .Ok(bad_json) = try std.json.decode<RpcReply>(rpc_dispatch(session, "{")) else { assert false; return }
+                let .Some(err) = bad_json.error else { assert false; return }
+                assert err.code == -32700 && err.message == expected.rpc_invalid_json
+            }
+        }
+    }
+}

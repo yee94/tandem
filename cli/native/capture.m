@@ -18,6 +18,7 @@
 #import <stdlib.h>
 #import <string.h>
 #import <unistd.h>
+#import "locale.h"
 
 static const size_t TANDEM_RD_MAX_JPEG_BYTES = 512 * 1024;
 static const size_t TANDEM_RD_MAX_VIDEO_FRAME_BYTES = 1024 * 1024;
@@ -119,11 +120,6 @@ static void tandem_rd_run_on_main_sync(dispatch_block_t block) {
     }
 }
 
-static BOOL tandem_rd_prefer_zh_locale(void) {
-    NSString *lang = [NSLocale preferredLanguages].firstObject;
-    return lang && [lang hasPrefix:@"zh"];
-}
-
 // ---- Local privacy curtain (excluded from ScreenCaptureKit) ----
 
 static const NSTimeInterval TANDEM_RD_LOCAL_ESCAPE_INTERVAL = 1.5;
@@ -191,7 +187,7 @@ static NSString *tandem_rd_curtain_exit_icon_svg(void) {
     NSImageView *_exitIconView;
     NSTextField *_exitLabel;
     NSTextField *_shortcutLabel;
-    BOOL _zh;
+    const TandemRdStrings *_str;
     BOOL _hovered;
     BOOL _escArmed;
     NSLock *_rectLock;
@@ -284,7 +280,7 @@ static NSString *tandem_rd_curtain_exit_icon_svg(void) {
     self = [super init];
     if (!self) return nil;
 
-    _zh = tandem_rd_prefer_zh_locale();
+    _str = tandem_rd_strings(tandem_rd_resolve_locale());
     _rectLock = [[NSLock alloc] init];
     CGFloat w = size.width > 100 ? size.width : 1280;
     CGFloat h = size.height > 100 ? size.height : 760;
@@ -340,7 +336,7 @@ static NSString *tandem_rd_curtain_exit_icon_svg(void) {
     _pulseLayer.opacity = 0;
     [_stageView.layer addSublayer:_pulseLayer];
 
-    _titleLabel = [NSTextField labelWithString:_zh ? @"远程控制中" : @"Remote control is active"];
+    _titleLabel = [NSTextField labelWithString:td_ns(_str->curtain_title)];
     _titleLabel.font = [NSFont systemFontOfSize:20.0 weight:NSFontWeightMedium];
     _titleLabel.textColor = [NSColor colorWithSRGBRed:0.953 green:0.945 blue:0.925 alpha:1.0];
     _titleLabel.alignment = NSTextAlignmentCenter;
@@ -366,14 +362,14 @@ static NSString *tandem_rd_curtain_exit_icon_svg(void) {
     _exitIconView.imageScaling = NSImageScaleProportionallyUpOrDown;
     [_exitPill addSubview:_exitIconView];
 
-    _exitLabel = [NSTextField labelWithString:_zh ? @"退出远程控制" : @"Disconnect"];
+    _exitLabel = [NSTextField labelWithString:td_ns(_str->curtain_exit)];
     _exitLabel.font = [NSFont systemFontOfSize:13.5 weight:NSFontWeightSemibold];
     _exitLabel.textColor = [NSColor colorWithSRGBRed:0.078 green:0.082 blue:0.094 alpha:1.0];
     [_exitLabel sizeToFit];
     [_exitPill addSubview:_exitLabel];
 
     // Quiet shortcut footnote
-    _shortcutLabel = [NSTextField labelWithString:_zh ? @"连按两次 Esc 或按 ⌃⌥Esc" : @"Press Esc twice or ⌃⌥Esc"];
+    _shortcutLabel = [NSTextField labelWithString:td_ns(_str->curtain_shortcut)];
     _shortcutLabel.font = [NSFont systemFontOfSize:12.0 weight:NSFontWeightRegular];
     _shortcutLabel.textColor = _subtitleLabel.textColor;
     _shortcutLabel.alignment = NSTextAlignmentCenter;
@@ -412,7 +408,7 @@ static NSString *tandem_rd_curtain_exit_icon_svg(void) {
     CGFloat heroW = TANDEM_RD_SCENE_SIZE.width * scale;
 
     CGFloat titleH = 26.0;
-    CGFloat subtitleMaxW = fmin(460.0, w - 32.0);
+    CGFloat subtitleMaxW = fmin(540.0, w - 32.0);
     CGFloat subtitleH = 22.0;
 
     [_exitLabel sizeToFit];
@@ -484,15 +480,13 @@ static NSString *tandem_rd_curtain_exit_icon_svg(void) {
 
 - (void)resetHint {
     _escArmed = NO;
-    _subtitleLabel.stringValue = _zh ? @"此画面仅本机可见" : @"This screen is visible only on this Mac";
+    _subtitleLabel.stringValue = td_ns(_str->curtain_hint_local);
     _subtitleLabel.textColor = [NSColor colorWithSRGBRed:0.553 green:0.569 blue:0.604 alpha:1.0];
 }
 
 - (void)showPromptHint {
     if (_escArmed) return;
-    _subtitleLabel.stringValue = _zh
-        ? @"点击下方按钮即可收回控制权"
-        : @"Click Disconnect to regain control";
+    _subtitleLabel.stringValue = td_ns(_str->curtain_hint_prompt);
     _subtitleLabel.textColor = [NSColor colorWithSRGBRed:0.80 green:0.79 blue:0.76 alpha:1.0];
 }
 
@@ -500,9 +494,7 @@ static NSString *tandem_rd_curtain_exit_icon_svg(void) {
     _escArmed = YES;
     [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(resetHint) object:nil];
     [self performSelector:@selector(resetHint) withObject:nil afterDelay:TANDEM_RD_LOCAL_ESCAPE_INTERVAL];
-    _subtitleLabel.stringValue = _zh
-        ? @"再按一次 Esc 即可退出"
-        : @"Press Esc again to disconnect";
+    _subtitleLabel.stringValue = td_ns(_str->curtain_hint_esc_armed);
     _subtitleLabel.textColor = [NSColor colorWithSRGBRed:0.961 green:0.725 blue:0.443 alpha:1.0];
 }
 

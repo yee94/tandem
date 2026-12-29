@@ -15,9 +15,9 @@ try {
     & "$VcpkgRoot/vcpkg.exe" install "libsodium:$triplet"
     New-Item cli/native -ItemType Directory -Force | Out-Null
     Copy-Item "$VcpkgRoot/installed/$triplet/lib/libsodium.lib" cli/native/ -Force
-    blood check cli desktop routes
-    blood lint cli desktop routes
-    blood test --release cli desktop routes transport
+    blood check cli desktop i18n routes
+    blood lint cli desktop i18n routes
+    blood test --release cli desktop i18n routes transport
 
     $stage = New-Item "build/win-$([guid]::NewGuid())" -ItemType Directory -Force
     $bundle = New-Item "$stage/Tandem" -ItemType Directory

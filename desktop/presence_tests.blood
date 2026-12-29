@@ -71,7 +71,7 @@ test "directory membership alone cannot turn the device dot green" {
     assert availability(s,peer) is .Offline && s.presence.samples.len() == 1
     observe_peer(mut s.presence,peer.raw,"",3)
     assert availability(s,peer) is .Unknown
-    s.remote_desktop = LinkJob { active: true, peer: peer.raw.clone(), status: "远程桌面已连接" }
+    s.remote_desktop = LinkJob { active: true, peer: peer.raw.clone(), phase: .Connected }
     assert availability(s,peer) is .Online
     s.peers = []
     assert availability(s,peer) is .Unknown

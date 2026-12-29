@@ -23,7 +23,7 @@ priv fn availability(s: AppState, card: PairCard) -> Availability {
     if s.account.is_none() { return .Offline }
     if is_local_card(s.identity,card.raw) { return s.presence.local }
     if !has_account_device(s.peers,card.raw) { return .Unknown }
-    if s.remote_desktop.active && s.remote_desktop.peer == card.raw && s.remote_desktop.status == "远程桌面已连接" { return .Online }
+    if s.remote_desktop.active && s.remote_desktop.peer == card.raw && s.remote_desktop.phase is .Connected { return .Online }
     for sample in s.presence.samples {
         if sample.peer == card.raw { return sample.state }
     }
@@ -48,7 +48,7 @@ priv fn observe_peer(mut p: Presence, peer: str, reply: str, now: u64) {
 
 // At most one short-lived handshake at a time. Never infer presence from
 // directory membership, an assigned alias or a local listening port.
-priv fn sync_presence(move current: Option<std.sys.IoChild>, mut s: AppState, local: bool, mut changed: bool) -> Option<std.sys.IoChild> from {} needs { std.sys.Process } {
+priv fn sync_presence(move current: Option<std.sys.IoChild>, mut s: AppState, local: bool, mut changed: bool) -> Option<std.sys.IoChild> from {} needs { std.sys.Process, std.sys.Env } {
     let now = std.perf.now_ns()
     let status: Availability = if local { .Online } else if s.account.is_none() { .Offline } else { .Unknown }
     if status != s.presence.local { s.presence.local = status; changed = true }
@@ -90,6 +90,7 @@ priv fn sync_presence(move current: Option<std.sys.IoChild>, mut s: AppState, lo
     if selected.is_empty() { return .None }
     let cmd = std.sys.command(path)
     cmd.args = ["link","presence",selected.clone(),"--no-udp"]
+    cmd.env = cli_env_with_lang(s.locale)
     let opts = std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .Null, own_group: true, reset_sigpipe: true }
     let spawned: std.Result<std.sys.IoChild,std.sys.IoError> = try std.sys.spawn_io(cmd,opts)
     if move spawned is .Ok(child) {

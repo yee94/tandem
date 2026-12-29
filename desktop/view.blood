@@ -14,12 +14,14 @@ priv struct SemanticColors {
 }
 
 /// 以海蓝标识操作，青绿仅用于核验结果。底色同时供无玻璃的窗口使用。
-priv fn tandem_theme(theme: ui.tokens.Theme) -> shadcn.Theme {
+priv fn tandem_theme(theme: ui.tokens.Theme, locale: i18n.Locale) -> shadcn.Theme {
     let dark = theme is .Dark
     let base = shadcn.theme(.Zinc, dark)
+    let close_label = i18n.catalog(locale).common.close
     if dark {
         let primary = ui.Color.from_rgb(0x49a7ffu32, 1.0)
         shadcn.Theme {
+            close_label
             radius: 22.0
             background: ui.Color.from_rgb(0x010203u32, 1.0)
             foreground: ui.Color.from_rgb(0xeff2f6u32, 1.0)
@@ -49,6 +51,7 @@ priv fn tandem_theme(theme: ui.tokens.Theme) -> shadcn.Theme {
     } else {
         let primary = ui.Color.from_rgb(0x0065c9u32, 1.0)
         shadcn.Theme {
+            close_label
             radius: 22.0
             background: ui.Color.from_rgb(0xddeefcu32, 1.0)
             foreground: ui.Color.from_rgb(0x0b223cu32, 1.0)
@@ -230,8 +233,17 @@ priv fn draw_hero_artwork(s: AppState, key: str, max_w: f32, mut v: ui.View<Msg>
     }
 }
 
+priv fn is_not_logged_in_error(err: str) -> bool {
+    if err.contains("not logged in") { return true }
+    for loc in i18n.ALL_LOCALES {
+        if err.contains(i18n.catalog(loc).cli.login_required) { return true }
+    }
+    false
+}
+
 /// 顶部柔和反馈条（无硬边框，仅在执行中或有消息时出现）。
 priv fn draw_feedback_strip(s: AppState, t: shadcn.Theme, sc: SemanticColors, mut v: ui.View<Msg>) {
+    let cat = i18n.catalog(s.locale)
     if !s.busy_label.is_empty() {
         let busy_st = v.style(ui.Style {
             bg: .Some(sc.accent_soft)
@@ -283,7 +295,7 @@ priv fn draw_feedback_strip(s: AppState, t: shadcn.Theme, sc: SemanticColors, mu
             shadcn.button(
                 mut v,
                 "notice_close",
-                "关闭提示",
+                cat.common.close_notice,
                 shadcn.ButtonProps { variant: .Ghost, size: .IconXs, icon: "xmark" },
                 t,
                 .DismissNotice,
@@ -293,10 +305,11 @@ priv fn draw_feedback_strip(s: AppState, t: shadcn.Theme, sc: SemanticColors, mu
 }
 
 priv fn draw_theme_button(s: AppState, t: shadcn.Theme, mut v: ui.View<Msg>) {
+    let nav = i18n.catalog(s.locale).nav
     let (label, icon) = match s.theme_mode {
-        .System => ("外观：跟随系统", "circle.lefthalf.filled")
-        .Light => ("外观：浅色", "sun.max")
-        .Dark => ("外观：深色", "moon")
+        .System => (nav.appearance_system_tip, "circle.lefthalf.filled")
+        .Light => (nav.appearance_light_tip, "sun.max")
+        .Dark => (nav.appearance_dark_tip, "moon")
     }
     if t.appkit {
         shadcn.native_control(mut v, "theme_btn", "icon", icon, label, false, .Fixed { pt: 30.0 }, 30.0, .ToggleTheme)
@@ -314,6 +327,7 @@ priv fn draw_theme_button(s: AppState, t: shadcn.Theme, mut v: ui.View<Msg>) {
 
 /// 左侧避让窗口控制，右侧把刷新和外观切换收进同一块玻璃。
 priv fn draw_logged_out_topbar(s: AppState, t: shadcn.Theme, mut v: ui.View<Msg>) {
+    let cat = i18n.catalog(s.locale)
     let bar_st = v.style(ui.Style {
         pad: ui.Insets { left: 92.0, right: 18.0, top: 0.0, bottom: 0.0 }
     })
@@ -327,7 +341,7 @@ priv fn draw_logged_out_topbar(s: AppState, t: shadcn.Theme, mut v: ui.View<Msg>
             shadcn.button(
                 mut v,
                 "lo_refresh_btn",
-                "刷新",
+                cat.common.refresh,
                 shadcn.ButtonProps { variant: .Ghost, size: .IconSm, icon: "arrow.clockwise" },
                 t,
                 .RefreshAll,
@@ -339,6 +353,8 @@ priv fn draw_logged_out_topbar(s: AppState, t: shadcn.Theme, mut v: ui.View<Msg>
 
 /// 未登录首屏以设备和登录框为中心，本机设备标识作为辅助操作。
 priv fn draw_logged_out_screen(s: AppState, t: shadcn.Theme, sc: SemanticColors, mut v: ui.View<Msg>) {
+    let cat = i18n.catalog(s.locale)
+    let auth = cat.auth
     v.col("lo_layout", ui.Box.fill()) { mut v =>
         draw_logged_out_topbar(s, t, mut v)
 
@@ -356,12 +372,12 @@ priv fn draw_logged_out_screen(s: AppState, t: shadcn.Theme, sc: SemanticColors,
                         font: ui.Font.aligned(31.0, ui.FACE_SEMIBOLD, .Center)
                         color: .Some(t.foreground)
                     })
-                    v.text_box("lo_title", "连接你的设备", .Fill, .Hug, h_st)
+                    v.text_box("lo_title", auth.hero_title, .Fill, .Hug, h_st)
                 }
 
                 // 2. 一体化低对比度登录输入条（粘贴与登录内嵌右侧，消除一排等高按钮框）
                 v.col("lo_login_zone", ui.Box { w: .Fill, h: .Hug, gap: 10.0 }) { mut v =>
-                    if s.account_error is .Some(err) && !err.contains("请先登录账号") && !err.contains("not logged in") {
+                    if s.account_error is .Some(err) && !is_not_logged_in_error(err) {
                         let ae_st = v.style(ui.Style {
                             bg: .Some(sc.danger_soft)
                             radius: 10.0
@@ -399,11 +415,11 @@ priv fn draw_logged_out_screen(s: AppState, t: shadcn.Theme, sc: SemanticColors,
                                 font
                             })
                             if t.appkit {
-                                shadcn.native_control(mut v, "login_args_input", "secure", if is_invalid { "invalid" } else { "" }, "粘贴账号登录信息", false, .Fill, 36.0, .LoginInputChanged { change: ui.FieldChange { operation: .Select, selection: s.login_input.selection } })
+                                shadcn.native_control(mut v, "login_args_input", "secure", if is_invalid { "invalid" } else { "" }, auth.login_placeholder, false, .Fill, 36.0, .LoginInputChanged { change: ui.FieldChange { operation: .Select, selection: s.login_input.selection } })
                             } else {
                                 v.text_field(
                                     "login_args_input",
-                                    "粘贴账号登录信息",
+                                    auth.login_placeholder,
                                     s.login_input,
                                     ui.FieldSpec { w: .Fill, h: .Fixed { pt: 36.0 }, font: .Some(font), style: fst },
                                     |move c| Msg.LoginInputChanged { change: move c },
@@ -414,7 +430,7 @@ priv fn draw_logged_out_screen(s: AppState, t: shadcn.Theme, sc: SemanticColors,
                             shadcn.button(
                                 mut v,
                                 "clear_login_btn",
-                                "清空输入",
+                                cat.common.clear_input,
                                 shadcn.ButtonProps { variant: .Ghost, size: .IconXs, icon: "xmark" },
                                 t,
                                 .ClearLoginInput,
@@ -423,7 +439,7 @@ priv fn draw_logged_out_screen(s: AppState, t: shadcn.Theme, sc: SemanticColors,
                         shadcn.button(
                             mut v,
                             "paste_login_btn",
-                            "粘贴",
+                            cat.common.paste,
                             shadcn.ButtonProps { variant: .Ghost, size: .Sm, icon: "doc.on.clipboard" },
                             t,
                             .PasteLoginFromClipboard,
@@ -431,7 +447,7 @@ priv fn draw_logged_out_screen(s: AppState, t: shadcn.Theme, sc: SemanticColors,
                         shadcn.button(
                             mut v,
                             "submit_login_btn",
-                            "登录",
+                            auth.login_button,
                             shadcn.ButtonProps {
                                 variant: .Default
                                 size: .Lg
@@ -455,7 +471,7 @@ priv fn draw_logged_out_screen(s: AppState, t: shadcn.Theme, sc: SemanticColors,
                                 v.row("lo_ok_l", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
                                     glyph(mut v, "ok_ic", 15.0, marks(s).check)
                                     let url_st = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_MONO), color: .Some(t.foreground) })
-                                    let title = if s.credential.is_empty() { args.url.clone() } else { "${s.credential.split(" ")[2]} · ${args.url} · 密钥已隐藏" }
+                                    let title = if s.credential.is_empty() { args.url.clone() } else { i18n.fmt2(auth.login_preview_secret_hidden, "account", s.credential.split(" ")[2], "url", args.url) }
                                     v.text_box("ok_url", title, .Fill, .Hug, url_st)
                                 }
                                 let pin_st = v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_MONO), color: .Some(sc.teal) })
@@ -473,15 +489,15 @@ priv fn draw_logged_out_screen(s: AppState, t: shadcn.Theme, sc: SemanticColors,
                                 v.row("lo_login_err", ui.Box { h: .Hug, gap: 8.0, align: .Center, style: err_st }) { mut v =>
                                     shadcn.icon(mut v, "err_ic", "exclamationmark.circle.fill", 13.5, t.destructive)
                                     let txt_st = v.style(ui.Style { font: t.font(12.0, ui.FACE_MEDIUM), color: .Some(t.destructive) })
-                                    v.text_box("err_txt", login_error_text(err), .Fill, .Hug, txt_st)
+                                    v.text_box("err_txt", login_error_text(err, s.locale), .Fill, .Hug, txt_st)
                                 }
                             }
                         }
                     }
                     v.row("login_help", ui.Box { h: .Hug, justify: .Center, align: .Center, gap: 12.0 }) { mut v =>
-                        trial_button(mut v, t)
-                        help_link(mut v, "how", "如何获取登录信息", t, .JoinHelp)
-                        help_link(mut v, "host", "自己部署", t, .SelfHost)
+                        trial_button(mut v, s.locale, t)
+                        help_link(mut v, "how", auth.how_to_get_login, t, .JoinHelp)
+                        help_link(mut v, "host", auth.self_host, t, .SelfHost)
                     }
                 }
 
@@ -489,7 +505,7 @@ priv fn draw_logged_out_screen(s: AppState, t: shadcn.Theme, sc: SemanticColors,
                     font: ui.Font.aligned(12.0, ui.FACE_REGULAR, .Center)
                     color: .Some(t.muted_foreground)
                 })
-                v.text_box("account_scope", "登录后，同账号设备可访问本机所有回环 TCP 服务。请只在可信设备上登录。", .Fill, .Hug, scope_st)
+                v.text_box("account_scope", auth.account_scope_notice, .Fill, .Hug, scope_st)
                 // 3. 单行极简本机设备标识条（无横线、无外框、无嵌套卡片）
                 let strip_st = v.style(ui.Style {
                     pad: ui.Insets.xy(18.0, 0.0)
@@ -503,7 +519,7 @@ priv fn draw_logged_out_screen(s: AppState, t: shadcn.Theme, sc: SemanticColors,
                             v.text_box("lo_fp_val", short_fingerprint(card.key_hex), .Fill, .Hug, fp_st)
                         }
                         v.row("lo_id_ops", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 2.0 }) { mut v =>
-                            let copy_lbl = if s.copied_recently { "已复制" } else { "复制" }
+                            let copy_lbl = if s.copied_recently { cat.common.copied } else { cat.common.copy }
                             let copy_ic = if s.copied_recently { "checkmark" } else { "doc.on.clipboard" }
                             shadcn.button(
                                 mut v,
@@ -516,7 +532,7 @@ priv fn draw_logged_out_screen(s: AppState, t: shadcn.Theme, sc: SemanticColors,
                             shadcn.button(
                                 mut v,
                                 "lo_id_detail_btn",
-                                "查看",
+                                cat.common.view,
                                 shadcn.ButtonProps { variant: .Ghost, size: .Xs, icon: "eye" },
                                 t,
                                 .OpenIdentityDetail,
@@ -537,7 +553,7 @@ priv fn draw_logged_out_screen(s: AppState, t: shadcn.Theme, sc: SemanticColors,
                     }
                 } else {
                     v.row("lo_id_wait_row", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .Center, style: strip_st }) { mut v =>
-                        shadcn.text(mut v, "lo_id_wait", "正在读取本机设备标识…", t, 12.0, ui.FACE_REGULAR, t.muted_foreground)
+                        shadcn.text(mut v, "lo_id_wait", cat.identity.loading, t, 12.0, ui.FACE_REGULAR, t.muted_foreground)
                     }
                 }
             }
@@ -547,6 +563,7 @@ priv fn draw_logged_out_screen(s: AppState, t: shadcn.Theme, sc: SemanticColors,
 
 /// 悬浮边栏，顶部留出 macOS 窗口控制区域。
 priv fn draw_workspace_sidebar(s: AppState, t: shadcn.Theme, mut v: ui.View<Msg>) {
+    let nav = i18n.catalog(s.locale).nav
     let side_st = v.style(ui.Style {
         bg: .Some(t.sidebar)
         color: .Some(t.sidebar_foreground)
@@ -575,13 +592,14 @@ priv fn draw_workspace_sidebar(s: AppState, t: shadcn.Theme, mut v: ui.View<Msg>
                 let peer_badge = if s.peers.is_empty() { "" } else { "${s.peers.len()}" }
                 if t.appkit {
                     let index = match s.nav { .Devices => "0", .Domains => "1", .Traffic => "2", .Identity => "3", .Settings => "5" }
-                    shadcn.native_surface(mut v, "navigation", "navigation", index, peer_badge, false, .Fill, .Fill, .SelectNav { tab: s.nav })
+                    let nav_desc = "$peer_badge\t${nav.a11y_navigation}\t${nav.devices}\t${nav.domains}\t${nav.traffic}\t${nav.identity}\t${nav.settings}"
+                    shadcn.native_surface(mut v, "navigation", "navigation", index, nav_desc, false, .Fill, .Fill, .SelectNav { tab: s.nav })
                 } else {
                     shadcn.sidebar_menu_button(
                         mut v,
                         "nav_devices",
                         "laptopcomputer",
-                        "设备",
+                        nav.devices,
                         peer_badge,
                         s.nav is .Devices,
                         true,
@@ -589,15 +607,15 @@ priv fn draw_workspace_sidebar(s: AppState, t: shadcn.Theme, mut v: ui.View<Msg>
                         .SelectNav { tab: .Devices },
                     )
                     shadcn.sidebar_menu_button(
-                        mut v, "nav_domains", "globe", "域名分配", "",
+                        mut v, "nav_domains", "globe", nav.domains, "",
                         s.nav is .Domains, true, t, .SelectNav { tab: .Domains },
                     )
-                    shadcn.sidebar_menu_button(mut v, "nav_traffic", "waveform.path.ecg", "流量", "", s.nav is .Traffic, true, t, .SelectNav { tab: .Traffic })
+                    shadcn.sidebar_menu_button(mut v, "nav_traffic", "waveform.path.ecg", nav.traffic, "", s.nav is .Traffic, true, t, .SelectNav { tab: .Traffic })
                     shadcn.sidebar_menu_button(
                         mut v,
                         "nav_identity",
                         "key.horizontal",
-                        "本机身份",
+                        nav.identity,
                         "",
                         s.nav is .Identity,
                         true,
@@ -606,15 +624,15 @@ priv fn draw_workspace_sidebar(s: AppState, t: shadcn.Theme, mut v: ui.View<Msg>
                     )
                     v.rect("settings_spacer", ui.Box { w: .Fill, h: .Fill })
                     v.decorative()
-                    shadcn.sidebar_menu_button(mut v, "nav_settings", "gearshape", "设置", "", s.nav is .Settings, true, t, .SelectNav { tab: .Settings })
+                    shadcn.sidebar_menu_button(mut v, "nav_settings", "gearshape", nav.settings, "", s.nav is .Settings, true, t, .SelectNav { tab: .Settings })
                 }
             }
         }
     }
 }
 
-priv fn clear_offline_button(mut v: ui.View<Msg>, peer: PairCard, t: shadcn.Theme) {
-    shadcn.button(mut v,"clear_offline","清退",shadcn.ButtonProps { variant: .Ghost, size: .Sm, icon: "trash" },t,.RevokeDevice(peer.clone()))
+priv fn clear_offline_button(mut v: ui.View<Msg>, peer: PairCard, locale: i18n.Locale, t: shadcn.Theme) {
+    shadcn.button(mut v,"clear_offline",i18n.catalog(locale).devices.revoke_offline,shadcn.ButtonProps { variant: .Ghost, size: .Sm, icon: "trash" },t,.RevokeDevice(peer.clone()))
 }
 
 /// 单个同账号设备行：无外框纯色阶分层、无嵌套方框，保持前台三级操作层次。
@@ -626,6 +644,7 @@ priv fn draw_device_row(
     peer: PairCard,
     mut v: ui.View<Msg>,
 ) {
+    let dev = i18n.catalog(s.locale).devices
     let checked_code: Option<str> = if s.last_check_card is .Some(chk) && chk == peer.raw {
         s.last_check_code
     } else {
@@ -655,10 +674,10 @@ priv fn draw_device_row(
                 v.row("dev_head", ui.Box { h: .Hug, gap: 8.0, align: .Center }) { mut v =>
                     shadcn.text(mut v, "dev_host", "${peer.host}.${s.domains.zone}", t, 14.5, ui.FACE_SEMIBOLD, t.foreground)
                     if checked_code is .Some(code) {
-                        draw_soft_pill(mut v, "dev_code", "checkmark.shield.fill", "短码 $code", sc.teal, sc.teal_soft, t)
+                        draw_soft_pill(mut v, "dev_code", "checkmark.shield.fill", i18n.fmt1(dev.check_code_pill, "code", code), sc.teal, sc.teal_soft, t)
                     }
-                    if s.remote_desktop.active && s.remote_desktop.peer == peer.raw && !s.remote_desktop.route.is_empty() {
-                        draw_soft_pill(mut v, "dev_route", "", s.remote_desktop.route, t.primary, sc.accent_soft, t)
+                    if s.remote_desktop.active && s.remote_desktop.peer == peer.raw && !s.remote_desktop.route_key.is_empty() {
+                        draw_soft_pill(mut v, "dev_route", "", route_title(s.remote_desktop.route_key, s.locale), t.primary, sc.accent_soft, t)
                     }
                 }
                 v.row("dev_fp_row", ui.Box { h: .Hug, gap: 6.0, align: .Center }) { mut v =>
@@ -670,20 +689,22 @@ priv fn draw_device_row(
         }
 
         v.row("dev_ops", ui.Box { w: .Hug, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
-            shadcn.button(mut v, "services", "访问", shadcn.ButtonProps { size: .Sm, variant: .Secondary, disabled }, t, .ConnectDevice(peer.clone()))
+            shadcn.button(mut v, "services", dev.access_button, shadcn.ButtonProps { size: .Sm, variant: .Secondary, disabled }, t, .ConnectDevice(peer.clone()))
             if s.remote_desktop.active && s.remote_desktop.peer == peer.raw {
-                shadcn.button(mut v, "end_desktop", if s.remote_desktop.status == "远程桌面已连接" { "断开桌面" } else { "取消连接" }, shadcn.ButtonProps { size: .Sm, variant: .Secondary }, t, .DisconnectDesktop)
+                shadcn.button(mut v, "end_desktop", if s.remote_desktop.phase is .Connected { dev.disconnect_desktop } else { dev.cancel_connect }, shadcn.ButtonProps { size: .Sm, variant: .Secondary }, t, .DisconnectDesktop)
             } else {
-                shadcn.button(mut v, "desktop_btn", "连接桌面", shadcn.ButtonProps { size: .Sm, disabled: disabled || s.remote_desktop.active }, t, .OpenDesktop(peer.clone()))
+                shadcn.button(mut v, "desktop_btn", dev.connect_desktop, shadcn.ButtonProps { size: .Sm, disabled: disabled || s.remote_desktop.active }, t, .OpenDesktop(peer.clone()))
             }
-            if availability(s,peer) is .Offline { clear_offline_button(mut v,peer,t) }
-            else { shadcn.button(mut v, "remove_device", "移出账号", shadcn.ButtonProps { variant: .Ghost, size: .IconSm, icon: "trash", disabled }, t, .RevokeDevice(peer.clone())) }
+            if availability(s,peer) is .Offline { clear_offline_button(mut v,peer,s.locale,t) }
+            else { shadcn.button(mut v, "remove_device", dev.remove_from_account, shadcn.ButtonProps { variant: .Ghost, size: .IconSm, icon: "trash", disabled }, t, .RevokeDevice(peer.clone())) }
         }
     }
 }
 
 /// 主视图 1：设备管理页（空态居中展示 2.5:1 透明扁平主插画，列表态低对比色阶排布）。
 priv fn draw_devices_view(s: AppState, t: shadcn.Theme, sc: SemanticColors, mut v: ui.View<Msg>) {
+    let cat = i18n.catalog(s.locale)
+    let dev = cat.devices
     let compact = v.width() < 916.0
     let margin: f32 = if compact { 16.0 } else { 26.0 }
     let hdr_pad = v.style(ui.Style { pad: ui.Insets { left: margin, right: margin, top: 6.0, bottom: 0.0 } })
@@ -698,22 +719,24 @@ priv fn draw_devices_view(s: AppState, t: shadcn.Theme, sc: SemanticColors, mut 
         let empty = s.peers.is_empty() && s.peers_error is .None
         v.row("dev_toolbar", ui.Box { h: .Fixed { pt: 72.0 }, align: .Center, justify: .SpaceBetween, gap: 12.0, style: hdr_pad }) { mut v =>
             v.row("dev_tb_l", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 12.0 }) { mut v =>
-                shadcn.text(mut v, "dev_h", "设备", t, 23.0, ui.FACE_SEMIBOLD, t.foreground)
+                shadcn.text(mut v, "dev_h", dev.title, t, 23.0, ui.FACE_SEMIBOLD, t.foreground)
                 if std.os.macos() || std.os.windows() {
                     match s.system_domains {
-                        .Checking => shadcn.text(mut v, "checking", "正在检查系统解析", t, 12.5, ui.FACE_REGULAR, t.muted_foreground)
-                        .Partial => draw_soft_pill(mut v, "partial", "exclamationmark.triangle.fill", "系统解析 · 部分端口被占用", t.destructive, sc.danger_soft, t)
+                        .Checking => shadcn.text(mut v, "checking", dev.checking_system_dns, t, 12.5, ui.FACE_REGULAR, t.muted_foreground)
+                        .Partial => draw_soft_pill(mut v, "partial", "exclamationmark.triangle.fill", dev.system_dns_partial, t.destructive, sc.danger_soft, t)
                         .Ready | .Off => {}
                     }
                 }
             }
             v.row("actions", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 10.0 }) { mut v =>
                 if (std.os.macos() || std.os.windows()) && s.system_domains is .Off {
-                    shadcn.button(mut v, "authorize", "授权系统解析", shadcn.ButtonProps { variant: .Secondary, disabled: !can_act }, t, .AuthorizeDomains)
+                    shadcn.button(mut v, "authorize", dev.authorize_system_dns, shadcn.ButtonProps { variant: .Secondary, disabled: !can_act }, t, .AuthorizeDomains)
                 }
                 if !empty {
-                    if t.appkit { v.spacer("native", .Fixed { pt: 124.0 }, .Fixed { pt: 44.0 }) }
-                    else { draw_device_actions(can_act, t, mut v) }
+                    if t.appkit {
+                        let refresh_w = std.num.max<f32>(124.0, v.measure_text(dev.refresh_button, t.font(13.0, ui.FACE_MEDIUM)) + 56.0)
+                        v.spacer("native", .Fixed { pt: refresh_w }, .Fixed { pt: 44.0 })
+                    } else { draw_device_actions(can_act, s.locale, t, mut v) }
                 }
             }
         }
@@ -729,8 +752,8 @@ priv fn draw_devices_view(s: AppState, t: shadcn.Theme, sc: SemanticColors, mut 
                     font: ui.Font.aligned(24.0, ui.FACE_SEMIBOLD, .Center)
                     color: .Some(t.foreground)
                 })
-                v.text_box("emp_title", if s.scanning { "正在查找设备…" } else { "请在另一台设备登录同一账号" }, .Fill, .Hug, emp_t)
-                draw_device_actions(can_act, t, mut v)
+                v.text_box("emp_title", if s.scanning { dev.scanning } else { dev.empty_prompt }, .Fill, .Hug, emp_t)
+                draw_device_actions(can_act, s.locale, t, mut v)
             }
         } else {
             v.scroll("dev_scroll", ui.Box { w: .Fill, h: .Fill }) { mut v =>
@@ -757,8 +780,8 @@ priv fn draw_devices_view(s: AppState, t: shadcn.Theme, sc: SemanticColors, mut 
                             }
                             if s.peers.len() > 10 {
                                 v.row("pages", ui.Box { h: .Hug, gap: 8.0 }) { mut v =>
-                                    if s.device_page > 0 { shadcn.button(mut v, "prev", "上一页", shadcn.ButtonProps { size: .Sm }, t, .DevicesPage(s.device_page - 1)) }
-                                    if start + 10 < s.peers.len() { shadcn.button(mut v, "next", "下一页", shadcn.ButtonProps { size: .Sm }, t, .DevicesPage(s.device_page + 1)) }
+                                    if s.device_page > 0 { shadcn.button(mut v, "prev", cat.common.prev_page, shadcn.ButtonProps { size: .Sm }, t, .DevicesPage(s.device_page - 1)) }
+                                    if start + 10 < s.peers.len() { shadcn.button(mut v, "next", cat.common.next_page, shadcn.ButtonProps { size: .Sm }, t, .DevicesPage(s.device_page + 1)) }
                                 }
                             }
                         }
@@ -769,10 +792,10 @@ priv fn draw_devices_view(s: AppState, t: shadcn.Theme, sc: SemanticColors, mut 
     }
 }
 
-priv fn draw_device_actions(can_act: bool, t: shadcn.Theme, mut v: ui.View<Msg>) {
+priv fn draw_device_actions(can_act: bool, locale: i18n.Locale, t: shadcn.Theme, mut v: ui.View<Msg>) {
     v.row("device_actions", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 10.0 }) { mut v =>
         shadcn.button(
-            mut v, "refresh_btn", "刷新设备",
+            mut v, "refresh_btn", i18n.catalog(locale).devices.refresh_button,
             shadcn.ButtonProps { variant: .Secondary, disabled: !can_act },
             t, .ScanDevices,
         )
@@ -781,6 +804,8 @@ priv fn draw_device_actions(can_act: bool, t: shadcn.Theme, mut v: ui.View<Msg>)
 
 /// 主视图 2：本机身份与账号页（统一低对比色块，无外框与硬分隔线）。
 priv fn draw_identity_view(s: AppState, t: shadcn.Theme, sc: SemanticColors, mut v: ui.View<Msg>) {
+    let cat = i18n.catalog(s.locale)
+    let id = cat.identity
     let compact = v.width() < 916.0
     let margin: f32 = if compact { 16.0 } else { 26.0 }
     let hdr_pad = v.style(ui.Style { pad: ui.Insets { left: margin, right: margin, top: 6.0, bottom: 0.0 } })
@@ -794,7 +819,7 @@ priv fn draw_identity_view(s: AppState, t: shadcn.Theme, sc: SemanticColors, mut
     v.col("id_page", ui.Box { w: .Fill, h: .Fill, style: page_st }) { mut v =>
         v.row("id_toolbar", ui.Box { h: .Fixed { pt: 72.0 }, align: .Center, justify: .SpaceBetween, gap: 12.0, style: hdr_pad }) { mut v =>
             v.row("id_tb_l", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 8.0 }) { mut v =>
-                shadcn.text(mut v, "id_h", "本机身份", t, 23.0, ui.FACE_SEMIBOLD, t.foreground)
+                shadcn.text(mut v, "id_h", id.title, t, 23.0, ui.FACE_SEMIBOLD, t.foreground)
             }
         }
 
@@ -805,7 +830,7 @@ priv fn draw_identity_view(s: AppState, t: shadcn.Theme, sc: SemanticColors, mut
 
                 // 本机公开设备标识
                 v.col("id_card_sec", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
-                    section_heading(mut v, "id_card_title", "公开设备标识", t)
+                    section_heading(mut v, "id_card_title", id.public_card_heading, t)
                     let well_st = v.style(ui.Style {
                         pad: ui.Insets.all(18.0)
                         ..panel_style(sc, 18.0)
@@ -817,7 +842,7 @@ priv fn draw_identity_view(s: AppState, t: shadcn.Theme, sc: SemanticColors, mut
                                     device_mark_on(mut v, "id_sec_svg", s, card, 22.0, sc.surface_soft, t)
                                     shadcn.text(mut v, "id_host_b", card.host, t, 14.5, ui.FACE_SEMIBOLD, t.foreground)
                                 }
-                                let copy_lbl = if s.copied_recently { "已复制" } else { "复制设备标识" }
+                                let copy_lbl = if s.copied_recently { cat.common.copied } else { id.copy_card_button }
                                 let copy_ic = if s.copied_recently { "checkmark" } else { "doc.on.clipboard" }
                                 let copy_var: shadcn.ButtonVariant = if s.copied_recently { .Secondary } else { .Default }
                                 shadcn.button(
@@ -847,7 +872,7 @@ priv fn draw_identity_view(s: AppState, t: shadcn.Theme, sc: SemanticColors, mut
                         }
                     } else {
                         v.row("id_well_wait", ui.Box { h: .Hug, style: well_st }) { mut v =>
-                            shadcn.text(mut v, "id_wait", "正在读取本机设备标识…", t, 12.5, ui.FACE_REGULAR, t.muted_foreground)
+                            shadcn.text(mut v, "id_wait", id.loading, t, 12.5, ui.FACE_REGULAR, t.muted_foreground)
                         }
                     }
                 }
@@ -855,7 +880,7 @@ priv fn draw_identity_view(s: AppState, t: shadcn.Theme, sc: SemanticColors, mut
                 // 账号状态
                 if s.account is .Some(acct) {
                     v.col("id_acct_sec", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
-                        section_heading(mut v, "id_acct_title", "设备账号", t)
+                        section_heading(mut v, "id_acct_title", id.account_heading, t)
                         let acct_box_st = v.style(ui.Style {
                             pad: ui.Insets.xy(18.0, 14.0)
                             ..panel_style(sc, 18.0)
@@ -865,7 +890,7 @@ priv fn draw_identity_view(s: AppState, t: shadcn.Theme, sc: SemanticColors, mut
                             shadcn.button(
                                 mut v,
                                 "id_recheck_btn",
-                                "重新核验",
+                                id.reverify_button,
                                 shadcn.ButtonProps { variant: .Secondary, size: .Sm, icon: "arrow.clockwise", disabled: !cli_ok },
                                 t,
                                 .RefreshWhoami,
@@ -897,16 +922,17 @@ priv fn draw_logged_in_workspace(s: AppState, t: shadcn.Theme, sc: SemanticColor
 
 /// 模态弹层集合（全部基于 shadcn.dialog / shadcn.alert_dialog / shadcn.sheet，低对比无粗框）。
 priv fn draw_modals(s: AppState, t: shadcn.Theme, sc: SemanticColors, mut v: ui.View<Msg>) {
+    let cat = i18n.catalog(s.locale)
     draw_links(s, t, sc, mut v)
     if s.account.is_some() { draw_domain_editor(s, t, sc, mut v) }
     draw_server_modals(s, t, sc, mut v)
     if s.modal is .PermissionGuide {
         shadcn.dialog(mut v, "permission_guide", true, 472.0, t, .CloseModal) { mut v =>
-            shadcn.text(mut v, "title", "设置访问权限", t, 19.0, ui.FACE_SEMIBOLD, t.foreground)
+            shadcn.text(mut v, "title", cat.devices.permission_guide_title, t, 19.0, ui.FACE_SEMIBOLD, t.foreground)
             let perm_st = v.style(ui.Style { pad: ui.Insets.xy(16.0, 4.0), ..panel_style(sc, 14.0) })
             v.col("permissions", ui.Box { h: .Hug, style: perm_st }) { mut v =>
                 if !(s.system_domains is .Checking) {
-                    permission_row(mut v, "network", "系统解析", "通过域名访问设备（需管理员授权）", !(s.system_domains is .Off), .AuthorizeDomains, t)
+                    permission_row(mut v, "network", cat.devices.permission_system_dns_title, cat.devices.permission_system_dns_detail, !(s.system_domains is .Off), .AuthorizeDomains, s.locale, t)
                     if std.os.macos() { shadcn.separator(mut v, "net_sep", t) }
                 }
                 if std.os.macos() { desktop_permission_rows(s, t, mut v) }
@@ -915,33 +941,33 @@ priv fn draw_modals(s: AppState, t: shadcn.Theme, sc: SemanticColors, mut v: ui.
                 shadcn.para(mut v, "warning", note.detail, t, 13.0, ui.FACE_REGULAR, t.destructive)
             }
             shadcn.dialog_footer(mut v, "actions") { mut v =>
-                shadcn.button(mut v, "close", if permissions_missing(s) { "稍后再说" } else { "完成" }, shadcn.ButtonProps {}, t, .CloseModal)
+                shadcn.button(mut v, "close", if permissions_missing(s) { cat.common.later } else { cat.common.done }, shadcn.ButtonProps {}, t, .CloseModal)
             }
         }
     }
     shadcn.alert_dialog(mut v, "clear_traffic", s.modal is .ClearTraffic, t, .CloseModal) { mut v =>
-        shadcn.dialog_header(mut v, "title", "清空流量日志？", "只会删除本机记录，域名配置不受影响。", t)
-        shadcn.alert_dialog_footer(mut v, "actions", "取消", "清空", true, t, .CloseModal, .ConfirmClearTraffic)
+        shadcn.dialog_header(mut v, "title", cat.traffic.clear_confirm_title, cat.traffic.clear_confirm_detail, t)
+        shadcn.alert_dialog_footer(mut v, "actions", cat.common.cancel, cat.common.clear, true, t, .CloseModal, .ConfirmClearTraffic)
     }
 
     shadcn.alert_dialog(mut v, "remove_device_dialog", s.modal is .ConfirmRevoke { .. }, t, .CloseModal) { mut v =>
         if s.modal is .ConfirmRevoke { card } {
             v.row("target",ui.Box { h: .Hug, gap: 10.0, align: .Center }) { mut v =>
                 device_mark_on(mut v, "icon", s, card, 25.0, t.popover, t)
-                shadcn.dialog_header(mut v,"title","清退 ${card.host}？","",t)
+                shadcn.dialog_header(mut v,"title",i18n.fmt1(cat.devices.revoke_confirm_title, "host", card.host),"",t)
             }
-            shadcn.para(mut v,"detail","清退后，这台设备将从账号中移除，重新上线也无法访问其他设备。请先复制当前账号的完整登录信息。",t,14.0,ui.FACE_REGULAR,t.muted_foreground)
-            shadcn.alert_dialog_footer(mut v, "actions", "取消", "粘贴验证并清退", true, t, .CloseModal, .ConfirmRevokeSubmit)
+            shadcn.para(mut v,"detail",cat.devices.revoke_confirm_detail,t,14.0,ui.FACE_REGULAR,t.muted_foreground)
+            shadcn.alert_dialog_footer(mut v, "actions", cat.common.cancel, cat.devices.revoke_confirm_action, true, t, .CloseModal, .ConfirmRevokeSubmit)
         }
     }
 
     // 确认退出登录
     let logout_open = s.modal is .ConfirmLogout
     shadcn.alert_dialog(mut v, "logout_confirm_dialog", logout_open, t, .CloseModal) { mut v =>
-        shadcn.dialog_header(mut v, "logout_hdr", "退出登录并移除这台设备？", "本机连接将断开，登录信息、域名配置和流量日志将清空。其他设备保持登录。再次加入需要完整的账号登录信息。", t)
+        shadcn.dialog_header(mut v, "logout_hdr", cat.auth.logout_confirm_title, cat.auth.logout_confirm_detail, t)
         shadcn.dialog_footer(mut v, "logout_actions") { mut v =>
-            shadcn.button(mut v, "cancel_logout", "取消", shadcn.ButtonProps { variant: .Ghost }, t, .CloseModal)
-            shadcn.button(mut v, "submit_logout", "退出登录", shadcn.ButtonProps { variant: .Destructive }, t, .ConfirmLogoutSubmit)
+            shadcn.button(mut v, "cancel_logout", cat.common.cancel, shadcn.ButtonProps { variant: .Ghost }, t, .CloseModal)
+            shadcn.button(mut v, "submit_logout", cat.auth.logout_button, shadcn.ButtonProps { variant: .Destructive }, t, .ConfirmLogoutSubmit)
         }
     }
 
@@ -950,7 +976,7 @@ priv fn draw_modals(s: AppState, t: shadcn.Theme, sc: SemanticColors, mut v: ui.
     shadcn.dialog(mut v, "identity_detail_dialog", id_dlg_open, 496.0, t, .CloseModal) { mut v =>
         v.row("id_dlg_hdr", ui.Box { h: .Hug, gap: 9.0, align: .Center }) { mut v =>
             if s.identity is .Some(me) { device_mark_on(mut v, "id_dlg_svg", s, me, 22.0, t.popover, t) }
-            shadcn.text(mut v, "id_dlg_t", "本机公开设备标识", t, 16.5, ui.FACE_SEMIBOLD, t.foreground)
+            shadcn.text(mut v, "id_dlg_t", cat.identity.public_card_modal_title, t, 16.5, ui.FACE_SEMIBOLD, t.foreground)
         }
         if s.identity is .Some(card) {
             let well_st = v.style(ui.Style {
@@ -970,7 +996,7 @@ priv fn draw_modals(s: AppState, t: shadcn.Theme, sc: SemanticColors, mut v: ui.
             }
         }
         shadcn.dialog_footer(mut v, "id_dlg_foot") { mut v =>
-            let copy_lbl = if s.copied_recently { "已复制" } else { "复制设备标识" }
+            let copy_lbl = if s.copied_recently { cat.common.copied } else { cat.identity.copy_card_button }
             let copy_ic = if s.copied_recently { "checkmark" } else { "doc.on.clipboard" }
             shadcn.button(
                 mut v,
@@ -983,7 +1009,7 @@ priv fn draw_modals(s: AppState, t: shadcn.Theme, sc: SemanticColors, mut v: ui.
             shadcn.button(
                 mut v,
                 "id_dlg_close",
-                "完成",
+                cat.common.done,
                 shadcn.ButtonProps { variant: .Ghost, size: .Default },
                 t,
                 .CloseModal,
@@ -994,7 +1020,7 @@ priv fn draw_modals(s: AppState, t: shadcn.Theme, sc: SemanticColors, mut v: ui.
 
 /// 绘制 Tandem 主窗口完整视图树。
 pub fn draw_app(s: AppState, mut v: ui.View<Msg>) {
-    let t = tandem_theme(s.theme)
+    let t = tandem_theme(s.theme, s.locale)
     t.appkit = s.native_controls && s.modal is .None
     let sc = semantic_colors(t)
     let sky = if t.dark { ui.Color.from_rgb(0x080c12u32, 0.98) } else { ui.Color.from_rgb(0x92c9f2u32, 0.86) }
@@ -1006,7 +1032,9 @@ pub fn draw_app(s: AppState, mut v: ui.View<Msg>) {
             // AppKit controls sit above the Metal surface. Keep background actions inert while a sheet is open.
             v.scope("background", |move _m: Msg| -> Msg { .Noop }) { mut v => draw_base(s, t, sc, mut v) }
         } else { draw_base(s, t, sc, mut v) }
-        draw_modals(s, shadcn.Theme { appkit: s.native_controls, ..t }, sc, mut v)
+        let modal_theme = tandem_theme(s.theme, s.locale)
+        modal_theme.appkit = s.native_controls
+        draw_modals(s, modal_theme, sc, mut v)
     }
 }
 

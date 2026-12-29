@@ -28,13 +28,14 @@ priv fn owner(rows: Vec<str>, card: str) -> Option<str> {
 }
 
 priv fn admin(args: Vec<str>) -> u8 needs { Windows, std.sys.Env, std.sys.Stdio, std.sys.Fs, Sodium } fails { std.sys.IoError } {
-    let .Some(root) = std.sys.Env.var("TANDEM_SERVER_DIR") else { return error("请指定独立的 TANDEM_SERVER_DIR。") }
+    let t = cli_strings()
+    let .Some(root) = std.sys.Env.var("TANDEM_SERVER_DIR") else { return error(t.server_dir_required) }
     let lock = lock_store(root)?
     defer { std.sys.Fs.close(move lock) ?? () }
     let cmd = args.get_cloned(1) ?? ""
     if cmd == "init" && (args.len() == 2 || args.len() == 3) {
         let url = args.get_cloned(2) ?? ""
-        if args.len() == 3 && (!url.starts_with("https://") || !valid_url(url)) { return error("请填写账号服务的完整 HTTPS 地址。") }
+        if args.len() == 3 && (!url.starts_with("https://") || !valid_url(url)) { return error(t.server_https_url_required) }
         let seed = read_seed(root)?
         defer Sodium.clear(mut seed)
         let pk = Vec.filled<u8>(32, 0)
@@ -59,7 +60,7 @@ priv fn admin(args: Vec<str>) -> u8 needs { Windows, std.sys.Env, std.sys.Stdio,
     if cmd == "create" || cmd == "rotate" { return issue_account(root, args)? }
     if cmd == "list" && args.len() == 2 { return print_line(std.text.join(rows, "\n"))? }
     if args.len() != 4 || !valid_account(args[2]) || !valid_card(args[3]) || !valid_key(args[3][4..68]) {
-        return error("用法：tandem server init [HTTPS_URL] | list | add ACCOUNT CARD | remove ACCOUNT CARD")
+        return error(t.server_usage)
     }
     let row = "${args[2]} ${args[3]}"
     if cmd == "add" {
@@ -67,9 +68,9 @@ priv fn admin(args: Vec<str>) -> u8 needs { Windows, std.sys.Env, std.sys.Stdio,
         let block = "$root/revoked-${args[3][4..68]}"
         if std.sys.Fs.exists(block)? { std.sys.Fs.remove(block)? }
     } else if cmd == "remove" {
-        if !rows.contains(row) { return error("未找到绑定。") }
+        if !rows.contains(row) { return error(t.server_binding_not_found) }
         remove_device(root, rows, args[3])?
-    } else { return error("未知管理命令。") }
+    } else { return error(t.server_unknown_cmd) }
     0
 }
 

@@ -2,7 +2,6 @@ namespace tandem
 
 // The authority sees a monotonic revision and an opaque nonce + AEAD ciphertext.
 priv const DOMAIN_REQUEST: u64 = 2097152
-priv const SYNC_ERROR: str = "域名同步失败，请检查网络和服务端版本。若密钥已重置，请使用新的完整账号登录信息。"
 
 priv fn valid_snapshot(value: str, boxed: bool) -> bool {
     let parts = value.split(":")
@@ -113,14 +112,15 @@ priv fn cached_domains(root: str, key: [u8], context: str) -> DomainConfig needs
     decrypt_domains(std.text.from_utf8_slice(read_private("$root/domain-cache", DOMAIN_REQUEST)?) ?? "", key, context)?
 }
 
-priv fn publish_domains(root: str, mine: str, sk: [u8], config: DomainConfig) -> std.Result<str, str> needs { Windows, std.sys.Fs, std.sys.Clock, std.sys.Process, Sodium } fails { std.sys.IoError } {
+priv fn publish_domains(root: str, mine: str, sk: [u8], config: DomainConfig) -> std.Result<str, str> needs { Windows, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, Sodium } fails { std.sys.IoError } {
+    let t = cli_strings()
     let context = domain_context(login_config(root)?)
     let key = domain_key(root, context, sk)?
     defer Sodium.clear(mut key)
     let snapshot = encrypt_domains(config, key, context, config.revision+1)?
     let reply = authorize(root, mine, sk, "putdomains", snapshot) ?? ""
-    if reply == "conflict" { return .Err("其他设备已修改域名，请刷新后重试。") }
-    if reply != "saved" { return .Err("未能确认域名已保存，请刷新后核对。") }
+    if reply == "conflict" { return .Err(t.domain_conflict.clone()) }
+    if reply != "saved" { return .Err(t.domain_save_unconfirmed.clone()) }
     std.sys.write_text("$root/domain-cache", snapshot)?
     .Ok(std.text.join(config.rows, "\n"))
 }

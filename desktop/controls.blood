@@ -28,6 +28,13 @@ priv fn widget_action(s: AppState, m: Msg, move text: str) -> Msg {
     if m is .SetThemeMode(_) {
         return match text { "0" => .SetThemeMode(.System), "1" => .SetThemeMode(.Light), "2" => .SetThemeMode(.Dark), _ => .Noop }
     }
+    if m is .SetLanguageMode(_) {
+        let idx = std.num.parse_u64(text) ?? 99u64
+        return match i18n.language_mode_from_index(idx) {
+            .Some(mode) => .SetLanguageMode(mode)
+            .None => .Noop
+        }
+    }
     let selection = ui.TextField {}.selection
     selection.caret = native_value(s, m).len()
     // Blood ignores empty pastes. A cleared AppKit field deletes the previous selection.

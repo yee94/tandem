@@ -128,11 +128,12 @@ priv fn connect_receiver(s: PeerSession, sk: [u8], addr: std.sys.SocketAddr, fal
 }
 
 priv fn transfer(args: Vec<str>) -> u8 needs { Windows, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, Sodium, std.sys.Net, std.sys.Poll, std.sys.Stdio } fails { std.sys.IoError } {
+    let t = cli_strings()
     if args.len() == 3 && args[0] == "server" { return bridge(args[2])? }
-    if args[0] == "server" { return error("tandem server bridge IP:PORT") }
+    if args[0] == "server" { return error(t.transport_bridge_usage) }
     let tunnel = args[0] == "connect" || args[0] == "share"
     let required: u64 = if tunnel { 4 } else { 3 }
-    if args.len() != required && args.len() != required + 1 { return error("tandem send|receive CARD IP:PORT [RELAY] 或 tandem connect|share CARD IP:PORT SERVICE_PORT [RELAY]") }
+    if args.len() != required && args.len() != required + 1 { return error(t.transport_usage) }
     let sending = args[0] == "send" || args[0] == "connect"
     let list = args[2].split(",")
     if list.len() > 4 || (!sending && list.len() != 1) { fail refused() }
@@ -168,7 +169,7 @@ priv fn transfer(args: Vec<str>) -> u8 needs { Windows, std.sys.Env, std.sys.Fs,
     finish_stream(fd, fd, s, sk, if relayed { "relay" } else { manual_route(selected) }, if relayed { (fallback ?? selected).text() } else if sending { selected.text() } else { "" })?
 }
 
-priv fn start_stream(s: PeerSession, sk: [u8], candidates: Vec<std.sys.SocketAddr>, fallback: Option<std.sys.SocketAddr>, app: std.os.Fd) -> u8 needs { Windows, std.sys.Fs, std.sys.Clock, std.sys.Process, Sodium, std.sys.Net, std.sys.Poll, std.sys.Stdio } fails { std.sys.IoError } {
+priv fn start_stream(s: PeerSession, sk: [u8], candidates: Vec<std.sys.SocketAddr>, fallback: Option<std.sys.SocketAddr>, app: std.os.Fd) -> u8 needs { Windows, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, Sodium, std.sys.Net, std.sys.Poll, std.sys.Stdio } fails { std.sys.IoError } {
     let relayed = false
     let selected = candidates[0]
     let fd = connect_sender(s, sk, candidates, fallback, mut selected, mut relayed)?
@@ -176,7 +177,7 @@ priv fn start_stream(s: PeerSession, sk: [u8], candidates: Vec<std.sys.SocketAdd
     finish_stream(fd, app, s, sk, if relayed { "relay" } else { manual_route(selected) }, if relayed { (fallback ?? selected).text() } else { selected.text() })?
 }
 
-priv fn finish_stream(fd: std.os.Fd, app: std.os.Fd, s: PeerSession, sk: [u8], route: str, remote: str) -> u8 needs { Windows, std.sys.Fs, std.sys.Clock, std.sys.Process, Sodium, std.sys.Net, std.sys.Poll, std.sys.Stdio } fails { std.sys.IoError } {
+priv fn finish_stream(fd: std.os.Fd, app: std.os.Fd, s: PeerSession, sk: [u8], route: str, remote: str) -> u8 needs { Windows, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, Sodium, std.sys.Net, std.sys.Poll, std.sys.Stdio } fails { std.sys.IoError } {
     let start = std.perf.now_ns()
     let sample = exchange(fd, app, s, sk)?
     sample.route = route.clone()
@@ -184,7 +185,7 @@ priv fn finish_stream(fd: std.os.Fd, app: std.os.Fd, s: PeerSession, sk: [u8], r
     let total = sample.up + sample.down
     let micros = (std.perf.now_ns() - start) / 1000
     std.sys.Stdio.eprintln("route=$route bytes=$total us=$micros")
-    if (try log_stream(s, [move sample], micros)).is_err() { std.sys.Stdio.eprintln("未能保存传输统计。") }
+    if (try log_stream(s, [move sample], micros)).is_err() { std.sys.Stdio.eprintln(cli_strings().transport_stats_save_failed) }
     0
 }
 

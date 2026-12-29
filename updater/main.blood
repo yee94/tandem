@@ -25,8 +25,76 @@ priv fn run(path: str, move args: Vec<str>) -> Option<str> needs { std.sys.Proce
     .Some(out.stdout.trim())
 }
 
-priv fn dialog(text: str, confirm: bool) -> bool needs { std.sys.Process } {
-    let buttons = if confirm { "buttons {\"稍后\", \"下载并安装\"} default button 2 cancel button 1" } else { "buttons {\"好\"} default button 1" }
+priv fn applescript_quote(text: str) -> str {
+    text.replace("\\", "\\\\").replace("\"", "\\\"")
+}
+
+priv fn dialog_buttons(t: i18n.UpdaterStrings, confirm: bool) -> str {
+    if confirm {
+        let later = applescript_quote(t.button_later)
+        let install = applescript_quote(t.button_install)
+        "buttons {\"$later\", \"$install\"} default button 2 cancel button 1"
+    } else {
+        let ok = applescript_quote(t.button_ok)
+        "buttons {\"$ok\"} default button 1"
+    }
+}
+
+priv fn resolve_updater_locale(
+    tandem_lang: Option<str>,
+    pref_text: Option<str>,
+    apple_langs: Option<str>,
+    lc_all: Option<str>,
+    lang: Option<str>,
+) -> i18n.Locale {
+    if tandem_lang is .Some(v) {
+        if i18n.parse_locale(v) is .Some(loc) { return loc }
+    }
+    if pref_text is .Some(raw) {
+        let mode = i18n.parse_language_mode(raw)
+        if mode != .System { return i18n.resolve_locale(mode, .En) }
+    }
+    if apple_langs is .Some(v) {
+        let trimmed = v.trim()
+        if !trimmed.is_empty() { return i18n.parse_preferred_locales(trimmed) }
+    }
+    if lc_all is .Some(v) {
+        let trimmed = v.trim()
+        if !trimmed.is_empty() { return i18n.parse_preferred_locales(trimmed) }
+    }
+    if lang is .Some(v) {
+        let trimmed = v.trim()
+        if !trimmed.is_empty() { return i18n.parse_preferred_locales(trimmed) }
+    }
+    .En
+}
+
+priv fn active_locale() -> i18n.Locale needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let tandem_lang = std.sys.Env.var("TANDEM_LANG")
+    if tandem_lang is .Some(v) {
+        if i18n.parse_locale(v) is .Some(loc) { return loc }
+    }
+    let pref: Option<str> = if std.sys.Env.var("HOME") is .Some(home) {
+        if std.path.is_abs(home) {
+            try std.sys.Fs.read_text(std.path.join(std.path.join(home, ".tandem"), "language"))
+        } else { .None }
+    } else { .None }
+    if pref is .Some(raw) {
+        let mode = i18n.parse_language_mode(raw)
+        if mode != .System { return i18n.resolve_locale(mode, .En) }
+    }
+    let apple_langs = run("/usr/bin/defaults", ["read", "-g", "AppleLanguages"])
+    resolve_updater_locale(
+        tandem_lang,
+        pref,
+        apple_langs,
+        std.sys.Env.var("LC_ALL"),
+        std.sys.Env.var("LANG"),
+    )
+}
+
+priv fn dialog(text: str, confirm: bool, t: i18n.UpdaterStrings) -> bool needs { std.sys.Process } {
+    let buttons = dialog_buttons(t, confirm)
     run("/usr/bin/osascript", ["-e", "on run argv", "-e", "display dialog (item 1 of argv) with title \"Tandem\" $buttons", "-e", "end run", text.clone()]).is_some()
 }
 
@@ -87,36 +155,36 @@ priv fn install(app: str, current: str, release: Release) -> bool needs { std.sy
     swap_apps(app, staged)
 }
 
-priv fn check(app: str, manual: bool) -> u8 needs { std.sys.Process, Darwin } {
+priv fn check(app: str, manual: bool, t: i18n.UpdaterStrings) -> u8 needs { std.sys.Process, Darwin } {
     let current = version(app)
     if download("$RELEASES/latest/download/macos.tsv", "-", 256, 15) is .Some(raw) {
-        if parse_release(raw) is .Some(release) { return offer(app, current, release, manual) }
+        if parse_release(raw) is .Some(release) { return offer(app, current, release, manual, t) }
     }
-    if manual { let _ = dialog("无法读取最新正式版。请检查网络或稍后重试。", false) }
+    if manual { let _ = dialog(t.fetch_failed, false, t) }
     1
 }
 
-priv fn offer(app: str, current: str, release: Release, manual: bool) -> u8 needs { std.sys.Process, Darwin } {
+priv fn offer(app: str, current: str, release: Release, manual: bool, t: i18n.UpdaterStrings) -> u8 needs { std.sys.Process, Darwin } {
     let next = release.version
     let .Some(available) = newer(current, next) else {
-        if manual { let _ = dialog("版本信息无效，无法检查更新。", false) }
+        if manual { let _ = dialog(t.invalid_version, false, t) }
         return 1
     }
     if !available {
-        if manual { let _ = dialog("Tandem $current 已是最新版本。", false) }
+        if manual { let _ = dialog(i18n.fmt1(t.up_to_date, "current", current), false, t) }
         return 0
     }
-    if !dialog("发现 Tandem $next（当前为 $current）。安装后请退出并重新打开应用。", true) { return 0 }
+    if !dialog(i18n.fmt2(t.update_available, "next", next, "current", current), true, t) { return 0 }
     if install(app, current, release) {
-        let _ = dialog("已安装 Tandem $next，请退出并重新打开应用。", false)
+        let _ = dialog(i18n.fmt1(t.install_done, "next", next), false, t)
         return 0
     }
-    let _ = dialog("更新失败，已保留当前版本。请检查网络、安装目录写入权限和发布包签名。", false)
+    let _ = dialog(t.install_failed, false, t)
     1
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.SystemProcess, std.sys.SystemEnv, Darwin } {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, Darwin } {
         let path = std.sys.Process.self_path() ?? ""
         let suffix = "/Contents/Helpers/Updater.app/Contents/MacOS/updater"
         if !path.ends_with(suffix) { return 1 }
@@ -125,7 +193,8 @@ pub fn main() -> u8 {
         let app = parts[0].clone()
         let args = std.os.args()
         if args.len() == 1 && args[0] == "verify" { return if trusted(app) { 0u8 } else { 1u8 } }
-        check(app, args.len() == 1 && args[0] == "manual")
+        let t = i18n.catalog(active_locale()).updater
+        check(app, args.len() == 1 && args[0] == "manual", t)
     }
 }
 
@@ -144,4 +213,35 @@ test "reject missing, duplicate or malformed asset digests" {
     assert parse_release("1.2.3").is_none()
     assert parse_release("1.2.3\t$digest\t$digest").is_none()
     assert parse_release("1.2.3\tsha256:bad").is_none()
+}
+
+test "updater resolves locale precedence and formats safe AppleScript dialogs across all 5 locales" {
+    let apple_ja = "(\n    \"ja-JP\",\n    \"en-US\"\n)"
+    assert resolve_updater_locale(.Some("fr"), .Some("zh"), .Some(apple_ja.clone()), .Some("ko_KR.UTF-8"), .Some("en_US.UTF-8")) == .Fr
+    assert resolve_updater_locale(.Some("invalid"), .Some("ko\n"), .Some(apple_ja.clone()), .Some("en_US"), .Some("zh_CN")) == .Ko
+    assert resolve_updater_locale(.None, .Some("system"), .Some(apple_ja), .Some("zh_CN.UTF-8"), .Some("fr_FR.UTF-8")) == .Ja
+    assert resolve_updater_locale(.None, .None, .None, .Some("zh_CN.UTF-8"), .Some("en_US.UTF-8")) == .Zh
+    assert resolve_updater_locale(.None, .None, .None, .None, .Some("de_DE.UTF-8")) == .En
+    assert resolve_updater_locale(.None, .None, .None, .None, .None) == .En
+
+    assert applescript_quote("a\"b\\c") == "a\\\"b\\\\c"
+
+    for loc in i18n.ALL_LOCALES {
+        let t = i18n.catalog(loc).updater
+        let confirm_btns = dialog_buttons(t, true)
+        let ok_btns = dialog_buttons(t, false)
+        assert confirm_btns.contains(applescript_quote(t.button_later))
+        assert confirm_btns.contains(applescript_quote(t.button_install))
+        assert confirm_btns.contains("default button 2 cancel button 1")
+        assert ok_btns.contains(applescript_quote(t.button_ok))
+        assert ok_btns.contains("default button 1")
+        assert !confirm_btns.contains("\n") && !ok_btns.contains("\n")
+
+        let up_to_date = i18n.fmt1(t.up_to_date, "current", "1.2.3")
+        let available = i18n.fmt2(t.update_available, "next", "1.3.0", "current", "1.2.3")
+        let installed = i18n.fmt1(t.install_done, "next", "1.3.0")
+        assert up_to_date.contains("1.2.3") && !up_to_date.contains("{current}")
+        assert available.contains("1.3.0") && available.contains("1.2.3") && !available.contains("{next}") && !available.contains("{current}")
+        assert installed.contains("1.3.0") && !installed.contains("{next}")
+    }
 }

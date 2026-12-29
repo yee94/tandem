@@ -102,7 +102,7 @@ priv fn device_mark(mut v: ui.View<Msg>, key: str, s: AppState, card: PairCard, 
 
 priv fn device_mark_on(mut v: ui.View<Msg>, key: str, s: AppState, card: PairCard, size: f32, ring_bg: ui.Color, t: shadcn.Theme) {
     let state = availability(s,card)
-    let label = match state { .Online => "在线", .Offline => "离线", .Unknown => "状态未知" }
+    let label = match state { .Online => "online", .Offline => "offline", .Unknown => "unknown" }
     let dot = std.num.max<f32>(6.0, size*0.30)
     let side = size+3.0
     let color = if state is .Online { ui.Color.from_rgb(if t.dark { 0x39d982u32 } else { 0x14a35cu32 },1.0) } else { t.muted_foreground }
@@ -113,7 +113,7 @@ priv fn device_mark_on(mut v: ui.View<Msg>, key: str, s: AppState, card: PairCar
             v.row("ring",ui.Box { w: .Fixed { pt: dot+3.0 }, h: .Fixed { pt: dot+3.0 }, align: .Center, justify: .Center, style: ring }) { mut v =>
                 let badge = v.style(ui.Style { bg: if state is .Unknown { .None } else { .Some(color) }, border: .Some(color), border_w: 1.0, radius: 20.0, corners: .Rounded })
                 v.rect("status", ui.Box { w: .Fixed { pt: dot }, h: .Fixed { pt: dot }, style: badge })
-                v.describe(0u8,"${card.host}，$label")
+                v.describe(0u8,"${card.host}, $label")
             }
         }
     }
