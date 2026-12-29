@@ -138,6 +138,10 @@ pub fn ButtonSize.metrics(size: ButtonSize) -> ButtonMetrics {
 /// For an icon-only size, `label` is the accessible name and `props.icon` is drawn.
 pub fn button<Msg>(mut v: ui.View<Msg>, key: str, label: str, props: ButtonProps, t: Theme, move msg: Msg) {
     let p = button_paint(t, props.variant)
+    if props.disabled && props.variant is .Default {
+        p.bg = t.primary.scale_alpha(0.21)
+        p.fg = t.secondary_foreground
+    }
     let m = props.size.metrics()
     let has_icon = props.icon != "" || props.icon_end != ""
     let pad_x = if has_icon { m.pad_x_icon } else { m.pad_x }
@@ -158,7 +162,10 @@ pub fn button<Msg>(mut v: ui.View<Msg>, key: str, label: str, props: ButtonProps
 /// The container style shared by every button-shaped control (Button, Toggle, Pagination...).
 pub fn button_style(t: Theme, props: ButtonProps, p: ButtonPaint, pad_x: f32) -> ui.Style {
     let outline = props.variant is .Outline
+    let glass = props.variant is .Default | .Secondary
     ui.Style {
+        glass: if glass { .Pill } else { .Flat }
+        glass_rim: if glass { .Some(ui.GlassRim { width: 0.7, glow: 0.035, wash: 0.026 }) } else { .None }
         bg: .Some(p.bg)
         hover_bg: .Some(p.hover_bg)
         pressed_bg: .Some(p.pressed_bg)
@@ -170,7 +177,8 @@ pub fn button_style(t: Theme, props: ButtonProps, p: ButtonPaint, pad_x: f32) ->
         radii: props.group.radii(t.radius_md())
         corners: .Rounded
         pad: ui.Insets.xy(pad_x, 0.0)
-        opacity: if props.disabled { 0.5 } else { 1.0 }
+        opacity: if props.disabled { 0.78 } else { 1.0 }
+        group_opacity: props.disabled
         shadow_blur: if outline { 2.0 } else { 0.0 }
         shadow_dy: if outline { 1.0 } else { 0.0 }
         shadow_alpha: if outline { 0.05 } else { 0.0 }

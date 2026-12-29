@@ -4,7 +4,6 @@ namespace tandem_ui
 
 priv const CLI_BINARY_NAME: str = "tandem"
 priv const CLI_TIMEOUT_NS: u64 = 15_000_000_000u64
-priv const DEMO_TIMEOUT_NS: u64 = 30_000_000_000u64
 
 @derive(Eq, Show)
 pub enum CliError {
@@ -329,20 +328,4 @@ pub fn cli_desktop(cli_path: str, card: str) -> std.Result<str, CliError> needs 
     }
     let args: Vec<str> = ["desktop", validated]
     run_cli_action(cli_path, "交接系统屏幕共享", move args, CLI_TIMEOUT_NS)
-}
-
-/// 调用 `tandem demo` 前台执行本地隔离合成桌面基准并返回真实结果行（不连接其他设备）。
-pub fn cli_demo(cli_path: str) -> std.Result<str, CliError> needs { std.sys.Process } {
-    let args: Vec<str> = ["demo"]
-    let stdout = match run_cli_action(cli_path, "本地合成桌面基准", move args, DEMO_TIMEOUT_NS) {
-        .Ok(s) => s
-        .Err(e) => return .Err(move e)
-    }
-    match parse_demo_line(stdout) {
-        .Ok(line) => .Ok(line)
-        .Err(detail) => .Err(.BadOutput {
-            action: "本地合成桌面基准"
-            detail
-        })
-    }
 }

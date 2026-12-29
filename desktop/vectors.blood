@@ -41,7 +41,7 @@ pub fn draw_brand_mark(mut v: ui.View<Msg>, key: str, size: f32, ink: ui.Color, 
     v.canvas_static(key, ui.Size { w: size, h: size }) { mut c =>
         let main_st = round_stroke(ink, sw)
         let acc_st = round_stroke(accent, sw)
-        // 后层设备窗框（右上偏置，柔和蓝紫描边）
+        // 后层设备窗框（右上偏置，海蓝描边）
         draw_rounded_box(mut c, 8.5, 3.0, 12.5, 9.5, 2.2, scale, acc_st)
         // 前层主屏幕窗框（左下前置，锌黑/纯白描边）
         draw_rounded_box(mut c, 3.0, 9.0, 12.5, 9.5, 2.2, scale, main_st)
@@ -125,7 +125,7 @@ pub fn draw_device_illustration(
         } else {
             // MacBook 笔记本极简线稿
             draw_rounded_box(mut c, 4.0, 4.5, 16.0, 11.2, 1.8, scale, st)
-            // 屏幕内柔紫波浪山脊装饰（呼应主插画）
+            // 屏幕内海蓝波浪山脊装饰（呼应主插画）
             c.quad_bezier(spt(6.2, 12.8, scale), spt(10.2, 8.4, scale), spt(17.8, 11.6, scale), acc)
             // 笔记本机身底座
             c.line(spt(2.0, 18.2, scale), spt(22.0, 18.2, scale), st)
@@ -185,63 +185,5 @@ pub fn draw_link_glyph(mut v: ui.View<Msg>, key: str, size: f32, ink: ui.Color, 
             spt(14.5, 12.8, scale),
             acc,
         )
-    }
-}
-
-/// 绘制本地合成帧回路的极简矢量波形装饰（纯静态装饰图形，无伪造数据）。
-pub fn draw_benchmark_wave(
-    mut v: ui.View<Msg>,
-    key: str,
-    w: f32,
-    h: f32,
-    grid: ui.Color,
-    secondary: ui.Color,
-    accent: ui.Color,
-) {
-    v.canvas_static(key, ui.Size { w, h }) { mut c =>
-        let g_st = round_stroke(grid, 1.0)
-        let s_st = round_stroke(secondary, 1.5)
-        let a_st = round_stroke(accent, 2.0)
-
-        let mid_y = h * 0.52
-        // 参考基准线
-        c.line(ui.canvas.Pt.new(0.0, mid_y), ui.canvas.Pt.new(w, mid_y), g_st)
-        c.line(ui.canvas.Pt.new(0.0, h * 0.24), ui.canvas.Pt.new(w, h * 0.24), g_st)
-        c.line(ui.canvas.Pt.new(0.0, h * 0.80), ui.canvas.Pt.new(w, h * 0.80), g_st)
-
-        // 辅通道解码波
-        c.cubic_bezier(
-            ui.canvas.Pt.new(8.0, mid_y),
-            ui.canvas.Pt.new(w * 0.26, h * 0.86),
-            ui.canvas.Pt.new(w * 0.52, h * 0.22),
-            ui.canvas.Pt.new(w * 0.72, mid_y),
-            s_st,
-        )
-        c.quad_bezier(
-            ui.canvas.Pt.new(w * 0.72, mid_y),
-            ui.canvas.Pt.new(w * 0.86, h * 0.74),
-            ui.canvas.Pt.new(w - 8.0, mid_y),
-            s_st,
-        )
-
-        // 主通道编码与传输波（柔和蓝紫）
-        c.cubic_bezier(
-            ui.canvas.Pt.new(8.0, mid_y),
-            ui.canvas.Pt.new(w * 0.22, h * 0.14),
-            ui.canvas.Pt.new(w * 0.44, h * 0.84),
-            ui.canvas.Pt.new(w * 0.64, h * 0.34),
-            a_st,
-        )
-        c.cubic_bezier(
-            ui.canvas.Pt.new(w * 0.64, h * 0.34),
-            ui.canvas.Pt.new(w * 0.78, h * 0.10),
-            ui.canvas.Pt.new(w * 0.88, h * 0.62),
-            ui.canvas.Pt.new(w - 8.0, mid_y),
-            a_st,
-        )
-
-        // 关键采样节点
-        c.arc(ui.canvas.Pt.new(w * 0.22, h * 0.41), 3.0, 0.0, 6.283185, a_st)
-        c.arc(ui.canvas.Pt.new(w * 0.64, h * 0.34), 3.0, 0.0, 6.283185, a_st)
     }
 }

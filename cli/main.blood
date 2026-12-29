@@ -32,15 +32,16 @@ priv fn run_demo() -> u8 needs { std.sys.Stdio, std.sys.Process } fails { std.sy
     print_line(out.stdout.trim())?
 }
 
-priv fn run(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Env, std.sys.Clock, Sodium } fails { std.sys.IoError } {
+priv fn run(args: Vec<str>, lab: bool) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Env, std.sys.Clock, Sodium } fails { std.sys.IoError } {
     let op = args.get_cloned(0) ?? "help"
     if op == "help" || op == "--help" {
-        return print_line("Tandem 0.1  •  identity | login URL PIN | whoami | logout | list | inbox | check CARD | pair CARD | forget CARD | desktop CARD | demo | status CARD | bench-account CARD\n管理端  tandem server init | list | add ACCOUNT CARD | remove ACCOUNT CARD")?
+        let extras = if lab { " | demo | bench-account CARD" } else { "" }
+        return print_line("Tandem 0.1  •  identity | login URL PIN | whoami | logout | list | inbox | check CARD | pair CARD | forget CARD | desktop CARD | status CARD$extras\n管理端  tandem server init | list | add ACCOUNT CARD | remove ACCOUNT CARD")?
     }
     if op == "server" { return admin(args)? }
-    if op == "demo" && args.len() == 1 { return run_demo()? }
+    if lab && op == "demo" && args.len() == 1 { return run_demo()? }
     let simple = op == "identity" || op == "list" || op == "logout" || op == "whoami" || op == "inbox"
-    if !simple && op != "pair" && op != "check" && op != "forget" && op != "desktop" && op != "login" && op != "status" && op != "bench-account" { return error("未知命令，运行 tandem help。") }
+    if !simple && op != "pair" && op != "check" && op != "forget" && op != "desktop" && op != "login" && op != "status" && !(lab && op == "bench-account") { return error("未知命令，运行 tandem help。") }
     let card = args.get_cloned(1) ?? ""
     if op == "login" {
         if args.len() != 3 || !valid_url(args[1]) || !valid_key(args[2]) { return error("服务器地址或公钥无效。") }
@@ -122,9 +123,17 @@ priv fn run(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Pro
     print_line("已发送邀请，等待对端确认。核验码 $code")?
 }
 
+pub fn client(args: Vec<str>, lab: bool) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Env, std.sys.Clock, Sodium } {
+    if Sodium.init() < 0 { return error("无法初始化系统密码库。") }
+    run(args, lab) catch { std.sys.IoError { .. } => error("操作失败。请检查本机身份文件和用户目录的完整性及权限。") }
+}
+
 pub fn main() -> u8 {
-    provide { std.sys.Host, Sodium } {
-        if Sodium.init() < 0 { return error("无法初始化系统密码库。") }
-        run(std.os.args()) catch { std.sys.IoError { .. } => error("操作失败。请检查本机身份文件和用户目录的完整性及权限。") }
-    }
+    provide { std.sys.Host, Sodium } { client(std.os.args(), true) }
+}
+
+namespace tandem.app
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, tandem.Sodium } { tandem.client(std.os.args(), false) }
 }

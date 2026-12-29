@@ -13,6 +13,9 @@ fi
 (
     cd cli
     blood build tandem.main -o "$root/build/tandem"
+    if [ "$(uname -s)" = Darwin ]; then
+        blood build tandem.app.main -o "$root/build/tandem-app-cli"
+    fi
     blood build tandem.cgi.main -o "$root/build/authority.cgi"
 )
 (

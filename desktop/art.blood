@@ -8,8 +8,6 @@ pub struct Artwork {
     fingerprint: ui.ImageId = ui.ImageId.none()
     check: ui.ImageId = ui.ImageId.none()
     account: ui.ImageId = ui.ImageId.none()
-    activity: ui.ImageId = ui.ImageId.none()
-    gauge: ui.ImageId = ui.ImageId.none()
 }
 
 priv fn marks(s: AppState) -> Artwork {
@@ -27,11 +25,11 @@ priv fn raster(dir: str, name: str, dark: bool) -> Option<svg.Surface> needs { s
     let data = std.sys.Fs.read_text(path) ?? ""
     let icon_tint = if name == "circle-check" || name == "user-round-check" {
         if dark { "#69e4c6" } else { "#12836b" }
-    } else if dark { "#b5b9e6" } else { "#616796" }
+    } else if dark { "#8dd3ff" } else { "#2367a2" }
     let source = data.replace("currentColor", icon_tint)
     if name == "pair" {
         if dark {
-            source = source.replace("#25294b", "#7275ae").replace("#d7dafa", "#c9cef5").replace("#7977eb", "#928bff")
+            source = source.replace("#102c47", "#779fbe").replace("#147be5", "#64c6ff")
         }
         return try svg.render(source, 1000, 400)
     }
@@ -58,8 +56,6 @@ priv fn attach_art(mut runner: ui.app.Runner<ui.app.Main, Msg>, dark: bool) -> A
         fingerprint: upload(mut runner, dir, "fingerprint-pattern", dark)
         check: upload(mut runner, dir, "circle-check", dark)
         account: upload(mut runner, dir, "user-round-check", dark)
-        activity: upload(mut runner, dir, "activity", dark)
-        gauge: upload(mut runner, dir, "gauge", dark)
     }
 }
 
@@ -73,7 +69,7 @@ pub fn artwork(mut v: ui.View<Msg>, key: str, w: f32, h: f32, id: ui.ImageId) {
 
 test "all bundled illustrations and icons render with transparency in both themes" {
     provide { std.sys.SystemFs } {
-        for name in ["pair", "key-round", "fingerprint-pattern", "circle-check", "user-round-check", "activity", "gauge"] {
+        for name in ["pair", "key-round", "fingerprint-pattern", "circle-check", "user-round-check"] {
             for dark in [true, false] {
                 let .Some(surf) = raster("../assets/svg", name, dark) else { assert false; return }
                 assert surf.pixels.len() == surf.width * surf.height * 4

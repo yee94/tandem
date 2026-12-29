@@ -14,12 +14,14 @@ for file in assets/svg/*; do
     install -m 644 "$file" build/svg/
 done
 install -m 644 THIRD_PARTY_NOTICES.txt "$resources/THIRD_PARTY_NOTICES.txt"
-for name in tandem-ui tandem tandem-relay tandem-lab; do
-    install -m 755 "build/$name" "$bin/$name"
+# Older development builds bundled the local frame experiments.
+rm -f "$bin/tandem-relay" "$bin/tandem-lab"
+install -m 755 build/tandem-ui "$bin/tandem-ui"
+install -m 755 build/tandem-app-cli "$bin/tandem"
+for name in tandem-ui tandem; do
     if otool -L "$bin/$name" | grep -q libsodium; then exit 1; fi
     codesign --force -s - -o runtime "$bin/$name"
 done
 codesign --force -s - -o runtime "$app"
 codesign --verify --deep --strict "$app"
-"$bin/tandem" demo
 ditto -c -k --keepParent "$app" build/Tandem-macOS-arm64.zip

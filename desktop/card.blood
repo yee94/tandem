@@ -272,8 +272,3 @@ pub fn parse_single_line(stdout: str, empty_msg: str) -> std.Result<str, str> {
     }
     .Err(empty_msg.clone())
 }
-
-/// 从 `tandem demo` 输出中提取首条非空结果行。
-pub fn parse_demo_line(stdout: str) -> std.Result<str, str> {
-    parse_single_line(stdout, "本地合成桌面基准未返回测试结果行")
-}

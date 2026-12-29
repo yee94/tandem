@@ -5,9 +5,9 @@
 /// `v.stack` so it covers the window.
 namespace shadcn
 
-/// The `fixed inset-0 bg-black/50` scrim. Clicking it sends `on_close` when `dismissable`.
+/// The translucent scrim. Clicking it sends `on_close` when `dismissable`.
 pub fn overlay<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, key: str, dismissable: bool, on_close: Msg, body: |mut ui.View<Msg>| -> ()) {
-    let st = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(ui.Color.srgb(0u8, 0u8, 0u8, 0.5)), fade_enter: true, fade_exit: true })
+    let st = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(ui.Color.from_rgb(0x03172bu32, 0.24)), fade_enter: true, fade_exit: true })
     v.stack(key, ui.Box { style: st, w: .Fill, h: .Fill }) { mut v =>
         let bd = v.style(ui.Style { bg: .Some(ui.Color.clear()) })
         v.rect("backdrop", ui.Box { style: bd, w: .Fill, h: .Fill })
@@ -39,16 +39,14 @@ priv fn modal<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, key: str, widt
             let st = v.style(ui.Style {
                 overlay: true
                 blocks_input: true
-                bg: .Some(t.background)
-                color: .Some(t.foreground)
-                border_w: 1.0
-                border: .Some(t.border)
+                frost: 1.0
+                glass: .Surface
+                bg: .Some(t.popover)
+                color: .Some(t.popover_foreground)
+                border: .Some(ui.Color.from_rgb(0xffffffu32, if t.dark { 0.2 } else { 0.85 }))
                 radius: t.radius_lg()
                 corners: .Rounded
                 pad: ui.Insets.all(24.0)
-                shadow_blur: 24.0
-                shadow_dy: 8.0
-                shadow_alpha: if t.dark { 0.5 } else { 0.15 }
                 fade_enter: true
                 fade_exit: true
                 scale: 1.0
@@ -127,12 +125,11 @@ priv fn sheet_panel<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, side: Si
     let st = v.style(ui.Style {
         overlay: true
         blocks_input: true
-        bg: .Some(t.background)
-        color: .Some(t.foreground)
-        border_w: 1.0
-        border: .Some(t.border)
-        shadow_blur: 24.0
-        shadow_alpha: if t.dark { 0.5 } else { 0.15 }
+        frost: 1.0
+        glass: .Surface
+        bg: .Some(t.popover)
+        color: .Some(t.popover_foreground)
+        border: .Some(ui.Color.from_rgb(0xffffffu32, if t.dark { 0.2 } else { 0.85 }))
         fade_enter: true
         fade_exit: true
         enter_dy: if side is .Bottom { 24.0 } else if side is .Top { -24.0 } else { 0.0 }

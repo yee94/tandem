@@ -68,9 +68,6 @@ priv layer MockLoggedInProcess: std.sys.Process {
         if sub == "logout" && cmd.args.len() == 1u64 {
             return ok_output("")
         }
-        if sub == "demo" && cmd.args.len() == 1u64 {
-            return ok_output("frames=60 320x180 encode=0.42ms decode=0.18ms ratio=4.8x\n")
-        }
         err_output(1u8, "unexpected args")
     }
     fn self_path() -> str fails { std.sys.IoError } { SAMPLE_EXE_PATH }
@@ -101,9 +98,6 @@ priv layer MockLoggedOutProcess: std.sys.Process {
         if sub == "pair" || sub == "desktop" || sub == "check" {
             return err_output(1u8, "account login required")
         }
-        if sub == "demo" {
-            return ok_output("frames=60 320x180 local-only ok\n")
-        }
         err_output(1u8, "rejected")
     }
     fn self_path() -> str fails { std.sys.IoError } { SAMPLE_EXE_PATH }
@@ -116,9 +110,6 @@ priv layer MockLoggedOutProcess: std.sys.Process {
 priv layer MockFailingProcess: std.sys.Process {
     fn run_status(cmd: std.sys.Command) -> std.sys.Output fails { std.sys.IoError } {
         let sub = if cmd.args.is_empty() { "" } else { cmd.args[0u64] }
-        if sub == "demo" {
-            return ok_output("   \n\n")
-        }
         if sub == "list" {
             return ok_output("bad-card-line\n")
         }
@@ -215,7 +206,7 @@ test "missing sibling CLI reports explicit MissingBinary error" {
     }
 }
 
-test "full logged-in CLI workflow updates account, identity, peers, check code, desktop, demo, and logout" {
+test "full logged-in CLI workflow updates account, identity, peers, check code, desktop, and logout" {
     provide { std.sys.MemFs } {
         seed_mock_cli_fs()?
         provide { MockLoggedInProcess } {
@@ -243,13 +234,6 @@ test "full logged-in CLI workflow updates account, identity, peers, check code, 
                 assert(n.detail.contains("独立完成认证"))
             }
 
-            // 本地合成桌面基准
-            reduce(mut s, .RunDemo, mut cmds)
-            let act_demo = std.mem.replace(mut s.pending, .None)
-            execute_cli_action(mut s, move act_demo)
-            assert(s.demo_runs == 1u64)
-            assert(s.demo_result == .Some("frames=60 320x180 encode=0.42ms decode=0.18ms ratio=4.8x"))
-
             // 登出确认与执行
             reduce(mut s, .RequestLogout, mut cmds)
             assert(s.modal is .ConfirmLogout)
@@ -263,7 +247,7 @@ test "full logged-in CLI workflow updates account, identity, peers, check code, 
     }
 }
 
-test "logged-out startup keeps offline identity and demo working while CLI rejects pair and desktop" {
+test "logged-out startup keeps offline identity working while CLI rejects pair and desktop" {
     provide { std.sys.MemFs } {
         seed_mock_cli_fs()?
         provide { MockLoggedOutProcess } {
@@ -281,23 +265,16 @@ test "logged-out startup keeps offline identity and demo working while CLI rejec
                 assert(n.tone == .Danger)
                 assert(n.detail.contains("account login required"))
             }
-
-            // 离线合成桌面基准依然可用
-            execute_cli_action(mut s, .RunDemo)
-            assert(s.demo_result == .Some("frames=60 320x180 local-only ok"))
         }
     }
 }
 
-test "CLI errors, timeouts, empty demo, and malformed list fail explicitly" {
+test "CLI errors, timeouts, and malformed list fail explicitly" {
     provide { std.sys.MemFs } {
         seed_mock_cli_fs()?
         provide { MockFailingProcess } {
             let list_res = cli_list(SAMPLE_CLI_PATH)
             assert(list_res is .Err(.BadOutput { .. }))
-
-            let demo_res = cli_demo(SAMPLE_CLI_PATH)
-            assert(demo_res is .Err(.BadOutput { .. }))
 
             let desktop_res = cli_desktop(SAMPLE_CLI_PATH, SAMPLE_PEER_CARD)
             assert(desktop_res is .Err(.TimedOut { .. }))
@@ -363,8 +340,6 @@ test "headless UI renders cleanly in light and dark themes across modals and sta
         s.last_check_card = .Some(peer.raw.clone())
         s.last_check_code = .Some("482-917")
     }
-    s.demo_result = .Some("frames=60 320x180 encode=0.42ms decode=0.18ms")
-    s.demo_runs = 1u64
 
     let scene = ui.Scene.open<Msg>(1280u64, 920.0, 800.0)
     let sh = ui.FakeShell {}
@@ -412,7 +387,7 @@ test "redesigned navigation, drawers, dialogs, inbox auto-open, and responsive v
         s.identity = .Some(move local)
     }
 
-    // 1. 未登录态：首屏、完整卡弹窗与离线基准弹窗
+    // 1. 未登录态：首屏与完整配对卡的两种外观
     let scene = ui.Scene.open<Msg>(1280u64, 740.0, 580.0)
     let sh = ui.FakeShell {}
     let text = ui.OutlineText {}
@@ -427,8 +402,9 @@ test "redesigned navigation, drawers, dialogs, inbox auto-open, and responsive v
     scene.invalidate()
     let _ = scene.step_outline_with(s, mut sh, text, draw_app)
 
-    reduce(mut s, .OpenDemoDialog, mut cmds)
-    assert(s.modal is .DemoDialog)
+    reduce(mut s, .ToggleTheme, mut cmds)
+    assert(s.theme is .Light)
+    assert(s.modal is .IdentityDetail)
     scene.invalidate()
     let _ = scene.step_outline_with(s, mut sh, text, draw_app)
 
@@ -446,7 +422,7 @@ test "redesigned navigation, drawers, dialogs, inbox auto-open, and responsive v
     scene.invalidate()
     let _ = scene.step_outline_with(s, mut sh, text, draw_app)
 
-    // 切换到本机身份与本地基准页（深色模式）
+    // 切换到本机身份与设备列表（深色模式）
     s.modal = .None
     s.theme = .Dark
     reduce(mut s, .SelectNav { tab: .Identity }, mut cmds)
@@ -454,8 +430,9 @@ test "redesigned navigation, drawers, dialogs, inbox auto-open, and responsive v
     scene.invalidate()
     let _ = scene.step_outline_with(s, mut sh, text, draw_app)
 
-    reduce(mut s, .SelectNav { tab: .Benchmark }, mut cmds)
-    assert(s.nav is .Benchmark)
+    reduce(mut s, .SelectNav { tab: .Devices }, mut cmds)
+    assert(s.nav is .Devices)
+    if parse_card(SAMPLE_PEER_CARD) is .Ok(peer) { s.peers.push(move peer) }
     scene.invalidate()
     let _ = scene.step_outline_with(s, mut sh, text, draw_app)
     assert(sh.presented >= 7u64)

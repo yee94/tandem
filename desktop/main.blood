@@ -3,8 +3,8 @@
 namespace tandem_ui
 
 priv const WINDOW_TITLE: str = "Tandem"
-priv const INITIAL_W: f32 = 920.0
-priv const INITIAL_H: f32 = 800.0
+priv const INITIAL_W: f32 = 980.0
+priv const INITIAL_H: f32 = 720.0
 priv const MIN_W: f32 = 740.0
 priv const MIN_H: f32 = 580.0
 priv const SCENE_CAPACITY: u64 = 1280u64
@@ -17,6 +17,22 @@ priv fn window_spec(theme: ui.tokens.Theme) -> ui.app.WindowSpec {
         }
         theme
         capacity: SCENE_CAPACITY
+    }
+}
+
+priv fn declare_window(s: AppState, mut sh: ui.app.Shell<ui.app.Main, Msg>) {
+    sh.window_with(ui.app.MAIN, WINDOW_TITLE, window_spec(s.theme))
+}
+
+priv fn apply_glass(mut r: ui.app.Runner<ui.app.Main, Msg>, theme: ui.tokens.Theme) needs { ui.WindowHost } {
+    let knobs = ui.GlassKnobs {
+        appearance: if theme is .Dark { .Dark } else { .Light }
+        tint_rgb: 0x0077ccu32
+        tint_alpha: 0.12
+        ..ui.GlassKnobs.glass(.Regular, 0.0)
+    }
+    let _ = r.with_window(ui.app.MAIN) { mut w =>
+        let _ = w.set_glass(knobs)
     }
 }
 
@@ -67,17 +83,23 @@ priv fn run_desktop() -> u8 needs { ui.WindowHost, std.sys.Process, std.sys.Fs }
     defer r.close()
 
     let state = AppState.initial()
-    let opened = false
 
     // 启动前先同步拉取一次本机配对卡、账号状态与本地已配对清单，确保首帧即展示真实状态或明确错误。
     let initial_action = take_pending(mut state)
     execute_cli_action(mut state, move initial_action)
 
+    // 首次显示前绑定窗口材质与 SVG 纹理，避免等下一次输入才绘出插画。
+    declare_window(state, mut r.sh)
+    r.reconcile_windows()
+    if !r.is_open(ui.app.MAIN) { return 2u8 }
+    apply_glass(mut r, state.theme)
+    let glass_dark = state.theme is .Dark
+    state.light_art = attach_art(mut r, false)
+    state.dark_art = attach_art(mut r, true)
+
     while r.next(
         mut state,
-        |s, mut sh| {
-            sh.window_with(ui.app.MAIN, WINDOW_TITLE, window_spec(s.theme))
-        },
+        declare_window,
         |_wid, s, mut v| {
             draw_app(s, mut v)
         },
@@ -85,13 +107,10 @@ priv fn run_desktop() -> u8 needs { ui.WindowHost, std.sys.Process, std.sys.Fs }
             reduce(mut s, move msg, mut cmds)
         },
     ) {
-        if !opened {
-            if !r.is_open(ui.app.MAIN) {
-                return 2u8
-            }
-            opened = true
-            state.light_art = attach_art(mut r, false)
-            state.dark_art = attach_art(mut r, true)
+        let dark = state.theme is .Dark
+        if glass_dark != dark {
+            apply_glass(mut r, state.theme)
+            glass_dark = dark
             r.invalidate(ui.app.MAIN)
             r.wake_now()
         }
