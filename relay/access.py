@@ -258,11 +258,16 @@ with contextlib.ExitStack() as stack:
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as udp:
         udp.settimeout(0.2)
         challenge = b'TDO2' + os.urandom(20)
-        for _ in range(20):
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
             assert coordinator.poll() is None
-            udp.sendto(challenge + bytes(20), ('127.0.0.1', int(endpoint.split(':')[1])))
             try:
+                udp.sendto(challenge + bytes(20), ('127.0.0.1', int(endpoint.split(':')[1])))
                 reply = udp.recv(64)
+            except (ConnectionResetError, ConnectionRefusedError):
+                # Windows can report ICMP port unreachable before the child binds UDP.
+                time.sleep(0.1)
+                continue
             except socket.timeout:
                 continue
             assert len(reply) == 44 and reply[:24] == challenge
