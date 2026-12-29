@@ -125,8 +125,6 @@ System resource policy:
 | Local AI RPC | Unix Socket only, off by default | No TCP port used |
 | Account endpoint | `POST /account` (≤ 768 B) | Sits behind any existing HTTPS reverse proxy |
 
-> Tandem uses standard public cryptography (Ed25519, XChaCha20-Poly1305) and standard HTTPS. An independent implementation does not imply invisibility, and Tandem provides no process-hiding or security-evasion mechanisms.
-
 ---
 
 ## Performance & Resource Usage
