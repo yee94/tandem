@@ -22,6 +22,7 @@ pub struct TrafficBoard {
 priv fn traffic_kind(kind: str) -> str {
     match kind {
         "login" => "账号认证"
+        "discover" => "设备发现"
         "inbox" => "收取邀请"
         "check" => "核对设备"
         "pair" => "设备配对"

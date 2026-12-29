@@ -1,0 +1,98 @@
+namespace tandem
+
+// The reusable login line is issued once. Only the verification key lives on disk.
+priv fn issue_account(root: str, args: Vec<str>) -> u8 needs { Windows, std.sys.Fs, std.sys.Stdio, Sodium } fails { std.sys.IoError } {
+    if args.len() != 4 || !valid_account(args[2]) || !valid_url(args[3]) || !args[3].starts_with("https://") {
+        return error("用法：tandem server create|rotate 账号 HTTPS地址")
+    }
+    let file = "$root/account-${args[2]}"
+    if std.sys.Fs.exists(file)? != (args[1] == "rotate") { return error("账号已开通或尚未创建。重置登录密钥请显式使用 rotate。") }
+    let seed = Vec.filled<u8>(32, 0)
+    defer Sodium.clear(mut seed)
+    let sk = Vec.filled<u8>(64, 0)
+    defer Sodium.clear(mut sk)
+    let pk = Vec.filled<u8>(32, 0)
+    let identity = read_seed(root)?
+    defer Sodium.clear(mut identity)
+    if Sodium.derive(mut pk, mut sk, identity) != 0 { fail refused() }
+    let pin = std.enc.hex_str(pk)
+    Sodium.random(mut seed)
+    if Sodium.derive(mut pk, mut sk, seed) != 0 { fail refused() }
+    std.sys.write_text(file, std.enc.hex_str(pk))?
+    print_line("${args[3]} $pin ${args[2]} ${std.enc.hex_str(seed)}")?
+}
+
+priv fn account_proof(credential: str, message: str) -> str needs { Sodium } fails { std.sys.IoError } {
+    let seed = std.enc.hex_decode_vec(credential) ?? []
+    defer Sodium.clear(mut seed)
+    let sk = Vec.filled<u8>(64, 0)
+    defer Sodium.clear(mut sk)
+    let pk = Vec.filled<u8>(32, 0)
+    if seed.len() != 32 || Sodium.derive(mut pk, mut sk, seed) != 0 { fail refused() }
+    let proof = signed(sk, message)?
+    proof[(message.len()+1)..proof.len()].clone()
+}
+
+priv fn enroll(root: str, rows: Vec<str>, account: str, card: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let row = "$account $card"
+    if rows.contains(row) { return }
+    let count: u64 = 0
+    for item in rows {
+        let pair = item.split(" ")
+        if pair[1][4..68] == card[4..68] { fail refused() }
+        if pair[0] == account {
+            if std.text.lower(pair[1][69..pair[1].len()]) == std.text.lower(card[69..card.len()]) { fail refused() }
+            count += 1
+        }
+    }
+    if rows.len() >= 4096 || count >= 256 { fail refused() }
+    let updated = rows.clone()
+    updated.push(row)
+    std.sys.write_text("$root/accounts", std.text.join(updated, "\n"))?
+}
+
+priv fn remove_device(root: str, rows: Vec<str>, card: str) needs { Windows, std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.write_text("$root/revoked-${card[4..68]}", "1")?
+    purge_links(root, card)?
+    let kept = rows.filter { row => row.split(" ")[1] != card }
+    std.sys.write_text("$root/accounts", std.text.join(kept, "\n"))?
+}
+
+// A device signature alone cannot add devices or revoke another device.
+priv fn account_change(root: str, rows: Vec<str>, f: Vec<str>, intent: Intent) needs { Windows, std.sys.Fs, Sodium } fails { std.sys.IoError } {
+    let proof = f[4].split(":")
+    if proof.len() != 2 || !valid_account(intent.account) { fail refused() }
+    let public = read_private("$root/account-${intent.account}", 64)?
+    let payload = "Tandem/account/v1|${f[1]}|${f[2]}|${f[3]}|${proof[0]}|${f[5]}|${f[6]}"
+    if !authentic(std.text.from_utf8_slice(public) ?? "", payload, proof[1]) { fail refused() }
+    if intent.op == "join" {
+        if proof[0] != "-" || std.sys.Fs.exists("$root/revoked-${intent.mine[4..68]}")? { fail refused() }
+        accept_once(root, intent)?
+        enroll(root, rows, intent.account, intent.mine)?
+    } else {
+        if !valid_card(proof[0]) || proof[0] == intent.mine || owner(rows, intent.mine) != .Some(intent.account.clone()) || owner(rows, proof[0]) != .Some(intent.account.clone()) { fail refused() }
+        accept_once(root, intent)?
+        remove_device(root, rows, proof[0])?
+    }
+}
+
+priv fn directory(root: str, rows: Vec<str>, intent: Intent, now: i64) -> str needs { Windows, std.sys.Fs } fails { std.sys.IoError } {
+    let links = read_links(root)?.filter { item => item.starts_with("${intent.mine} ") || item.contains(" ${intent.mine} ") }
+    let result = Vec.new<str>()
+    for row in rows {
+        let parts = row.split(" ")
+        if parts[0] != intent.account || parts[1] == intent.mine { continue }
+        let peer = parts[1]
+        let state = "new"
+        for link in links {
+            let pair = link.split(" ")
+            let sent = pair[0] == intent.mine && pair[1] == peer
+            if !sent && !(pair[1] == intent.mine && pair[0] == peer) { continue }
+            if pair[2] == "ready" { state = "ready" }
+            else if (std.num.parse_i64(pair[3]) ?? 0) >= now - 600000000000 { state = if sent { "sent" } else { "received" } }
+            break
+        }
+        result.push("$state $peer")
+    }
+    std.text.join(result, "\n")
+}

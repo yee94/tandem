@@ -99,20 +99,31 @@ Tandem
 
 ### 帧编解码与加解密（本地合成 1,000 帧）
 
-`tandem-lab --bench`，320×180 RGBA 低变化率画面（不含画面生成），含增量编码、XChaCha20-Poly1305 加解密、传输与逐字节校验：
+`tandem-lab --bench`，320×180 RGBA 低变化率画面（不含画面生成），含增量编码、XChaCha20-Poly1305 加解密、传输与逐字节校验。原始 **230.4 MB** → 增量 **463 KiB**（~**497:1**）→ 含帧头与 AEAD 标签 **519 KiB**（**0.23%**）。
 
-- **体积**：原始 **230.4 MB** → 增量 **463 KiB**（~**497:1**）→ 含帧头与 AEAD 标签 **519 KiB**（**0.23%**）
+| 平台与路径 | P50 | P95 | P99 | FPS | 像素处理 | 密文流量 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| macOS ARM64 内存 | **16.67 µs** | 19.42 µs | 22.63 µs | 58,672 | 13.5 GB/s | 30.5 MB/s |
+| macOS ARM64 管道 | **28.04 µs** | 34.13 µs | 39.04 µs | 35,174 | 8.1 GB/s | 18.3 MB/s |
+| Linux ARM64 内存 | **17.29 µs** | 21.04 µs | 29.50 µs | 55,656 | 12.8 GB/s | 28.9 MB/s |
+| Linux ARM64 管道 | **48.33 µs** | 59.96 µs | 264.83 µs | 15,909 | 3.7 GB/s | 8.3 MB/s |
+| Linux x86_64 内存 | **23.72 µs** | 31.50 µs | 41.30 µs | 39,826 | 9.2 GB/s | 20.7 MB/s |
+| Linux x86_64 管道 | **50.06 µs** | 74.50 µs | 83.47 µs | 18,641 | 4.3 GB/s | 9.7 MB/s |
 
-| 平台与路径 | P50 | P95 | P99 | FPS | 密文吞吐 |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| macOS ARM64 内存 | **16.67 µs** | 19.42 µs | 22.63 µs | 58,672 | 30.5 MB/s |
-| macOS ARM64 管道 | **28.04 µs** | 34.13 µs | 39.04 µs | 35,174 | 18.3 MB/s |
-| Linux ARM64 内存 | **17.29 µs** | 21.04 µs | 29.50 µs | 55,656 | 28.9 MB/s |
-| Linux ARM64 管道 | **48.33 µs** | 59.96 µs | 264.83 µs | 15,909 | 8.3 MB/s |
-| Linux x86_64 内存 | **23.72 µs** | 31.50 µs | 41.30 µs | 39,826 | 20.7 MB/s |
-| Linux x86_64 管道 | **50.06 µs** | 74.50 µs | 83.47 µs | 18,641 | 9.7 MB/s |
+> 「密文流量」是压缩后数据体积 ÷ 整条链路耗时，不是加密带宽上限。
 
-### CPU 与内存
+### 持续传输与峰值（含 `tandem-relay`，macOS ARM64）
+
+本机调用真实 `build/tandem-relay` 经匿名管道往返，端侧同一进程完成 XChaCha20-Poly1305 加密 + 解密（双向全链路），CPU 为单核占比：
+
+| 场景 | 分包 | 速率 | 端侧 CPU | Relay CPU | 合计 CPU | 端侧 RSS | Relay RSS |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 限速 20 MiB/s（5 s） | 64 KiB | **20.01 MiB/s** | 7.18% | **0.99%** | **8.18%** | 1.97 MiB | **1.75 MiB** |
+| 限速 20 MiB/s（5 s） | 256 KiB | **20.04 MiB/s** | 6.68% | **0.61%** | **7.29%** | 2.70 MiB | **1.94 MiB** |
+| 不限速峰值 | 64 KiB | **270.90 MiB/s** | 90.35% | 10.14% | 100.49% | 1.94 MiB | 1.75 MiB |
+| 不限速峰值 | 256 KiB | **296.90 MiB/s** | 93.71% | 6.53% | 100.24% | 2.69 MiB | 1.94 MiB |
+
+### CPU 与内存（控制面与基准进程）
 
 | 指标 | 实测值 | 范围 |
 | --- | ---: | --- |
@@ -121,7 +132,7 @@ Tandem
 | 峰值 Footprint | **3.61 MiB** | 同上 |
 | 控制面后台 | **无常驻进程** | 按需调用 CLI / CGI |
 
-未测项：真实跨网转发带宽上限、GUI 常驻 CPU/内存、真实远程桌面延迟与丢包恢复、Relay 高并发压测。原始数据与复现步骤见 [benchmarks/README.md](benchmarks/README.md)。
+未测项：真实跨网 TCP/UDP/TLS 转发吞吐、GUI 常驻 CPU/内存、真实远程桌面延迟与丢包恢复、Relay 多客户端高并发。原始数据与复现步骤见 [benchmarks/README.md](benchmarks/README.md)。
 
 ---
 
@@ -146,9 +157,9 @@ Tandem
 
 ### 1. 登录或自建服务器
 
-- **加入已有服务器**：登录页点「如何获取登录信息」，将本机配对卡发给管理员；收到「`https://... <服务器公钥>`」后整行粘贴登录。
+- **加入已有服务器**：管理员只需开通一次账号。把完整登录信息保存在密码管理器，在自己的每台设备上粘贴登录。设备页自动发现同账号设备，选择对方发起邀请，核对指纹后在另一端接受。也可自行拒绝、撤回、解除配对或验证账号密钥后移除设备。
 - **自己部署**：用 [Docker Compose](SELF_HOSTING.md#docker-compose-部署) 启动 `ghcr.io/yee94/tandem-relay:latest`（`amd64` / `arm64`），或直接复制 [For AI 部署指令](SELF_HOSTING.md#for-ai--复制给你的-ai-助手)。
-- **Web 后台**：按需[临时开启 `tandem-web`](SELF_HOSTING.md#临时开启-web-管理后台)登记或撤销设备。
+- **Web 后台**：按需[临时开启 `tandem-web`](SELF_HOSTING.md#临时开启-web-管理后台)创建账号、重置登录密钥或撤销设备。
 
 ### 2. 分配 `.tandem` 域名
 
@@ -177,14 +188,14 @@ Mac 登录后开启「设置 → AI 操作」并点「复制给 AI」，发给�
 # 管理员
 export TANDEM_SERVER_DIR="$HOME/.tandem-server"
 build/tandem server init "https://auth.example.com/account"
-build/tandem server add studio "$CARD_A"
-build/tandem server add studio "$CARD_B"
+build/tandem server create studio https://auth.example.com/account
 build/tandem server list
 
 # 客户端
 build/tandem identity
-build/tandem login "$URL" "$SERVER_PUBLIC_KEY"
+build/tandem login < "$PRIVATE_LOGIN_FILE"  # 只通过标准输入提供登录信息
 build/tandem whoami
+build/tandem discover
 build/tandem check "$OTHER_CARD"
 build/tandem pair "$OTHER_CARD"
 build/tandem inbox
@@ -226,7 +237,7 @@ macOS 自动更新通过系统 `curl` 检查 [GitHub Releases](https://github.co
 ## 安全边界
 
 - 本地身份种子权限为目录 `0700`、文件 `0600`。
-- 请求与响应使用 libsodium Ed25519 签名并绑定随机挑战，服务端校验时差（< 30 秒）、账号归属与双方确认；不可达时拒绝新操作。
+- 客户端与 Relay 之间使用 HTTPS，账号与配对请求、回复还会使用 libsodium sealed box 加密、Ed25519 签名并绑定随机挑战。请同步升级客户端和服务端，旧明文协议无法连接。远程 Web 管理请使用 SSH 隧道。
 - 服务端仅存设备名、公钥、账号与配对状态，不经手业务正文。
 - 系统桌面交接仅传短主机名，未绑定 Tandem 公钥，需在系统窗口中复核目标与凭据。
 - 尚未经过独立安全审计。

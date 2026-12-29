@@ -1,0 +1,5 @@
+tandem_relay_20m_bench os=macos arch=arm64 relay=build/tandem-relay aead=xchacha20poly1305_ietf transport=local_pipe boundary=no_tcp_tls_no_multi_client
+mode=paced20_64k payload=65536B frames=1600 wall=4.998s payload_mib_s=20.01 wire_mib_s=20.03 client_cpu=0.359s(7.18%) relay_cpu=0.050s(0.99%) total_cpu=8.18% client_rss=1.97MiB relay_rss=1.75MiB
+mode=paced20_256k payload=262144B frames=400 wall=4.991s payload_mib_s=20.04 wire_mib_s=20.04 client_cpu=0.333s(6.68%) relay_cpu=0.031s(0.61%) total_cpu=7.29% client_rss=2.70MiB relay_rss=1.94MiB
+mode=peak_64k payload=65536B frames=3200 wall=0.738s payload_mib_s=270.90 wire_mib_s=271.13 client_cpu=0.667s(90.35%) relay_cpu=0.075s(10.14%) total_cpu=100.49% client_rss=1.94MiB relay_rss=1.75MiB
+mode=peak_256k payload=262144B frames=800 wall=0.674s payload_mib_s=296.90 wire_mib_s=296.96 client_cpu=0.631s(93.71%) relay_cpu=0.044s(6.53%) total_cpu=100.24% client_rss=2.69MiB relay_rss=1.94MiB

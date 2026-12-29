@@ -25,7 +25,7 @@ admin() { docker exec "$name" tandem server "$@"; }
 client() {
     host=$1
     shift
-    docker exec -e HOME=/tmp "$name-$host" tandem "$@"
+    docker exec -i -e HOME=/tmp "$name-$host" tandem "$@"
 }
 start
 test "$(docker exec "$name" id -u)" != 0
@@ -36,16 +36,22 @@ for path in identity authority.cgi tandem; do
 done
 pin=$(admin init)
 test "$(admin init https://relay.example.org/account)" = "https://relay.example.org/account $pin"
+line=$(admin create studio https://relay.example.org/account | sed "s|https://relay.example.org/account|$url|")
+test "$(admin accounts)" = studio
+if admin create studio https://relay.example.org/account >/dev/null 2>&1; then exit 1; fi
 for host in a b; do
     docker run -d --network host --name "$name-$host" --hostname "test-$host" "$image" sleep 180 >/dev/null
     if client "$host" login "$url" "$pin" >/dev/null 2>&1; then exit 1; fi
-    admin add studio "$(client "$host" identity)"
-    client "$host" login "$url" "$pin" >/dev/null
+    printf '%s\n' "$line" | client "$host" login >/dev/null
     test "$(client "$host" whoami)" = studio
 done
 a=$(client a identity)
 b=$(client b identity)
+test "$(client a discover)" = "new $b"
+test "$(client b discover)" = "new $a"
 client a pair "$b" >/dev/null
+test "$(client a discover)" = "sent $b"
+test "$(client b discover)" = "received $a"
 test "$(client b inbox)" = "$a"
 client b pair "$a" >/dev/null
 test "$(client a status "$b")" = ready
@@ -54,6 +60,13 @@ start
 test "$(admin init)" = "$pin"
 test "$(client a whoami)" = studio
 test "$(client a status "$b")" = ready
-admin remove studio "$b"
+test "$(client a discover)" = "ready $b"
+client b forget "$a" >/dev/null
+test "$(client a discover)" = "new $b"
+new=$(admin rotate studio https://relay.example.org/account | sed "s|https://relay.example.org/account|$url|")
+if printf '%s\n' "$line" | client a revoke "$b" >/dev/null 2>&1; then exit 1; fi
+printf '%s\n' "$new" | client a revoke "$b" >/dev/null
+test -z "$(client a discover)"
+if printf '%s\n' "$new" | client b login >/dev/null 2>&1; then exit 1; fi
 if client b login "$url" "$pin" >/dev/null 2>&1; then exit 1; fi
 echo 'Relay registration, pairing, persistence and revocation passed.'

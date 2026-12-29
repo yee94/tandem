@@ -14,7 +14,7 @@
 
 ## 构建与发布
 
-`web/` 是根 workspace 下的 `tandem_web` 包。管理页面使用浏览器原生表单和桌面端的 SVG，Blood CGI 只接受 `list`、`init`、`add`、`remove`，通过参数数组调用同一版本的 `tandem server`。CLI 负责登记校验、数据锁和撤销配对。管理 CGI 只打进 Web 镜像，Relay 不提供管理路由。
+`web/` 是根 workspace 下的 `tandem_web` 包。管理页面使用浏览器原生表单和桌面端的 SVG，Blood CGI 通过参数数组调用同一版本的 `tandem server`，支持 `accounts`、`create`、`rotate`、`list`、`init`、`add`、`remove`。管理 CGI 只打进 Web 镜像，仅通过本机回环或 SSH 隧道访问。
 
 在 Linux 上从仓库根目录构建并验证两个容器。部署步骤见[自部署指南](SELF_HOSTING.md#临时开启-web-管理后台)。
 
@@ -35,7 +35,9 @@ Windows CI 使用固定版本的官方 PowerShell 安装脚本，按 workspace �
 
 ## 账号约束
 
-`identity` 可离线获取。管理员在服务端将已核验卡绑定到账号。`login <url> <pin>` 核验服务端公钥与设备归属后保存配置，成功输出账号名。`whoami` 在线核验返回账号名，`logout` 移除本地登录与配对。未登录、服务不可用、设备撤销、账号不同均不允许配对或发起桌面交接。`check <card>` 在线确认同账号后输出双方可对照的短码。`list` 为本地记录，不承诺对端在线。合成帧自测不连接其他设备。
+`server create` 生成随机账号密钥，仅持久化公钥。`login` 从标准输入读取登录行，使用账号签名证明新设备归属；撤销其他设备同样需要账号签名。已登记设备用自身密钥登录。`discover` 只返回同账号下的其他设备，发现和配对分开；`list` 仍为本地记录。`logout` 清理本地配置，保留设备身份。
+
+公网使用 HTTPS。客户端将签名请求用 libsodium sealed box 封给预先核对的服务器公钥，CGI 解密验签后把绑定该请求的签名回复加密给设备公钥。请求为二进制，回复使用十六进制。代理与 CGI 之间仍是密文。仅隔离测试可用字面回环地址 HTTP，消息加密不变。旧版明文协议不再接收。Relay 可读账号、设备和配对状态，系统桌面会话独立协商安全性。
 
 ## 后续产品设计输入
 

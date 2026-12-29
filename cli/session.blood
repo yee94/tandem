@@ -27,26 +27,26 @@ priv fn system_program(name: str) -> str needs { Windows } fails { std.sys.IoErr
     std.path.join(dir, name)
 }
 
-priv fn post(url: str, body: str, mut sample: Transfer) -> str needs { Windows, std.sys.Process } fails { std.sys.IoError } {
+priv fn post(url: str, body: [u8], mut sample: Transfer) -> str needs { Windows, std.sys.Process } fails { std.sys.IoError } {
     if !valid_url(url) { fail refused() }
     let cmd = std.sys.command(if std.os.windows() { system_program("curl.exe")? } else { "/usr/bin/curl" })
     let proto = if url.starts_with("https://") { "=https" } else { "=http" }
     let metrics = "\n%{size_upload}|%{size_download}|%{remote_ip}|%{proxy_used}|end"
-    cmd.args = ["-q", "--silent", "--fail", "--globoff", "--max-time", "4", "--max-filesize", "512", "--proto", proto, "--data-binary", "@-", "--write-out", metrics, "--url", url.clone()]
+    cmd.args = ["-q", "--silent", "--fail", "--globoff", "--tlsv1.2", "--max-time", "4", "--max-filesize", "131168", "--proto", proto, "--header", "Content-Type: application/octet-stream", "--data-binary", "@-", "--write-out", metrics, "--url", url.clone()]
     cmd.timeout_ns = 5000000000
     let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Null, own_group: false, reset_sigpipe: true })?
     let sent = try child.write_all(body)
     if sent.is_err() { child.abort(); fail refused() }
     let output = child.close()?
     let lines = output.stdout.split("\n")
-    if lines.len() != 2 || lines[0].len() > 512 { fail refused() }
+    if lines.len() != 2 || lines[0].len() > 131169 { fail refused() }
     sample = transfer_metrics(lines[1])
     if output.status != (.Code { code: 0 }) { fail refused() }
     if std.os.windows() { lines[0].strip_suffix("\r") ?? lines[0].clone() } else { lines[0].clone() }
 }
 
 priv struct Reply { account: str, state: str, sample: Transfer, at: i64, micros: u64 }
-priv struct AccountServer { url: str, pin: str, expected: str = "" }
+priv struct AccountServer { url: str, pin: str, expected: str = "", credential: str = "" }
 
 priv fn query(root: str, server: AccountServer, mine: str, sk: [u8], op: str, peer: str) -> Reply needs { Windows, std.sys.Fs, std.sys.Clock, std.sys.Process, Sodium } fails { std.sys.IoError } {
     let pin = server.pin
@@ -54,13 +54,21 @@ priv fn query(root: str, server: AccountServer, mine: str, sk: [u8], op: str, pe
     let nonce = Vec.filled<u8>(32, 0)
     Sodium.random(mut nonce)
     let now = std.sys.Clock.wall().ns
-    let request = signed(sk, "TQ1|$pin|$mine|$op|$peer|${std.enc.hex_str(nonce)}|$now")?
+    let challenge = std.enc.hex_str(nonce)
+    let target = if server.credential.is_empty() { peer.clone() } else {
+        let proof = account_proof(server.credential, "Tandem/account/v1|$pin|$mine|$op|$peer|$challenge|$now")?
+        "$peer:$proof"
+    }
+    let request = signed(sk, "TQ1|$pin|$mine|$op|$target|$challenge|$now")?
+    let encrypted = seal_for(pin, request)?
+    if encrypted.len() > 768 { fail refused() }
     let sample = Transfer {}
     let start = std.perf.now_ns()
-    let response = try post(server.url, request, mut sample)
+    let response = try post(server.url, encrypted, mut sample)
     let elapsed = (std.perf.now_ns() - start) / 1000
     errdefer { record_transfer(root, op, now, sample, elapsed, false) ?? () }
-    let .Ok(payload) = response else { fail refused() }
+    let .Ok(encoded) = response else { fail refused() }
+    let payload = open_box(sk, std.enc.hex_decode_vec(encoded) ?? [])?
     let fields = payload.split("|")
     if fields.len() != 3 || !valid_account(fields[0]) || !authentic(pin, "TA1|${fields[0]}|${fields[1]}|$request", fields[2]) { fail refused() }
     if !server.expected.is_empty() && fields[0] != server.expected { fail refused() }

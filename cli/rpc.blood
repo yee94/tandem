@@ -50,7 +50,10 @@ priv struct RpcDomain {
 }
 
 @derive(std.Json)
-priv struct DeviceList { local: str, peers: Vec<str> }
+priv struct DeviceList { local: str, peers: Vec<str>, devices: Vec<DiscoveredDevice> }
+
+@derive(std.Json)
+priv struct DiscoveredDevice { card: str, state: str }
 
 @derive(std.Json)
 priv struct RpcInfo {
@@ -82,7 +85,7 @@ priv fn rpc_action(req: RpcRequest) -> std.Result<RpcAction, RpcError> {
             let .Ok(fields) = try std.json.decode<Map<str, str>>(params) else { return .Err(move invalid) }
             if fields.len() != 0 { return .Err(move invalid) }
             if req.method == "rpc.info" { return .Ok(RpcAction { op: "info" }) }
-            if req.method == "device.list" { return .Ok(RpcAction { op: "whoami" }) }
+            if req.method == "device.list" { return .Ok(RpcAction { op: "discover" }) }
             if req.method == "device.inbox" { return .Ok(RpcAction { op: "inbox" }) }
             .Ok(RpcAction { op: "domain", domain: ["domain", "list"] })
         }
@@ -154,6 +157,16 @@ priv fn rpc_execute(session: RpcSession, action: RpcAction) -> std.Result<str, s
     defer Sodium.clear(mut sk)
     if Sodium.derive(mut pk, mut sk, seed) != 0 { fail refused() }
     let mine = local_card(pk)?
+    if action.op == "discover" {
+        let raw = authorize(root, mine, sk, "discover", "-")?
+        let devices = Vec.new<DiscoveredDevice>()
+        for line in raw.lines() {
+            let parts = line.split(" ")
+            if parts.len() != 2 || !valid_card(parts[1]) { fail refused() }
+            devices.push(DiscoveredDevice { card: parts[1].clone(), state: parts[0].clone() })
+        }
+        return .Ok(std.json.encode(DeviceList { local: mine, peers: entries, devices: move devices }))
+    }
     if action.op == "domain" {
         let text = match domain_result(action.domain, root, mine, sk, entries)? {
             .Err(msg) => return .Err(move msg)
@@ -163,13 +176,9 @@ priv fn rpc_execute(session: RpcSession, action: RpcAction) -> std.Result<str, s
         return .Ok(rpc_domains(text)?)
     }
     if action.op == "pair" && check_code(mine, action.card) != .Some(action.confirmed_code.clone()) { return .Err("核验码不匹配。") }
-    if action.op == "forget" && !entries.contains(action.card) { return .Err("未找到该设备。") }
     match device_result(root, mine, sk, entries, action.op, action.card, .RequireServer)? {
         .Err(msg) => .Err(move msg)
-        .Ok(state) => {
-            if action.op == "whoami" { return .Ok(std.json.encode(DeviceList { local: mine, peers: entries })) }
-            .Ok(std.json.encode(state))
-        }
+        .Ok(state) => .Ok(std.json.encode(state))
     }
 }
 

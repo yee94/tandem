@@ -1,6 +1,6 @@
 namespace tandem
 
-// The registry is writable only through local administration, never over CGI.
+// Only local administration can issue an account verification key.
 priv fn valid_account(id: str) -> bool {
     valid_host(id) && id.len() <= 32 && std.text.lower(id) == id
 }
@@ -46,26 +46,30 @@ priv fn admin(args: Vec<str>) -> u8 needs { Windows, std.sys.Env, std.sys.Stdio,
         return print_line(if url.is_empty() { pin } else { "$url $pin" })?
     }
     let rows = registry(root)?
+    if cmd == "accounts" && args.len() == 2 {
+        let names = Vec.new<str>()
+        for entry in std.sys.Fs.list(root)? {
+            if entry.kind == .File && entry.name.starts_with("account-") {
+                let name = entry.name[8..entry.name.len()]
+                if valid_account(name) { names.push(name.clone()) }
+            }
+        }
+        return print_line(std.text.join(names, "\n"))?
+    }
+    if cmd == "create" || cmd == "rotate" { return issue_account(root, args)? }
     if cmd == "list" && args.len() == 2 { return print_line(std.text.join(rows, "\n"))? }
     if args.len() != 4 || !valid_account(args[2]) || !valid_card(args[3]) || !valid_key(args[3][4..68]) {
         return error("用法：tandem server init [HTTPS_URL] | list | add ACCOUNT CARD | remove ACCOUNT CARD")
     }
     let row = "${args[2]} ${args[3]}"
     if cmd == "add" {
-        if rows.contains(row) { return 0 }
-        for item in rows {
-            let pair = item.split(" ")
-            if pair[1][4..68] == args[3][4..68] { return error("该公钥已登记，请先解除原绑定。") }
-            if pair[0] == args[2] && std.text.lower(pair[1][69..pair[1].len()]) == std.text.lower(args[3][69..args[3].len()]) { return error("同账号下已有同名设备。") }
-        }
-        if rows.len() >= 4096 { return error("设备数已达上限。") }
-        rows.push(row.clone())
+        enroll(root, rows, args[2], args[3])?
+        let block = "$root/revoked-${args[3][4..68]}"
+        if std.sys.Fs.exists(block)? { std.sys.Fs.remove(block)? }
     } else if cmd == "remove" {
         if !rows.contains(row) { return error("未找到绑定。") }
-        purge_links(root, args[3])?
-        rows = rows.filter { entry => entry != row }
+        remove_device(root, rows, args[3])?
     } else { return error("未知管理命令。") }
-    std.sys.write_text("$root/accounts", std.text.join(rows, "\n"))?
     0
 }
 
@@ -80,10 +84,14 @@ priv fn decide(rows: Vec<str>, pin: str, request: str, now: i64) -> Option<str> 
     if when < now - 30000000000 || when > now + 30000000000 || when <= 0 || f[7].len() != 128 { return .None }
     let body = std.text.join([f[0].clone(), f[1].clone(), f[2].clone(), f[3].clone(), f[4].clone(), f[5].clone(), f[6].clone()], "|")
     if !authentic(f[2][4..68], body, f[7]) { return .None }
-    let .Some(account) = owner(rows, f[2]) else { return .None }
     let scope = f[3].split(":")
+    if scope.len() == 2 && (scope[0] == "join" || scope[0] == "revoke") && valid_account(scope[1]) {
+        // Account proof is mandatory in account_change before any mutation or reply.
+        return .Some(scope[1].clone())
+    }
+    let .Some(account) = owner(rows, f[2]) else { return .None }
     if f[3] != "login" && (scope.len() != 2 || scope[1] != account) { return .None }
-    if f[3] == "login" || scope[0] == "inbox" {
+    if f[3] == "login" || scope[0] == "inbox" || scope[0] == "discover" {
         if f[4] != "-" { return .None }
     } else {
         if scope[0] != "pair" && scope[0] != "desktop" && scope[0] != "check" && scope[0] != "relay" && scope[0] != "forget" { return .None }
@@ -94,7 +102,7 @@ priv fn decide(rows: Vec<str>, pin: str, request: str, now: i64) -> Option<str> 
     .Some(account)
 }
 
-priv fn answer(root: str, request: str) -> str needs { Windows, std.sys.Fs, std.sys.Clock, Sodium } fails { std.sys.IoError } {
+priv fn answer(root: str, ciphertext: [u8]) -> str needs { Windows, std.sys.Fs, std.sys.Clock, Sodium } fails { std.sys.IoError } {
     let lock = lock_store(root)?
     defer { std.sys.Fs.close(move lock) ?? () }
     let rows = registry(root)?
@@ -104,14 +112,19 @@ priv fn answer(root: str, request: str) -> str needs { Windows, std.sys.Fs, std.
     let sk = Vec.filled<u8>(64, 0)
     defer Sodium.clear(mut sk)
     if seed.len() != 32 || Sodium.derive(mut pk, mut sk, seed) != 0 { fail refused() }
+    let request = open_box(sk, ciphertext)?
     let now = std.sys.Clock.wall().ns
     let .Some(account) = decide(rows, std.enc.hex_str(pk), request, now) else { fail refused() }
     let f = request.split("|")
     let intent = Intent { account: account.clone(), mine: f[2].clone(), peer: f[4].clone(), op: f[3].split(":")[0].clone(), issued: std.num.parse_i64(f[6]) ?? 0 }
-    let state = signal_state(root, rows, intent, now)?
+    let state = if intent.op == "join" || intent.op == "revoke" {
+        account_change(root, rows, f, intent)?
+        "ok"
+    } else if intent.op == "discover" { directory(root, rows, intent, now)? }
+    else { signal_state(root, rows, intent, now)? }
     let response = signed(sk, "TA1|$account|$state|$request")?
     let fields = response.split("|")
-    "$account|$state|${fields[fields.len() - 1]}"
+    std.enc.hex_str(seal_for(intent.mine[4..68], "$account|$state|${fields[fields.len() - 1]}")?)
 }
 
 priv fn cgi_query() -> str needs { Windows, std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock, Sodium } fails { std.sys.IoError } {
@@ -124,7 +137,7 @@ priv fn cgi_query() -> str needs { Windows, std.sys.Fs, std.sys.Stdio, std.sys.E
         let n = size - data.len()
         if std.sys.Stdio.read_in_max(mut data, n)? == 0 { fail refused() }
     }
-    answer(root, data.to_str() ?? "")?
+    answer(root, std.bytes.Bytes.into_vec(move data))?
 }
 
 pub fn gateway() -> u8 needs { Windows, std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock, Sodium } {

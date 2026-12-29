@@ -1,0 +1,25 @@
+namespace tandem_ui
+
+test "login credentials stay outside displayed and saved server information" {
+    let s = AppState {}
+    let public = "https://auth.example/account $SAMPLE_SERVER_PIN"
+    let secret = "$public studio $SAMPLE_PEER_KEY"
+    apply_paste_login_result(mut s, .Some(secret.clone()))
+    assert s.credential == secret && s.login_input.value == public && s.server.saved.is_empty()
+    let cmds = ui.Cmds.new<Msg>()
+    reduce(mut s, .ClearLoginInput, mut cmds)
+    assert s.credential.is_empty() && s.login_input.value.is_empty()
+}
+
+test "discovery presents invites without granting desktop trust" {
+    let s = AppState { pending: .None, account: .Some("studio") }
+    let cmds = ui.Cmds.new<Msg>()
+    finish_discovery(mut s, parse_directory("received $SAMPLE_PEER_CARD\n"))
+    assert s.directory.len() == 1 && s.peers.is_empty()
+    reduce(mut s, .ConnectDevice(s.directory[0].card.clone()), mut cmds)
+    assert s.pending is .None
+    reduce(mut s, .PairDevice(s.directory[0].card.clone()), mut cmds)
+    assert s.modal is .ConfirmPair { verified: false, .. }
+    assert parse_directory("broken $SAMPLE_PEER_CARD").is_none()
+    assert parse_directory("\n").is_some()
+}

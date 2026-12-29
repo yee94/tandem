@@ -22,6 +22,10 @@ priv fn window_spec(theme: ui.tokens.Theme) -> ui.app.WindowSpec {
 
 priv fn declare_window(s: AppState, mut sh: ui.app.Shell<ui.app.Main, Msg>) {
     sh.window_with(ui.app.MAIN, WINDOW_TITLE, window_spec(s.theme))
+    if s.account.is_some() && s.nav is .Devices && s.modal is .None {
+        sh.every("discovery", std.time.Duration { ns: 15_000_000_000 }, .ScanDevices)
+        if s.scanning { sh.every("discovery_io", std.time.Duration { ns: 100_000_000 }, .Noop) }
+    }
 }
 
 priv fn apply_glass(mut r: ui.app.Runner<ui.app.Main, Msg>, theme: ui.tokens.Theme) needs { ui.WindowHost } {
@@ -61,6 +65,15 @@ priv fn flush_pending(
     let action = take_pending(mut s)
     match move action {
         .OpenDeployment => { open_deployment(mut s); true }
+        .Revoke { card } => {
+            let line = ""
+            let _ = r.with_window(ui.app.MAIN) { mut w => line = (w.clipboard_read() ?? "").trim() }
+            if private_action(s.cli_path ?? "", ["revoke", card], line).is_ok() {
+                execute_refresh(mut s)
+                s.notice = .Some(Notice { tone: .Ok, title: "设备已移除", detail: "相关配对已失效。" })
+            } else { s.notice = .Some(Notice { tone: .Warn, title: "未能移除设备", detail: "请先复制当前账号的完整登录信息。" }) }
+            true
+        }
         .None => false
         .CopyAgent => {
             let .Some(path) = s.cli_path else { return false }
@@ -142,6 +155,8 @@ priv fn run_desktop() -> u8 needs { ui.WindowHost, std.sys.Process, std.sys.Fs, 
     let _ = check_update(false)
 
     let agent: Option<std.sys.IoChild> = .None
+    let scan_buffer = std.bytes.Bytes.with_capacity(4096)
+    let scan = scan_devices(.None, mut scan_buffer, mut state)
 
     while r.next(
         mut state,
@@ -164,13 +179,16 @@ priv fn run_desktop() -> u8 needs { ui.WindowHost, std.sys.Process, std.sys.Fs, 
         if state.pending is .ApplyServer { .. } | .Logout { state.agent_enabled = false }
         if !state.agent_enabled { stop_agent(agent.take()) }
         let changed = flush_pending(mut r, mut state)
+        let scanning = state.scanning
+        scan = scan_devices(move scan, mut scan_buffer, mut state)
         let requested = state.agent_enabled
         agent = sync_agent(move agent, mut state)
-        if changed || requested != was_enabled || state.agent_enabled != was_enabled {
+        if changed || scanning != state.scanning || requested != was_enabled || state.agent_enabled != was_enabled {
             r.invalidate(ui.app.MAIN)
             r.wake_now()
         }
     }
+    if move scan is .Some(child) { child.abort() }
     stop_agent(move agent)
     0u8
 }

@@ -1,0 +1,103 @@
+namespace tandem_ui
+
+// Keep the account key out of the editable field, notices, process arguments and settings.
+priv fn capture_login(mut s: AppState) {
+    s.credential = ""
+    let parts = split_ascii_tokens(s.login_input.value)
+    if parts.len() < 4 { return }
+    s.login_input.set("")
+    let public = "${parts[0]} ${parts[1]}"
+    if parts.len() != 4 || parse_login_input(public).is_err() || parts[2].len() > 32 || parts[3].len() != 64 {
+        s.notice = .Some(Notice { tone: .Warn, title: "账号登录信息无效", detail: "请重新粘贴完整的一行。" })
+        return
+    }
+    s.credential = std.text.join(parts, " ")
+    s.login_input.set(public)
+}
+
+priv fn private_action(path: str, move args: Vec<str>, line: str) -> std.Result<str, CliError> needs { std.sys.Process } {
+    let failed = CliError.BadOutput { action: "账号验证", detail: "请核对完整登录信息、设备名是否重复及服务器版本。" }
+    let .Ok(cmd) = build_cli_command(path, move args, CLI_TIMEOUT_NS) else { return .Err(move failed) }
+    let opts = std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Null, own_group: true, reset_sigpipe: true }
+    let spawned: std.Result<std.sys.IoChild, std.sys.IoError> = try std.sys.spawn_io(cmd, opts)
+    let .Ok(child) = move spawned else { return .Err(move failed) }
+    if (try child.write_all(line)).is_err() { child.abort(); return .Err(move failed) }
+    let out: Option<std.sys.Output> = try child.close()
+    let .Some(result) = out else { return .Err(move failed) }
+    if result.status != (.Code { code: 0 }) || result.stdout.trim().is_empty() { return .Err(move failed) }
+    .Ok(result.stdout.trim())
+}
+
+priv fn login_device(mut s: AppState, path: str, url: str, pin: str) -> std.Result<str, CliError> needs { std.sys.Process } {
+    let line = std.mem.replace(mut s.credential, "")
+    if line.is_empty() { return cli_login(path, url, pin) }
+    s.login_input.set("")
+    if !line.starts_with("$url $pin ") { return .Err(.BadOutput { action: "登录", detail: "请重新粘贴账号登录信息。" }) }
+    private_action(path, ["login"], line)
+}
+
+pub struct AccountDevice {
+    pub card: PairCard
+    pub state: str
+}
+
+priv fn parse_directory(raw: str) -> Option<Vec<AccountDevice>> {
+    let devices = Vec.new<AccountDevice>()
+    for row in raw.trim().lines() {
+        let fields = row.split(" ")
+        if fields.len() != 2 || devices.len() >= 256 { return .None }
+        let .Ok(card) = parse_card(fields[1]) else { return .None }
+        let state = fields[0]
+        if state != "new" && state != "sent" && state != "received" && state != "ready" { return .None }
+        devices.push(AccountDevice { card: move card, state: state.clone() })
+    }
+    .Some(move devices)
+}
+
+priv fn finish_discovery(mut s: AppState, result: Option<Vec<AccountDevice>>) {
+    s.scanning = false
+    if result is .Some(list) {
+        s.directory = list.clone()
+        s.directory_ready = true
+        s.peers_error = .None
+        if s.device_page * 10 >= list.len() { s.device_page = 0 }
+    } else {
+        s.directory = []
+        s.directory_ready = false
+        s.peers_error = .Some("暂时无法核验同账号设备，请检查登录状态并刷新。")
+    }
+}
+
+// Drain the CLI pipe between frames so a slow network never blocks the device page.
+priv fn scan_devices(move job: Option<std.sys.IoChild>, mut buffer: std.bytes.Bytes, mut s: AppState) -> Option<std.sys.IoChild> from {} needs { std.sys.Process } {
+    let active = s.account.is_some() && s.nav is .Devices && s.modal is .None
+    if !active || s.scan_due {
+        if move job is .Some(child) { child.abort() }
+        s.scanning = false
+        if !active || !s.scan_due { return .None }
+        s.scan_due = false
+        buffer.clear()
+        let .Some(path) = s.cli_path else { return .None }
+        let .Ok(cmd) = build_cli_command(path, ["discover"], 7_000_000_000) else { return .None }
+        let opts = std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .Null, own_group: true, reset_sigpipe: true }
+        let spawned: std.Result<std.sys.IoChild, std.sys.IoError> = try std.sys.spawn_io(cmd, opts)
+        let .Ok(child) = move spawned else { finish_discovery(mut s, .None); return .None }
+        s.scanning = true
+        return .Some(move child)
+    }
+    let .Some(child) = move job else { return .None }
+    let n = child.read_stdout_within(mut buffer, 0) catch {
+        std.sys.IoError { kind: .TimedOut, .. } => {
+            if (child.try_wait() ?? .Some(.Unknown)).is_none() { return .Some(move child) }
+            0u64
+        }
+        std.sys.IoError { .. } => { child.abort(); finish_discovery(mut s, .None); return .None }
+    }
+    if n > 0 && buffer.len() <= 65536 { return .Some(move child) }
+    let out: Option<std.sys.Output> = try child.close()
+    if out is .Some(done) && done.status == (.Code { code: 0 }) && buffer.len() <= 65536 {
+        let text = buffer.to_str() ?? "!"
+        finish_discovery(mut s, parse_directory("$text${done.stdout}"))
+    } else { finish_discovery(mut s, .None) }
+    .None
+}

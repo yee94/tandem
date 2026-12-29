@@ -62,18 +62,21 @@ priv fn run(args: Vec<str>, lab: bool) -> u8 needs { Windows, std.sys.Fs, std.sy
     let op = args.get_cloned(0) ?? "help"
     if op == "help" || op == "--help" {
         let extras = if lab { " | demo | bench-account CARD" } else { "" }
-        return print_line("Tandem 0.1  •  identity | login URL PIN | settings | traffic [clear] | whoami | logout | list | inbox | check CARD | pair CARD | forget CARD | desktop CARD | status CARD$extras\n${domain_help()}\nAI 操作  tandem rpc serve | rpc call METHOD [JSON]\n管理端  tandem server init [HTTPS_URL] | list | add ACCOUNT CARD | remove ACCOUNT CARD")?
+        return print_line("Tandem  •  identity | login [URL PIN] | settings | traffic [clear] | whoami | logout | discover | list | inbox | check CARD | pair CARD | forget CARD | revoke CARD | desktop CARD | status CARD$extras\nlogin 和 revoke 从标准输入读取完整账号登录信息。\n${domain_help()}\nAI 操作  tandem rpc serve | rpc call METHOD [JSON]\n管理端  tandem server init [HTTPS_URL] | create ACCOUNT URL | rotate ACCOUNT URL | list | add ACCOUNT CARD | remove ACCOUNT CARD")?
     }
     if op == "server" { return admin(args)? }
     if lab && op == "demo" && args.len() == 1 { return run_demo()? }
-    let simple = op == "identity" || op == "list" || op == "logout" || op == "whoami" || op == "inbox" || op == "settings" || op == "traffic"
-    if !simple && op != "domain" && op != "pair" && op != "check" && op != "forget" && op != "desktop" && op != "login" && op != "status" && !(lab && op == "bench-account") { return error("未知命令，运行 tandem help。") }
+    let simple = op == "identity" || op == "list" || op == "logout" || op == "whoami" || op == "inbox" || op == "settings" || op == "traffic" || op == "discover"
+    if !simple && op != "domain" && op != "pair" && op != "check" && op != "forget" && op != "revoke" && op != "desktop" && op != "login" && op != "status" && !(lab && op == "bench-account") { return error("未知命令，运行 tandem help。") }
     let card = args.get_cloned(1) ?? ""
     if op == "login" {
-        if args.len() != 3 || !valid_url(args[1]) || !valid_key(args[2]) { return error("服务器地址或公钥无效。") }
+        if args.len() != 1 && (args.len() != 3 || !valid_url(args[1]) || !valid_key(args[2])) { return error("服务器地址或公钥无效。") }
     } else if op == "traffic" {
         if args.len() != 1 && !(args.len() == 2 && card == "clear") { return error("用法  tandem traffic [clear]") }
     } else if op != "domain" && ((simple && args.len() != 1) || (!simple && (args.len() != 2 || !valid_card(card)))) { return error("参数或配对卡无效。") }
+    let account = (op == "login" && args.len() == 1) || op == "revoke"
+    let line = if account { (std.sys.Stdio.read_all_bytes(512)?.to_str() ?? "").trim().split(" ") } else { Vec.new<str>() }
+    if account && (line.len() != 4 || !valid_url(line[0]) || !valid_key(line[1]) || !valid_account(line[2]) || line[3].len() != 64) { return error("请通过标准输入提供完整账号登录信息。") }
     let .Some(home) = std.sys.Env.var(if std.os.windows() { "LOCALAPPDATA" } else { "HOME" }) else { return error("无法定位用户目录。") }
     let flavor = std.path.host_flavor()
     if !std.path.is_abs_in(flavor, home) || (std.os.windows() && !std.path.is_fully_qualified_win(home)) { return error("用户目录无效。") }
@@ -108,11 +111,22 @@ priv fn run(args: Vec<str>, lab: bool) -> u8 needs { Windows, std.sys.Fs, std.sy
     if Sodium.derive(mut pk, mut sk, seed) != 0 { return error("设备身份生成失败。") }
     let mine = local_card(pk) catch { std.sys.IoError { .. } => return error("无法读取有效的本机局域网名称。") }
     if op == "identity" { return print_line(mine)? }
+    if op == "revoke" {
+        let config = login_config(root)?
+        if config.url != line[0] || config.pin != line[1] || config.expected != line[2] { return error("请使用当前账号的登录信息。") }
+        config.credential = line[3].clone()
+        let _ = query(root, config, mine, sk, "revoke:${line[2]}", card)?
+        save_peers(root, entries.filter { item => item != card })?
+        return print_line("已移除设备。")?
+    }
     if op == "login" {
-        let result = try query(root, AccountServer { url: args[1].clone(), pin: args[2].clone() }, mine, sk, "login", "-")
-        let .Ok(reply) = result else { return error("登录失败。请核对服务器、公钥和设备登记。") }
+        let server = if account { AccountServer { url: line[0].clone(), pin: line[1].clone(), expected: line[2].clone(), credential: line[3].clone() } }
+            else { AccountServer { url: args[1].clone(), pin: args[2].clone() } }
+        let action = if account { "join:${server.expected}" } else { "login" }
+        let result = try query(root, server, mine, sk, action, "-")
+        let .Ok(reply) = result else { return error("登录失败。请检查账号登录信息、设备名是否重复及服务器版本。") }
         let id = reply.account.clone()
-        let config = "${args[1]} ${args[2]} $id"
+        let config = "${server.url} ${server.pin} $id"
         let previous = read_private("$root/login", 512) ?? []
         if !std.bytes.eq(previous, config) { logout(root)? }
         std.sys.write_text("$root/login", config)?
@@ -120,6 +134,7 @@ priv fn run(args: Vec<str>, lab: bool) -> u8 needs { Windows, std.sys.Fs, std.sy
         return print_line(id)?
     }
     if !std.sys.Fs.exists("$root/login")? { return error("请先登录账号。") }
+    if op == "discover" { return print_line(authorize(root, mine, sk, "discover", "-")?)? }
     if op == "domain" { return domain_command(args, root, mine, sk, entries)? }
     if (op == "desktop" || op == "bench-account") && !entries.contains(card) { return error("请先核验并配对。") }
     if op == "bench-account" {

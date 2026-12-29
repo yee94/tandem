@@ -99,20 +99,31 @@ Control-plane request cap: **768 B**. Observed traffic logs: **372–458 B up / 
 
 ### Frame Codec & Crypto (1,000 synthetic frames)
 
-`tandem-lab --bench`, 320×180 RGBA low-delta frames (excluding frame generation), including delta encode, XChaCha20-Poly1305 AEAD, transfer, and byte-exact verify:
+`tandem-lab --bench`, 320×180 RGBA low-delta frames (excluding frame generation), including delta encode, XChaCha20-Poly1305 AEAD, transfer, and byte-exact verify. Raw **230.4 MB** → Delta **463 KiB** (~**497:1**) → With header & AEAD tag **519 KiB** (**0.23%**).
 
-- **Size**: Raw **230.4 MB** → Delta **463 KiB** (~**497:1**) → With header & AEAD tag **519 KiB** (**0.23%**)
+| Platform & Path | P50 | P95 | P99 | FPS | Pixel Rate | Wire Rate |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| macOS ARM64 memory | **16.67 µs** | 19.42 µs | 22.63 µs | 58,672 | 13.5 GB/s | 30.5 MB/s |
+| macOS ARM64 pipe | **28.04 µs** | 34.13 µs | 39.04 µs | 35,174 | 8.1 GB/s | 18.3 MB/s |
+| Linux ARM64 memory | **17.29 µs** | 21.04 µs | 29.50 µs | 55,656 | 12.8 GB/s | 28.9 MB/s |
+| Linux ARM64 pipe | **48.33 µs** | 59.96 µs | 264.83 µs | 15,909 | 3.7 GB/s | 8.3 MB/s |
+| Linux x86_64 memory | **23.72 µs** | 31.50 µs | 41.30 µs | 39,826 | 9.2 GB/s | 20.7 MB/s |
+| Linux x86_64 pipe | **50.06 µs** | 74.50 µs | 83.47 µs | 18,641 | 4.3 GB/s | 9.7 MB/s |
 
-| Platform & Path | P50 | P95 | P99 | FPS | Wire Throughput |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| macOS ARM64 memory | **16.67 µs** | 19.42 µs | 22.63 µs | 58,672 | 30.5 MB/s |
-| macOS ARM64 pipe | **28.04 µs** | 34.13 µs | 39.04 µs | 35,174 | 18.3 MB/s |
-| Linux ARM64 memory | **17.29 µs** | 21.04 µs | 29.50 µs | 55,656 | 28.9 MB/s |
-| Linux ARM64 pipe | **48.33 µs** | 59.96 µs | 264.83 µs | 15,909 | 8.3 MB/s |
-| Linux x86_64 memory | **23.72 µs** | 31.50 µs | 41.30 µs | 39,826 | 20.7 MB/s |
-| Linux x86_64 pipe | **50.06 µs** | 74.50 µs | 83.47 µs | 18,641 | 9.7 MB/s |
+> "Wire Rate" is compressed output size divided by full-pipeline time, not the encryption bandwidth ceiling.
 
-### CPU & Memory
+### Sustained Transfer & Peak (with `tandem-relay`, macOS ARM64)
+
+Local pipe round-trip through the real `build/tandem-relay` binary; the client process performs both XChaCha20-Poly1305 encryption and decryption. CPU is single-core share:
+
+| Scenario | Chunk | Rate | Client CPU | Relay CPU | Total CPU | Client RSS | Relay RSS |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Paced 20 MiB/s (5 s) | 64 KiB | **20.01 MiB/s** | 7.18% | **0.99%** | **8.18%** | 1.97 MiB | **1.75 MiB** |
+| Paced 20 MiB/s (5 s) | 256 KiB | **20.04 MiB/s** | 6.68% | **0.61%** | **7.29%** | 2.70 MiB | **1.94 MiB** |
+| Unpaced peak | 64 KiB | **270.90 MiB/s** | 90.35% | 10.14% | 100.49% | 1.94 MiB | 1.75 MiB |
+| Unpaced peak | 256 KiB | **296.90 MiB/s** | 93.71% | 6.53% | 100.24% | 2.69 MiB | 1.94 MiB |
+
+### CPU & Memory (Control Plane & Lab Process)
 
 | Metric | Measured | Scope |
 | --- | ---: | --- |
@@ -121,7 +132,7 @@ Control-plane request cap: **768 B**. Observed traffic logs: **372–458 B up / 
 | Peak Footprint | **3.61 MiB** | Same run |
 | Control-plane background | **No persistent daemon** | CLI / CGI invoked on demand |
 
-Not yet measured: live cross-network throughput, GUI idle CPU/memory, real desktop latency/packet loss, Relay concurrency. Raw data and reproduction: [benchmarks/README.md](benchmarks/README.md).
+Not yet measured: live cross-network TCP/UDP/TLS throughput, GUI idle CPU/memory, real desktop latency/packet loss, multi-client Relay concurrency. Raw data and reproduction: [benchmarks/README.md](benchmarks/README.md).
 
 ---
 
@@ -146,9 +157,9 @@ Not yet measured: live cross-network throughput, GUI idle CPU/memory, real deskt
 
 ### 1. Sign In or Self-Host
 
-- **Join existing server**: Click "How to get login info", send your pairing card to the admin, then paste the returned `<https://...> <server public key>` line.
+- **Join an existing server**: The admin creates your account once. Store the complete login line in a password manager and paste it on each device. Select a discovered device, compare fingerprints and accept the invitation on the other device. You can decline, cancel, unpair or verify your account key to remove a device.
 - **Self-host**: Deploy `ghcr.io/yee94/tandem-relay:latest` (`amd64` / `arm64`) via [Docker Compose](SELF_HOSTING.md#docker-compose-部署) or copy the [For AI prompt](SELF_HOSTING.md#for-ai--复制给你的-ai-助手).
-- **Web admin**: [Launch `tandem-web` on demand](SELF_HOSTING.md#临时开启-web-管理后台) to register or revoke devices.
+- **Web admin**: [Launch `tandem-web` on demand](SELF_HOSTING.md#临时开启-web-管理后台) to create accounts, rotate login keys and revoke devices.
 
 ### 2. Assign a `.tandem` Domain
 
@@ -177,14 +188,14 @@ On macOS, enable **Settings → AI Control** and click **Copy for AI** (uses bun
 # Admin
 export TANDEM_SERVER_DIR="$HOME/.tandem-server"
 build/tandem server init "https://auth.example.com/account"
-build/tandem server add studio "$CARD_A"
-build/tandem server add studio "$CARD_B"
+build/tandem server create studio https://auth.example.com/account
 build/tandem server list
 
 # Client
 build/tandem identity
-build/tandem login "$URL" "$SERVER_PUBLIC_KEY"
+build/tandem login < "$PRIVATE_LOGIN_FILE"  # Supply the login line via stdin only
 build/tandem whoami
+build/tandem discover
 build/tandem check "$OTHER_CARD"
 build/tandem pair "$OTHER_CARD"
 build/tandem inbox
@@ -226,7 +237,7 @@ macOS auto-update checks [GitHub Releases](https://github.com/yee94/tandem/relea
 ## Security Boundaries
 
 - Local identity seeds use `0700` directory and `0600` file permissions.
-- Requests and replies use libsodium Ed25519 signatures bound to random nonces; the server checks clock skew (< 30s), account ownership, and mutual consent, failing closed when unreachable.
+- Clients use HTTPS and encrypt requests and replies to the Relay with libsodium sealed boxes. Ed25519 signatures bind replies to fresh challenges. Upgrade both sides together as plaintext requests are rejected. Use an SSH tunnel for remote Web administration.
 - The server stores only device names, public keys, accounts, and pairing states — never business payloads.
 - OS desktop handoff passes only the short hostname and is not bound to the Tandem public key; verify target identity in the system prompt.
 - Not independently security-audited.

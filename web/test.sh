@@ -28,6 +28,9 @@ start
 test "$(curl -qs -o /dev/null -w '%{http_code}' -d list "$url/admin")" = 401
 test "$(curl -qs -o /dev/null -w '%{http_code}' -H 'Host: invalid.example' -d list "$url/admin")" = 403
 test "$(post init)" = "$(docker exec "$name-relay" tandem server init)"
+line=$(post "$(printf 'create\tshared\thttps://relay.example.org/account')")
+test "$(post accounts)" = shared
+test "$line" != "$(post "$(printf 'rotate\tshared\thttps://relay.example.org/account')")"
 post "$(printf 'add\tstudio\t%s' "$card")"
 test "$(docker exec "$name-relay" tandem server list)" = "studio $card"
 docker exec -e HOME=/tmp "$name-relay" tandem login http://127.0.0.1:8080/account "$(post init)" >/dev/null

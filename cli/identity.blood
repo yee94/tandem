@@ -10,6 +10,31 @@ pub extern service Sodium {
     fn verify(@ptr signature: [u8], message: [u8], @ptr pk: [u8]) -> i32 = "crypto_sign_verify_detached"
     fn valid(@ptr pk: [u8]) -> i32 = "crypto_core_ed25519_is_valid_point"
     fn digest(mut out: [u8], msg: [u8], @ptr key: Option<[u8]>, len: u64) -> i32 = "crypto_generichash"
+    fn box_pk(@ptr mut out: [u8], @ptr pk: [u8]) -> i32 = "crypto_sign_ed25519_pk_to_curve25519"
+    fn box_sk(@ptr mut out: [u8], @ptr sk: [u8]) -> i32 = "crypto_sign_ed25519_sk_to_curve25519"
+    fn seal(@ptr mut out: [u8], message: [u8], @ptr pk: [u8]) -> i32 = "crypto_box_seal"
+    fn unseal(@ptr mut out: [u8], ciphertext: [u8], @ptr pk: [u8], @ptr sk: [u8]) -> i32 = "crypto_box_seal_open"
+}
+
+// libsodium sealed boxes have 48 bytes of overhead. The enclosed signatures
+// authenticate the sender and bind every reply to the original request.
+priv fn seal_for(recipient: str, text: str) -> Vec<u8> needs { Sodium } fails { std.sys.IoError } {
+    if !valid_key(recipient) || text.is_empty() || text.len() > 65536 { fail refused() }
+    let pk = Vec.filled<u8>(32, 0)
+    let ed = std.enc.hex_decode_vec(recipient) ?? []
+    let out = Vec.filled<u8>(text.len() + 48, 0)
+    if ed.len() != 32 || Sodium.box_pk(mut pk, ed) != 0 || Sodium.seal(mut out, text, pk) != 0 { fail refused() }
+    move out
+}
+
+priv fn open_box(sk: [u8], data: [u8]) -> str needs { Sodium } fails { std.sys.IoError } {
+    if sk.len != 64 || data.len <= 48 || data.len > 65584 { fail refused() }
+    let secret = Vec.filled<u8>(32, 0)
+    defer Sodium.clear(mut secret)
+    let pk = Vec.filled<u8>(32, 0)
+    let text = Vec.filled<u8>(data.len - 48, 0)
+    if Sodium.box_sk(mut secret, sk) != 0 || Sodium.box_pk(mut pk, sk[32..64]) != 0 || Sodium.unseal(mut text, data, pk, secret) != 0 { fail refused() }
+    std.text.from_utf8_slice(text) ?? ""
 }
 
 priv fn valid_host(host: str) -> bool {

@@ -109,3 +109,7 @@ footer { justify-content:flex-end }
   .row>:last-child { width:auto }
   .row button { padding:5px }
 }
+#accountList { margin-top:18px; padding:20px }
+#accountList > div { display:flex; align-items:center; gap:8px; padding:8px 0; flex-wrap:wrap }
+#accountList strong { margin-right:auto; overflow-wrap:anywhere }
+#share code { overflow-wrap:anywhere; white-space:pre-wrap }

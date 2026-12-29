@@ -1,6 +1,7 @@
 'use strict'
 const el = id => document.getElementById(id)
 let key = '', devices = [], timer, lockedAt, revision = 0
+let issued = new Set()
 
 function notify(message) {
   const notice = el('notice')
@@ -20,7 +21,9 @@ function lock() {
   el('editor').close()
   el('workspace').hidden = true
   el('gate').hidden = false
-  for (const id of ['key','card','account','search','url']) el(id).value = ''
+  issued.clear()
+  el('accountList').replaceChildren()
+  for (const id of ['key','card','account','username','search','url']) el(id).value = ''
   for (const id of ['pin','line','known','accounts','rows']) el(id).replaceChildren()
   el('share').hidden = true
   el('key').focus()
@@ -113,7 +116,19 @@ async function refresh() {
     const [,pk,name] = card.split('.')
     return {account,card,pk,name}
   }) : []
-  const accounts = [...new Set(devices.map(d => d.account))].sort()
+  issued = new Set((await request('accounts')).split('\n').filter(Boolean))
+  const accounts = [...new Set([...issued, ...devices.map(d => d.account)])].sort()
+  el('accountList').replaceChildren(node('h2',`已有账号 · ${accounts.length}`))
+  for (const name of accounts) {
+    const row = node('div','')
+    const choose = node('button',issued.has(name) ? '管理密钥' : '开通登录')
+    choose.onclick = () => { el('username').value = name; clearLine(); el('url').focus() }
+    const view = node('button',`${devices.filter(d => d.account === name).length} 台设备`)
+    view.onclick = () => { el('accounts').value = name; el('search').value = ''; render(); page(false); refresh().catch(err => notify(err.message)) }
+    row.append(node('strong',name),view,choose)
+    el('accountList').append(row)
+  }
+  updateIssue()
   const filter = el('accounts'), old = filter.value
   filter.replaceChildren(new Option('全部账号',''), ...accounts.map(a => new Option(a,a)))
   if (accounts.includes(old)) filter.value = old
@@ -122,6 +137,7 @@ async function refresh() {
 }
 
 function page(server) {
+  clearLine()
   el('server').hidden = !server
   el('devices').hidden = server
   el('serverTab').setAttribute('aria-pressed', server)
@@ -134,13 +150,13 @@ el('unlock').onsubmit = task(el('unlock').querySelector('button'), async () => {
   if (!/^[0-9a-f]{32}$/.test(key)) throw Error('请输入完整的 32 位管理码。')
   el('pin').textContent = await request('init')
   await refresh()
-  page(false)
+  page(true)
   el('gate').hidden = true
   el('workspace').hidden = false
   lockedAt = setTimeout(lock, 30 * 60 * 1000)
 })
-el('devicesTab').onclick = () => page(false)
-el('serverTab').onclick = () => page(true)
+el('devicesTab').onclick = task(el('devicesTab'), async () => { page(false); await refresh() })
+el('serverTab').onclick = task(el('serverTab'), async () => { page(true); await refresh() })
 el('theme').onclick = () => {
   const root = document.documentElement
   root.dataset.theme = getComputedStyle(root).colorScheme === 'dark' ? 'light' : 'dark'
@@ -159,12 +175,29 @@ el('change').onsubmit = task(el('confirm'), async () => {
   await refresh()
   notify(remove ? '已撤销登记' : '设备已登记')
 })
-el('url').oninput = () => { el('share').hidden = true }
-el('connection').onsubmit = task(el('connection').querySelector('button'), async () => {
+function updateIssue() {
+  const reset = issued.has(el('username').value.trim())
+  el('issue').textContent = reset ? '重置登录密钥' : '创建账号'
+  el('accountHint').textContent = reset ? '重置后旧登录信息不能再加入新设备。已登记设备仍可使用，丢失的设备需单独撤销。' : '请核对 HTTPS 地址，登录密钥仅显示一次。'
+}
+function clearLine() {
+  el('line').replaceChildren()
+  el('share').hidden = true
+  updateIssue()
+}
+el('url').oninput = el('username').oninput = el('dismiss').onclick = clearLine
+el('connection').onsubmit = task(el('issue'), async () => {
   const url = el('url').value.trim()
-  const line = await request('init', url)
-  if (url !== el('url').value.trim()) return
+  const name = el('username').value.trim()
+  const reset = issued.has(name)
+  if (reset && !window.confirm(`确认重置 ${name} 的登录密钥？旧密钥将立即失效。`)) return
+  clearLine()
+  const line = await request(reset ? 'rotate' : 'create', name, url)
+  if (el('server').hidden || url !== el('url').value.trim() || name !== el('username').value.trim()) return
   el('line').textContent = line
   el('share').hidden = false
+  issued.add(name)
+  updateIssue()
+  await refresh()
 })
 el('copyLine').onclick = () => copy(el('line').textContent)

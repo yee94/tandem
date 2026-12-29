@@ -1,10 +1,14 @@
 namespace tandem_web
 
-// The management container accepts only the four local server operations.
+// The management container accepts only explicitly listed local operations.
 priv fn command(body: str) -> Option<Vec<str>> {
     if body.contains("\0") || body.contains("\n") || body.contains("\r") { return .None }
     let f = body.split("\t")
     if body == "list" { return .Some(["server", "list"]) }
+    if body == "accounts" { return .Some(["server", "accounts"]) }
+    if f.len() == 3 && (f[0] == "create" || f[0] == "rotate") && f[2].starts_with("https://") {
+        return .Some(["server", f[0].clone(), f[1].clone(), f[2].clone()])
+    }
     if body == "init" { return .Some(["server", "init"]) }
     if f.len() == 2 && f[0] == "init" && f[1].starts_with("https://") {
         return .Some(["server", "init", f[1].clone()])
@@ -51,6 +55,8 @@ pub fn main() -> u8 {
 
 test "admin only forwards exact argument arrays" {
     assert command("list") == .Some(["server", "list"])
+    assert command("create\tstudio\thttps://a.test/account") == .Some(["server", "create", "studio", "https://a.test/account"])
+    assert command("rotate\tstudio\thttp://a.test/account").is_none()
     assert command("add\tstudio\tcard") == .Some(["server", "add", "studio", "card"])
     for bad in ["rpc", "init\thttp://localhost", "remove\ta", "add\ta\tb\tc", "list\n", "init\0"] {
         assert command(bad).is_none()

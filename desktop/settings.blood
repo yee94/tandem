@@ -52,8 +52,8 @@ priv fn load_settings(mut s: AppState) needs { std.sys.Process } {
 }
 
 priv fn apply_server(mut s: AppState, url: str, pin: str) needs { std.sys.Process, std.sys.Fs } {
-    let .Some(path) = s.cli_path else { return }
-    match cli_login(path, url, pin) {
+    let .Some(path) = s.cli_path.clone() else { return }
+    match login_device(mut s, path, url, pin) {
         .Ok(account) => {
             let theme = s.theme
             let light = s.light_art
@@ -70,7 +70,7 @@ priv fn draw_settings(s: AppState, t: shadcn.Theme, sc: SemanticColors, mut v: u
     let group = v.style(ui.Style { bg: .Some(sc.surface_soft), radius: 18.0, corners: .Rounded, pad: ui.Insets.all(18.0) })
     let items = split_ascii_tokens(s.server.saved)
     let parsed = parse_login_input(s.login_input.value)
-    let active = if parsed is .Ok(next) { "${next.url} ${next.pin}" != s.server.saved } else { false }
+    let active = if parsed is .Ok(next) { !s.credential.is_empty() || "${next.url} ${next.pin}" != s.server.saved } else { false }
     v.col("settings", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.xy(26.0, 0.0) }) { mut v =>
         v.row("toolbar", ui.Box { h: .Fixed { pt: 72.0 }, align: .Center, justify: .SpaceBetween, pad: ui.Insets { top: 6.0 } }) { mut v =>
             shadcn.text(mut v, "title", "设置", t, 23.0, ui.FACE_SEMIBOLD, t.foreground)
@@ -89,7 +89,7 @@ priv fn draw_settings(s: AppState, t: shadcn.Theme, sc: SemanticColors, mut v: u
                     v.row("head", ui.Box { h: .Hug, gap: 9.0, align: .Center }) { mut v =>
                         shadcn.icon(mut v, "icon", "server.rack", 18.0, t.primary)
                         shadcn.para(mut v, "label", "账号认证与邀请中转", t, 16.0, ui.FACE_SEMIBOLD, t.foreground)
-                        shadcn.button(mut v, "copy", if s.server.copied { "已复制" } else { "复制登录信息" }, shadcn.ButtonProps { variant: .Ghost, size: .Sm, icon: "doc.on.doc", disabled: items.len() != 2 }, t, .CopyServer)
+                        shadcn.button(mut v, "copy", if s.server.copied { "已复制" } else { "复制服务器信息" }, shadcn.ButtonProps { variant: .Ghost, size: .Sm, icon: "doc.on.doc", disabled: items.len() != 2 }, t, .CopyServer)
                     }
                     if items.len() == 2 {
                         for (title, value) in [("服务器地址", items[0].clone()), ("公钥指纹", short_fingerprint(items[1])), ("当前账号", (s.account ?? "").clone())] {
@@ -105,7 +105,7 @@ priv fn draw_settings(s: AppState, t: shadcn.Theme, sc: SemanticColors, mut v: u
                     shadcn.text(mut v, "label", "切换服务器", t, 15.0, ui.FACE_SEMIBOLD, t.foreground)
                     v.row("line", ui.Box { h: .Hug, align: .Center, gap: 8.0 }) { mut v =>
                         v.col("input", ui.Box { w: .Fill, h: .Hug }) { mut v =>
-                            flat_text_field(mut v, "server", "粘贴新服务器地址和公钥", s.login_input, !s.login_input.value.is_empty() && parsed.is_err(), false, t, sc, |move c| Msg.LoginInputChanged { change: move c })
+                            flat_text_field(mut v, "server", "粘贴账号登录信息", s.login_input, !s.login_input.value.is_empty() && parsed.is_err(), false, t, sc, |move c| Msg.LoginInputChanged { change: move c })
                         }
                         shadcn.button(mut v, "paste", "粘贴", shadcn.ButtonProps { variant: .Ghost, size: .Sm, icon: "doc.on.clipboard" }, t, .PasteLoginFromClipboard)
                     }
@@ -144,7 +144,7 @@ priv fn draw_exchange(s: AppState, t: shadcn.Theme, sc: SemanticColors, mut v: u
         v.decorative()
         v.col("labels", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v =>
             v.row("outbound", ui.Box { h: .Fixed { pt: 34.0 }, align: .Center, justify: .Center }) { mut v =>
-                shadcn.text(mut v, "card", "发送配对卡", t, 13.0, ui.FACE_MEDIUM, t.primary)
+                shadcn.text(mut v, "card", "申请账号", t, 13.0, ui.FACE_MEDIUM, t.primary)
             }
             v.rect("arrows", ui.Box { h: .Fixed { pt: 26.0 } })
             v.decorative()
@@ -162,20 +162,16 @@ priv fn draw_exchange(s: AppState, t: shadcn.Theme, sc: SemanticColors, mut v: u
     }
 }
 
-priv fn join_action(first: bool, s: AppState, t: shadcn.Theme, mut v: ui.View<Msg>) {
-    let title = if first { "请管理员登记这台电脑" } else { "用管理员发回的信息登录" }
-    let hint = if first { "复制本机配对卡，发给服务器管理员。" } else { "整行粘贴，核对地址和公钥后登录。" }
-    let button = if first { if s.copied_recently { "已复制" } else { "复制配对卡" } } else { "粘贴登录信息" }
+priv fn join_action(first: bool, t: shadcn.Theme, mut v: ui.View<Msg>) {
+    let title = if first { "请管理员开通一次账号" } else { "在自己的设备上使用同一行登录信息" }
+    let hint = if first { "登录信息含密钥，请妥善保存，不要转发。" } else { "设备会自动加入，配对需双方确认。" }
     v.row(if first { "send" } else { "receive" }, ui.Box { h: .Hug, align: .Center, gap: 10.0 }) { mut v =>
         shadcn.icon(mut v, "number", if first { "1.circle.fill" } else { "2.circle.fill" }, 21.0, t.primary)
         v.col("instructions", ui.Box { w: .Fill, h: .Hug, gap: 5.0 }) { mut v =>
             shadcn.text(mut v, "title", title, t, 14.5, ui.FACE_SEMIBOLD, t.foreground)
             shadcn.text(mut v, "hint", hint, t, 12.5, ui.FACE_REGULAR, t.muted_foreground)
         }
-        v.col("action", ui.Box { w: .Fixed { pt: 124.0 }, h: .Hug }) { mut v =>
-            let primary = first != s.copied_recently
-            shadcn.button(mut v, "button", button, shadcn.ButtonProps { variant: if primary { .Default } else { .Secondary }, size: .Sm, full: true, disabled: first && s.identity.is_none() }, t, if first { Msg.CopyIdentity } else { Msg.PasteLoginFromClipboard })
-        }
+        if !first { shadcn.button(mut v, "button", "粘贴登录信息", shadcn.ButtonProps { size: .Sm }, t, .PasteLoginFromClipboard) }
     }
 }
 
@@ -191,8 +187,8 @@ priv fn draw_server_modals(s: AppState, t: shadcn.Theme, sc: SemanticColors, mut
         shadcn.text(mut v, "title", "加入已有服务器", t, 18.0, ui.FACE_SEMIBOLD, t.foreground)
         draw_exchange(s, t, sc, mut v)
         v.col("steps", ui.Box { h: .Hug, gap: 20.0, pad: ui.Insets { top: 8.0, bottom: 4.0 } }) { mut v =>
-            join_action(true, s, t, mut v)
-            join_action(false, s, t, mut v)
+            join_action(true, t, mut v)
+            join_action(false, t, mut v)
         }
         v.row("option", ui.Box { h: .Hug, align: .Center, justify: .Center }) { mut v =>
             shadcn.text(mut v, "prompt", "还没有服务器？", t, 12.5, ui.FACE_REGULAR, t.muted_foreground)

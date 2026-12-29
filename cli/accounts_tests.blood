@@ -1,0 +1,43 @@
+namespace tandem
+
+test "sealed messages require the intended key and reject damage or plaintext" {
+    provide { Sodium } {
+        assert Sodium.init() >= 0
+        let sk = Vec.filled<u8>(64, 0)
+        let other = Vec.filled<u8>(64, 0)
+        let pk = fixture_key(41, mut sk)
+        let _ = fixture_key(42, mut other)
+        let text = "signed account request"
+        let ciphertext = seal_for(pk, text)?
+        assert open_box(sk, ciphertext)? == text
+        assert ciphertext != seal_for(pk, text)?
+        assert (try open_box(other, ciphertext)).is_err()
+        assert (try open_box(sk, pk)).is_err()
+        ciphertext[50] = ciphertext[50] ^ 1u8
+        assert (try open_box(sk, ciphertext)).is_err()
+    }
+}
+
+test "discovery excludes self and other accounts, expires offers and never creates trust" {
+    provide { std.sys.Host, Windows, Sodium } {
+        assert Sodium.init() >= 0
+        let tmp = std.r#test.TempDir.with_prefix("tdaccounts")?
+        defer tmp.close_quiet()
+        let root = std.path.join(tmp.path(), "db")
+        let lock = lock_store(root)?
+        defer { std.sys.Fs.close(move lock) ?? () }
+        let sk = Vec.filled<u8>(64, 0)
+        let a = "td1.${fixture_key(1, mut sk)}.alice"
+        let b = "td1.${fixture_key(2, mut sk)}.bob"
+        let c = "td1.${fixture_key(3, mut sk)}.carol"
+        let rows: Vec<str> = ["studio $a", "studio $b", "other $c"]
+        let now: i64 = 1800000000000000000
+        let scan = Intent { account: "studio", mine: a.clone(), peer: "-", op: "discover", issued: now }
+        assert directory(root, rows, scan, now)? == "new $b"
+        let offer = Intent { account: "studio", mine: b.clone(), peer: a.clone(), op: "pair", issued: now }
+        assert signal_state(root, rows, offer, now)? == "offer"
+        assert directory(root, rows, scan, now)? == "received $b"
+        assert directory(root, rows, scan, now + 601000000000)? == "new $b"
+        assert (try enroll(root, rows, "other", b)).is_err()
+    }
+}

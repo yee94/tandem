@@ -353,7 +353,7 @@ priv fn draw_logged_out_screen(s: AppState, t: shadcn.Theme, sc: SemanticColors,
                             })
                             v.text_field(
                                 "login_args_input",
-                                "粘贴服务器地址和公钥",
+                                "粘贴管理员提供的账号登录信息",
                                 s.login_input,
                                 ui.FieldSpec { w: .Fill, h: .Fixed { pt: 36.0 }, font: .Some(font), style: fst },
                                 |move c| Msg.LoginInputChanged { change: move c },
@@ -404,7 +404,8 @@ priv fn draw_logged_out_screen(s: AppState, t: shadcn.Theme, sc: SemanticColors,
                                 v.row("lo_ok_l", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
                                     glyph(mut v, "ok_ic", 15.0, marks(s).check)
                                     let url_st = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_MONO), color: .Some(t.foreground) })
-                                    v.text_box("ok_url", args.url, .Fill, .Hug, url_st)
+                                    let title = if s.credential.is_empty() { args.url.clone() } else { "${s.credential.split(" ")[2]} · ${args.url} · 密钥已隐藏" }
+                                    v.text_box("ok_url", title, .Fill, .Hug, url_st)
                                 }
                                 let pin_st = v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_MONO), color: .Some(sc.teal) })
                                 shadcn.line(mut v, "ok_pin", short_fingerprint(args.pin), ui.Font.sized(11.0, ui.FACE_MONO), pin_st)
@@ -556,6 +557,7 @@ priv fn draw_device_row(
     sc: SemanticColors,
     ix: u64,
     peer: PairCard,
+    state: str,
     mut v: ui.View<Msg>,
 ) {
     let checked_code: Option<str> = if s.last_check_card is .Some(chk) && chk == peer.raw {
@@ -598,7 +600,14 @@ priv fn draw_device_row(
                     if checked_code is .Some(code) {
                         draw_soft_pill(mut v, "dev_code", "checkmark.shield.fill", "短码 $code", sc.teal, sc.teal_soft, t)
                     } else {
-                        shadcn.badge(mut v, "dev_local", "本地记录", .Secondary, t)
+                        let label = match state {
+                            "new" => "未配对"
+                            "sent" => "等待对方确认"
+                            "received" => "收到邀请"
+                            "ready" => "已配对"
+                            _ => "待核验"
+                        }
+                        shadcn.badge(mut v, "dev_local", label, .Secondary, t)
                     }
                 }
                 v.row("dev_fp_row", ui.Box { h: .Hug, gap: 6.0, align: .Center }) { mut v =>
@@ -616,24 +625,21 @@ priv fn draw_device_row(
                 "核对",
                 shadcn.ButtonProps { variant: .Ghost, size: .Sm, icon: "checkmark.shield", disabled },
                 t,
-                .CheckPeer { index: ix },
+                .CheckDevice(peer.clone()),
             )
-            shadcn.button(
-                mut v,
-                "desktop_btn",
-                if std.os.windows() { "远程桌面" } else { "屏幕共享" },
-                shadcn.ButtonProps { variant: .Default, size: .Sm, icon: "display", disabled },
-                t,
-                .OpenDesktop { index: ix },
-            )
-            shadcn.button(
-                mut v,
-                "forget_btn",
-                "解除配对",
-                shadcn.ButtonProps { variant: .Ghost, size: .IconSm, icon: "trash", disabled },
-                t,
-                .RequestForget { index: ix },
-            )
+            if state == "ready" && has_paired_card(s.peers, peer.raw) {
+                shadcn.button(mut v, "desktop_btn", if std.os.windows() { "远程桌面" } else { "屏幕共享" }, shadcn.ButtonProps { size: .Sm, disabled }, t, .ConnectDevice(peer.clone()))
+            } else if state != "sent" && state != "local" {
+                let label = if state == "received" { "接受" } else if state == "ready" { "恢复配对" } else { "发起配对" }
+                shadcn.button(mut v, "pair", label, shadcn.ButtonProps { size: .Sm, disabled }, t, .PairDevice(peer.clone()))
+            }
+            if state == "received" || state == "sent" || state == "ready" {
+                let label = if state == "received" { "拒绝" } else if state == "sent" { "撤回" } else { "解除" }
+                shadcn.button(mut v, "forget_btn", label, shadcn.ButtonProps { variant: .Ghost, size: .Sm, disabled }, t, .ForgetDevice(peer.clone()))
+            }
+            if state != "local" {
+                shadcn.button(mut v, "remove_device", "移出账号", shadcn.ButtonProps { variant: .Ghost, size: .IconSm, icon: "trash", disabled }, t, .RevokeDevice(peer.clone()))
+            }
         }
     }
 }
@@ -644,11 +650,11 @@ priv fn draw_devices_view(s: AppState, t: shadcn.Theme, sc: SemanticColors, mut 
     let can_act = (s.account is .Some(_)) && (s.cli_path is .Some(_))
 
     v.col("dev_page", ui.Box.fill()) { mut v =>
-        let empty = s.peers.is_empty() && s.peers_error is .None
+        let empty = (if s.directory_ready { s.directory.is_empty() } else { s.peers.is_empty() }) && s.peers_error is .None
         v.row("dev_toolbar", ui.Box { h: .Fixed { pt: 72.0 }, align: .Center, justify: .SpaceBetween, gap: 12.0, style: hdr_pad }) { mut v =>
             v.row("dev_tb_l", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 8.0 }) { mut v =>
                 shadcn.text(mut v, "dev_h", "设备", t, 23.0, ui.FACE_SEMIBOLD, t.foreground)
-                draw_soft_pill(mut v, "dev_auth", "lock.shield", "系统独立认证", t.muted_foreground, sc.surface_soft, t)
+                draw_soft_pill(mut v, "dev_auth", "lock.shield", "同账号设备", t.muted_foreground, sc.surface_soft, t)
             }
             if !empty {
                 draw_pair_actions(can_act, t, mut v)
@@ -666,7 +672,7 @@ priv fn draw_devices_view(s: AppState, t: shadcn.Theme, sc: SemanticColors, mut 
                     font: ui.Font.aligned(24.0, ui.FACE_SEMIBOLD, .Center)
                     color: .Some(t.foreground)
                 })
-                v.text_box("emp_title", "暂无已配对设备", .Fill, .Hug, emp_t)
+                v.text_box("emp_title", if s.scanning { "正在查找设备…" } else { "请在另一台设备登录同一账号" }, .Fill, .Hug, emp_t)
                 draw_pair_actions(can_act, t, mut v)
             }
         } else {
@@ -688,8 +694,21 @@ priv fn draw_devices_view(s: AppState, t: shadcn.Theme, sc: SemanticColors, mut 
                         }
                     } else {
                         v.col("dev_list", ui.Box { w: .Fill, h: .Hug, gap: 10.0 }) { mut v =>
-                            for i in 0..s.peers.len() {
-                                draw_device_row(s, t, sc, i, s.peers[i], mut v)
+                            if s.directory_ready {
+                                let start = s.device_page * 10
+                                for i in 0..s.directory.len() {
+                                    if i >= start && i < start + 10 { draw_device_row(s, t, sc, i, s.directory[i].card, s.directory[i].state, mut v) }
+                                }
+                                if s.directory.len() > 10 {
+                                    v.row("pages", ui.Box { h: .Hug, gap: 8.0 }) { mut v =>
+                                        if s.device_page > 0 { shadcn.button(mut v, "prev", "上一页", shadcn.ButtonProps { size: .Sm }, t, .DevicesPage(s.device_page - 1)) }
+                                        if start + 10 < s.directory.len() { shadcn.button(mut v, "next", "下一页", shadcn.ButtonProps { size: .Sm }, t, .DevicesPage(s.device_page + 1)) }
+                                    }
+                                }
+                            } else {
+                                for i in 0..s.peers.len() {
+                                    if i < 10 { draw_device_row(s, t, sc, i, s.peers[i], "local", mut v) }
+                                }
                             }
                         }
                     }
@@ -702,12 +721,12 @@ priv fn draw_devices_view(s: AppState, t: shadcn.Theme, sc: SemanticColors, mut 
 priv fn draw_pair_actions(can_act: bool, t: shadcn.Theme, mut v: ui.View<Msg>) {
     v.row("pair_actions", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 10.0 }) { mut v =>
         shadcn.button(
-            mut v, "inbox_btn", "接收邀请",
-            shadcn.ButtonProps { variant: .Secondary, icon: "tray.and.arrow.down", disabled: !can_act },
-            t, .ReadInbox,
+            mut v, "inbox_btn", "刷新设备",
+            shadcn.ButtonProps { variant: .Secondary, disabled: !can_act },
+            t, .ScanDevices,
         )
         shadcn.button(
-            mut v, "open_pair_drawer_btn", "配对设备",
+            mut v, "open_pair_drawer_btn", "手动配对",
             shadcn.ButtonProps { variant: .Default, icon: "plus", disabled: !can_act },
             t, .OpenPairDrawer,
         )
@@ -1069,11 +1088,18 @@ priv fn draw_modals(s: AppState, t: shadcn.Theme, sc: SemanticColors, mut v: ui.
         }
     }
 
+    shadcn.alert_dialog(mut v, "remove_device_dialog", s.modal is .ConfirmRevoke { .. }, t, .CloseModal) { mut v =>
+        if s.modal is .ConfirmRevoke { card } {
+            shadcn.dialog_header(mut v, "title", "将 ${card.host} 移出账号？", "这台设备将无法登录，相关配对将失效。请先从密码管理器复制当前账号的完整登录信息，点击下方按钮验证。", t)
+            shadcn.alert_dialog_footer(mut v, "actions", "取消", "粘贴验证并移除", true, t, .CloseModal, .ConfirmRevokeSubmit)
+        }
+    }
+
     // 确认解除配对
     let forget_open = s.modal is .ConfirmForget { .. }
     shadcn.alert_dialog(mut v, "forget_confirm_dialog", forget_open, t, .CloseModal) { mut v =>
         if s.modal is .ConfirmForget { card } {
-            shadcn.dialog_header(mut v, "forget_hdr", "解除与 ${card.host} 的配对？", "", t)
+            shadcn.dialog_header(mut v, "forget_hdr", "结束与 ${card.host} 的邀请或配对？", "设备仍属于当前账号，可以重新发起配对。", t)
             let box_st = v.style(ui.Style {
                 bg: .Some(sc.surface_soft)
                 radius: 10.0
@@ -1090,7 +1116,7 @@ priv fn draw_modals(s: AppState, t: shadcn.Theme, sc: SemanticColors, mut v: ui.
             }
             shadcn.dialog_footer(mut v, "forget_actions") { mut v =>
                 shadcn.button(mut v, "cancel_forget", "取消", shadcn.ButtonProps { variant: .Ghost }, t, .CloseModal)
-                shadcn.button(mut v, "submit_forget", "解除配对", shadcn.ButtonProps { variant: .Destructive }, t, .ConfirmForgetSubmit)
+                shadcn.button(mut v, "submit_forget", "确认结束", shadcn.ButtonProps { variant: .Destructive }, t, .ConfirmForgetSubmit)
             }
         }
     }

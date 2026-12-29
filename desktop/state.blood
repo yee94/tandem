@@ -37,12 +37,14 @@ pub enum ActiveModal {
     IdentityDetail
     ConfirmPair { pub card: PairCard, pub verified: bool }
     ConfirmForget { pub card: PairCard }
+    ConfirmRevoke { pub card: PairCard }
     ConfirmLogout
 }
 
 @derive(Eq, Show)
 pub enum PendingAction {
     CopyAgent
+    Revoke { pub card: str }
     CheckUpdate
     None
     RefreshAll
@@ -67,6 +69,14 @@ pub enum PendingAction {
 }
 
 pub enum Msg {
+    ScanDevices
+    DevicesPage(u64)
+    PairDevice(PairCard)
+    CheckDevice(PairCard)
+    ConnectDevice(PairCard)
+    ForgetDevice(PairCard)
+    RevokeDevice(PairCard)
+    ConfirmRevokeSubmit
     CopyAgent
     CheckUpdate
     Noop
@@ -112,6 +122,12 @@ pub enum Msg {
 }
 
 pub struct AppState {
+    pub credential: str = ""
+    pub directory: Vec<AccountDevice> = []
+    pub directory_ready: bool = false
+    pub device_page: u64 = 0
+    pub scan_due: bool = false
+    pub scanning: bool = false
     pub agent_enabled: bool = false
     pub agent_copied: bool = false
     pub light_art: Artwork = Artwork {}
@@ -185,6 +201,25 @@ pub fn reduce(mut s: AppState, move msg: Msg, mut _cmds: ui.Cmds<Msg>) {
             s.modal = .None
             s.pending = .OpenDeployment
         }
+        .ScanDevices => { if !s.scanning && s.pending is .None && s.modal is .None { s.scan_due = true } }
+        .DevicesPage(page) => { s.device_page = page }
+        .PairDevice(card) => {
+            if !is_local_card(s.identity, card.raw) && s.account.is_some() {
+                s.modal = .ConfirmPair { card: move card, verified: false }
+            }
+        }
+        .CheckDevice(card) => { s.pending = .CheckPeer { card: card.raw, host: card.host } }
+        .ConnectDevice(card) => {
+            if has_paired_card(s.peers, card.raw) { s.pending = .OpenDesktop { card: card.raw, host: card.host } }
+        }
+        .ForgetDevice(card) => { s.modal = .ConfirmForget { card: move card } }
+        .RevokeDevice(card) => { s.modal = .ConfirmRevoke { card: move card } }
+        .ConfirmRevokeSubmit => {
+            if s.modal is .ConfirmRevoke { card } {
+                s.pending = .Revoke { card: card.raw.clone() }
+                s.modal = .None
+            }
+        }
         .CheckUpdate => { s.pending = .CheckUpdate }
         .CopyServer => { if !s.server.saved.is_empty() { s.pending = .CopyServer } }
         .ApplyServer => {
@@ -238,12 +273,14 @@ pub fn reduce(mut s: AppState, move msg: Msg, mut _cmds: ui.Cmds<Msg>) {
         }
         .LoginInputChanged { change } => {
             let _ = s.login_input.apply_change(change)
+            capture_login(mut s)
         }
         .PasteLoginFromClipboard => {
             if s.modal is .JoinHelp { s.modal = .None }
             s.pending = .PasteIntoLoginField
         }
         .ClearLoginInput => {
+            s.credential = ""
             s.login_input.set("")
         }
         .SubmitLogin => {
@@ -378,7 +415,8 @@ pub fn reduce(mut s: AppState, move msg: Msg, mut _cmds: ui.Cmds<Msg>) {
             }
         }
         .SelectNav { tab } => {
-            if (s.nav is .Settings) || (tab is .Settings) { s.login_input.set("") }
+            if (s.nav is .Settings) || (tab is .Settings) { s.login_input.set(""); s.credential = "" }
+            if tab is .Devices { s.scan_due = true }
             s.nav = tab
             s.notice = .None
             if tab is .Domains {
@@ -424,6 +462,7 @@ pub fn apply_paste_login_result(mut s: AppState, content: Option<str>) {
     if s.nav is .Settings {
         s.login_input.set((content ?? "").trim())
         s.notice = .None
+        capture_login(mut s)
         return
     }
     match content {
@@ -437,7 +476,8 @@ pub fn apply_paste_login_result(mut s: AppState, content: Option<str>) {
                 })
             } else {
                 s.login_input.set(trimmed)
-                match parse_login_input(trimmed) {
+                capture_login(mut s)
+                match parse_login_input(s.login_input.value) {
                     .Ok(args) => {
                         s.notice = .Some(Notice {
                             tone: .Info
@@ -508,6 +548,9 @@ pub fn apply_paste_pair_result(mut s: AppState, content: Option<str>) {
 
 /// 刷新本机配对卡、已登录账号状态与本地已配对清单（真实调用同目录 CLI）。
 pub fn execute_refresh(mut s: AppState) needs { std.sys.Process, std.sys.Fs } {
+    s.directory = []
+    s.directory_ready = false
+    s.scan_due = true
     s.busy_label = ""
     let previous = s.account.clone()
     let cli_path = match resolve_sibling_cli() {
@@ -605,7 +648,7 @@ pub fn execute_cli_action(mut s: AppState, move action: PendingAction) needs { s
         .LoadSettings => load_settings(mut s)
         .ApplyServer { url, pin } => apply_server(mut s, url, pin)
         .Traffic { clear } => load_traffic(mut s, clear)
-        .CopyAgent | .OpenDeployment | .CheckUpdate | .CopyServer | .CopyDomain { .. } | .CopyIdentity { .. } | .PasteIntoLoginField | .PasteIntoPairField => {
+        .Revoke { .. } | .CopyAgent | .OpenDeployment | .CheckUpdate | .CopyServer | .CopyDomain { .. } | .CopyIdentity { .. } | .PasteIntoLoginField | .PasteIntoPairField => {
             s.busy_label = ""
         }
         .Inbox => {
@@ -638,7 +681,7 @@ pub fn execute_cli_action(mut s: AppState, move action: PendingAction) needs { s
             }
             s.cli_path = .Some(cli_path.clone())
             s.cli_error = .None
-            match cli_login(cli_path, url, pin) {
+            match login_device(mut s, cli_path, url, pin) {
                 .Ok(acct) => {
                     s.domains = DomainBoard {}
                     s.traffic = TrafficBoard {}
