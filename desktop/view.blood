@@ -266,13 +266,13 @@ priv fn draw_theme_button(t: shadcn.Theme, mut v: ui.View<Msg>) {
 }
 
 /// 左侧避让窗口控制，右侧把刷新和外观切换收进同一块玻璃。
-priv fn draw_logged_out_topbar(t: shadcn.Theme, mut v: ui.View<Msg>) {
+priv fn draw_logged_out_topbar(s: AppState, t: shadcn.Theme, mut v: ui.View<Msg>) {
     let bar_st = v.style(ui.Style {
         pad: ui.Insets { left: 92.0, right: 18.0, top: 0.0, bottom: 0.0 }
     })
     v.row("lo_bar", ui.Box { h: .Fixed { pt: 56.0 }, align: .Center, justify: .SpaceBetween, gap: 12.0, style: bar_st }) { mut v =>
         v.row("lo_brand", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 8.0, pad: ui.Insets { bottom: 12.0 } }) { mut v =>
-            draw_brand_mark(mut v, "lo_logo", 23.0, t.foreground, t.primary)
+            glyph(mut v, "lo_logo", 24.0, marks(s).brand)
             shadcn.text(mut v, "lo_name", "Tandem", t, 16.0, ui.FACE_SEMIBOLD, t.foreground)
         }
         let tools = v.style(control_glass(t, t.sidebar))
@@ -293,7 +293,7 @@ priv fn draw_logged_out_topbar(t: shadcn.Theme, mut v: ui.View<Msg>) {
 /// 未登录首屏以设备和登录框为中心，本机配对卡作为辅助操作。
 priv fn draw_logged_out_screen(s: AppState, t: shadcn.Theme, sc: SemanticColors, mut v: ui.View<Msg>) {
     v.col("lo_layout", ui.Box.fill()) { mut v =>
-        draw_logged_out_topbar(t, mut v)
+        draw_logged_out_topbar(s, t, mut v)
 
         let stage_pad = v.style(ui.Style {
             pad: ui.Insets { left: 28.0, right: 28.0, top: 8.0, bottom: 48.0 }
@@ -504,8 +504,8 @@ priv fn draw_workspace_sidebar(s: AppState, t: shadcn.Theme, mut v: ui.View<Msg>
             v.decorative()
 
             let brand_pad = v.style(ui.Style { pad: ui.Insets { left: 16.0, right: 10.0, bottom: 6.0 } })
-            v.row("sb_brand", ui.Box { h: .Hug, align: .Center, gap: 9.0, style: brand_pad }) { mut v =>
-                draw_brand_mark(mut v, "sb_logo", 22.0, t.sidebar_foreground, t.primary)
+            v.row("sb_brand", ui.Box { h: .Hug, align: .Center, gap: 8.0, style: brand_pad }) { mut v =>
+                glyph(mut v, "sb_logo", 24.0, marks(s).brand)
                 let title = v.style(ui.Style { font: t.font(17.0, ui.FACE_SEMIBOLD), color: .Some(t.sidebar_foreground) })
                 v.text_box("sb_title", "Tandem", .Fill, .Hug, title)
                 draw_theme_button(t, mut v)
@@ -1164,7 +1164,7 @@ pub fn draw_app(s: AppState, mut v: ui.View<Msg>) {
         if s.account.is_some() {
             draw_logged_in_workspace(s, t, sc, mut v)
         } else if s.modal is .JoinHelp {
-            draw_logged_out_topbar(t, mut v)
+            draw_logged_out_topbar(s, t, mut v)
         } else {
             draw_logged_out_screen(s, t, sc, mut v)
         }

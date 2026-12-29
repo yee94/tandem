@@ -3,6 +3,7 @@ namespace tandem_ui
 // Only bundled, named SVGs enter the renderer. Each theme is uploaded once per window.
 @derive(Copy)
 pub struct Artwork {
+    brand: ui.ImageId = ui.ImageId.none()
     hero: ui.ImageId = ui.ImageId.none()
     join: ui.ImageId = ui.ImageId.none()
     key: ui.ImageId = ui.ImageId.none()
@@ -28,6 +29,9 @@ priv fn raster(dir: str, name: str, dark: bool) -> Option<svg.Surface> needs { s
         if dark { "#69e4c6" } else { "#12836b" }
     } else if dark { "#8dd3ff" } else { "#2367a2" }
     let source = data.replace("currentColor", icon_tint)
+    if name == "tandem" && dark {
+        source = source.replace("#0065c9", "#e5f7ff").replace("#35adf5", "#49a7ff")
+    }
     if name == "pair" || name == "join" {
         if dark {
             // 夜间将设备外壳调为深空灰，保留屏幕和连接线的蓝色。
@@ -61,6 +65,7 @@ priv fn attach_art(mut runner: ui.app.Runner<ui.app.Main, Msg>, dark: bool) -> A
     if !base.starts_with("/") { return Artwork {} }
     let dir = if base.ends_with("/Contents/MacOS") { "$base/../Resources/svg" } else { "$base/svg" }
     Artwork {
+        brand: upload(mut runner, dir, "tandem", dark)
         hero: upload(mut runner, dir, "pair", dark)
         join: upload(mut runner, dir, "join", dark)
         key: upload(mut runner, dir, "key-round", dark)
@@ -80,7 +85,7 @@ pub fn artwork(mut v: ui.View<Msg>, key: str, w: f32, h: f32, id: ui.ImageId) {
 
 test "all bundled illustrations and icons render with transparency in both themes" {
     provide { std.sys.SystemFs } {
-        for name in ["pair", "join", "key-round", "fingerprint-pattern", "circle-check", "user-round-check"] {
+        for name in ["tandem", "pair", "join", "key-round", "fingerprint-pattern", "circle-check", "user-round-check"] {
             for dark in [true, false] {
                 let .Some(surf) = raster("assets/svg", name, dark) else { assert false; return }
                 assert surf.pixels.len() == surf.width * surf.height * 4
