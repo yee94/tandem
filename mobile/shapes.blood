@@ -63,45 +63,339 @@ pub fn draw_toggle_glyph(mut c: vein.Canvas, size: f32, running: bool, fg: vein.
     }
 }
 
-/// Draws a minimal Ocean Blue Tandem mark (soft halo + clean circular badge + bidirectional arrows).
-pub fn draw_tandem_mark(mut c: vein.Canvas, size: f32, pal: Palette) {
+/// Draws the official Tandem app icon logo (exact 1:1 vector match to assets/app-icon.svg)
+/// scaled cleanly to `size` × `size` at infinite Retina resolution.
+pub fn draw_tandem_logo(mut c: vein.Canvas, size: f32) {
+    let s = size / 256.0
+    // 1. Main Ocean Blue squircle body: rect(21, 21, 214, 214, rx=49)
+    c.begin()
+    c.round_rect(21.0 * s, 21.0 * s, 214.0 * s, 214.0 * s, 49.0 * s)
+    c.gradient(.Linear(74.5 * s, 21.0 * s, 160.1 * s, 235.0 * s), [
+        vein.Stop { color: vein.rgb(0x47CAFF), at: 0.0 }
+        vein.Stop { color: vein.rgb(0x007CF0), at: 0.48 }
+        vein.Stop { color: vein.rgb(0x0043A5), at: 1.0 }
+    ], false)
+
+    // 2. Specular inner glass rim: rect(23, 23, 210, 210, rx=47)
+    c.begin()
+    c.round_rect(23.0 * s, 23.0 * s, 210.0 * s, 210.0 * s, 47.0 * s)
+    c.line_style(2.0 * s, .Round, .Round)
+    c.stroke_path(vein.argb(0x48FF_FFFF, 0x48FF_FFFF))
+
+    // 3. Rear translucent cyan display: rect(103, 59, 96, 76, rx=16)
+    c.begin()
+    c.round_rect(103.0 * s, 59.0 * s, 96.0 * s, 76.0 * s, 16.0 * s)
+    c.fill_path(vein.argb(0xA399_EDFF, 0xA399_EDFF), .NonZero)
+    c.line_style(2.0 * s, .Round, .Round)
+    c.stroke_path(vein.rgb(0xCEFAFF))
+
+    // 4. Front frosted glass display: rect(55, 103, 96, 76, rx=16)
+    c.begin()
+    c.round_rect(55.0 * s, 103.0 * s, 96.0 * s, 76.0 * s, 16.0 * s)
+    c.gradient(.Linear(55.0 * s, 103.0 * s, 55.0 * s, 179.0 * s), [
+        vein.Stop { color: vein.argb(0xFAFF_FFFF, 0xFAFF_FFFF), at: 0.0 }
+        vein.Stop { color: vein.argb(0xDBBD_EAFF, 0xDBBD_EAFF), at: 1.0 }
+    ], false)
+    c.begin()
+    c.round_rect(55.0 * s, 103.0 * s, 96.0 * s, 76.0 * s, 16.0 * s)
+    c.line_style(2.0 * s, .Round, .Round)
+    c.stroke_path(vein.rgb(0xFFFFFF))
+
+    // 5. Overlap window highlight: rect(103, 103, 48, 32, rx=10)
+    c.fill(103.0 * s, 103.0 * s, 48.0 * s, 32.0 * s, 10.0 * s, vein.rgb(0x218BEE))
+
+    // 6. Display stand bar: M77 194 H129 stroke-width 10 round
+    c.begin()
+    c.move_to(77.0 * s, 194.0 * s)
+    c.line_to(129.0 * s, 194.0 * s)
+    c.line_style(10.0 * s, .Round, .Round)
+    c.stroke_path(vein.rgb(0xE9FAFF))
+
+    // 7. Four-point cyan sparkle star: M178 146 Q180 166 201 168 Q180 170 178 191 Q176 170 155 168 Q176 166 178 146 Z
+    c.begin()
+    c.move_to(178.0 * s, 146.0 * s)
+    c.quad_to(180.0 * s, 166.0 * s, 201.0 * s, 168.0 * s)
+    c.quad_to(180.0 * s, 170.0 * s, 178.0 * s, 191.0 * s)
+    c.quad_to(176.0 * s, 170.0 * s, 155.0 * s, 168.0 * s)
+    c.quad_to(176.0 * s, 166.0 * s, 178.0 * s, 146.0 * s)
+    c.close()
+    c.fill_path(vein.rgb(0xA4F4FF), .NonZero)
+}
+
+/// Draws a calm, atmospheric Ocean Blue ambient light backdrop behind the auth canvas.
+pub fn draw_auth_atmosphere(mut c: vein.Canvas, w: f32, h: f32, dark: bool) {
+    // Base vertical depth gradient
+    c.begin()
+    c.rect(0.0, 0.0, w, h)
+    if dark {
+        c.gradient(.Linear(0.0, 0.0, 0.0, h), [
+            vein.Stop { color: vein.rgb(0x070B13), at: 0.0 }
+            vein.Stop { color: vein.rgb(0x0A0D12), at: 0.55 }
+            vein.Stop { color: vein.rgb(0x080A0E), at: 1.0 }
+        ], false)
+    } else {
+        c.gradient(.Linear(0.0, 0.0, 0.0, h), [
+            vein.Stop { color: vein.rgb(0xCCE8FF), at: 0.0 }
+            vein.Stop { color: vein.rgb(0xE8F4FF), at: 0.45 }
+            vein.Stop { color: vein.rgb(0xF6FAFF), at: 1.0 }
+        ], false)
+    }
+
+    // Soft Ocean Blue radial halo centered behind the Tandem logo (~33% down)
+    let cx = w * 0.5
+    let cy = h * 0.31
+    let r_outer = std.f32.max(w, h) * 0.62
+    c.begin()
+    c.rect(0.0, 0.0, w, h)
+    if dark {
+        c.gradient(.Radial(cx, cy, r_outer), [
+            vein.Stop { color: vein.argb(0x3600_7CF0, 0x3600_7CF0), at: 0.0 }
+            vein.Stop { color: vein.argb(0x1600_58C8, 0x1600_58C8), at: 0.38 }
+            vein.Stop { color: vein.argb(0x0000_43A5, 0x0000_43A5), at: 1.0 }
+        ], false)
+    } else {
+        c.gradient(.Radial(cx, cy, r_outer), [
+            vein.Stop { color: vein.argb(0x4047_CAFF, 0x4047_CAFF), at: 0.0 }
+            vein.Stop { color: vein.argb(0x1800_7CF0, 0x1800_7CF0), at: 0.42 }
+            vein.Stop { color: vein.argb(0x0000_7CF0, 0x0000_7CF0), at: 1.0 }
+        ], false)
+    }
+
+    // Subtle secondary cyan specular glow right behind the logo mark
+    let r_inner = std.f32.min(w, h) * 0.30
+    c.begin()
+    c.rect(0.0, 0.0, w, h)
+    if dark {
+        c.gradient(.Radial(cx, cy, r_inner), [
+            vein.Stop { color: vein.argb(0x2847_CAFF, 0x2847_CAFF), at: 0.0 }
+            vein.Stop { color: vein.argb(0x0047_CAFF, 0x0047_CAFF), at: 1.0 }
+        ], false)
+    } else {
+        c.gradient(.Radial(cx, cy, r_inner), [
+            vein.Stop { color: vein.argb(0x45FF_FFFF, 0x45FF_FFFF), at: 0.0 }
+            vein.Stop { color: vein.argb(0x00FF_FFFF, 0x00FF_FFFF), at: 1.0 }
+        ], false)
+    }
+}
+
+/// Draws the left floating iPhone vector artwork for the mobile login cover (matching Tandem's ocean wave-and-moon aesthetic).
+pub fn draw_cover_phone(mut c: vein.Canvas, w: f32, h: f32, dark: bool) {
+    let r = w * 0.22
+    // Outer chassis body (subtle slate/titanium gradient)
+    c.begin()
+    c.round_rect(2.0, 2.0, w - 4.0, h - 4.0, r)
+    if dark {
+        c.gradient(.Linear(0.0, 0.0, w, h), [
+            vein.Stop { color: vein.rgb(0x2E3B4E), at: 0.0 }
+            vein.Stop { color: vein.rgb(0x161D29), at: 1.0 }
+        ], false)
+    } else {
+        c.gradient(.Linear(0.0, 0.0, w, h), [
+            vein.Stop { color: vein.rgb(0x475569), at: 0.0 }
+            vein.Stop { color: vein.rgb(0x1E293B), at: 1.0 }
+        ], false)
+    }
+    // Specular edge highlight
+    c.begin()
+    c.round_rect(2.5, 2.5, w - 5.0, h - 5.0, r)
+    c.line_style(1.2, .Round, .Round)
+    c.stroke_path(vein.argb(0x45FF_FFFF, 0x45FF_FFFF))
+
+    // Inner Ocean Blue display
+    let pad: f32 = 5.5
+    let sx = pad
+    let sy = pad
+    let sw = w - pad * 2.0
+    let sh = h - pad * 2.0
+    let sr = r - 3.5
+
+    c.save()
+    c.begin()
+    c.round_rect(sx, sy, sw, sh, sr)
+    c.clip_path(.NonZero)
+
+    // Ocean sky gradient inside phone screen
+    c.begin()
+    c.rect(sx, sy, sw, sh)
+    c.gradient(.Linear(sx, sy, sx, sy + sh), [
+        vein.Stop { color: vein.rgb(0x1C3B72), at: 0.0 }
+        vein.Stop { color: vein.rgb(0x0E63C8), at: 0.58 }
+        vein.Stop { color: vein.rgb(0x38B6FF), at: 1.0 }
+    ], false)
+
+    // Bright pale moon disc
+    c.dot(sx + sw * 0.68, sy + sh * 0.30, sw * 0.14, vein.rgb(0xF8FDFF))
+
+    // Rear ocean mountain wave
+    c.begin()
+    c.move_to(sx - 2.0, sy + sh * 0.62)
+    c.cubic_to(sx + sw * 0.28, sy + sh * 0.45, sx + sw * 0.62, sy + sh * 0.72, sx + sw + 2.0, sy + sh * 0.52)
+    c.line_to(sx + sw + 2.0, sy + sh + 2.0)
+    c.line_to(sx - 2.0, sy + sh + 2.0)
+    c.close()
+    c.fill_path(vein.argb(0xCC1E_56B0, 0xCC1E_56B0), .NonZero)
+
+    // Front deep ocean wave
+    c.begin()
+    c.move_to(sx - 2.0, sy + sh * 0.74)
+    c.cubic_to(sx + sw * 0.36, sy + sh * 0.60, sx + sw * 0.70, sy + sh * 0.84, sx + sw + 2.0, sy + sh * 0.68)
+    c.line_to(sx + sw + 2.0, sy + sh + 2.0)
+    c.line_to(sx - 2.0, sy + sh + 2.0)
+    c.close()
+    c.fill_path(vein.rgb(0x0B2B66), .NonZero)
+
+    // Dynamic Island pill
+    let di_w = sw * 0.36
+    c.fill(sx + (sw - di_w) * 0.5, sy + 4.5, di_w, 4.2, 2.1, vein.rgb(0x070B12))
+
+    // Home indicator bar
+    let hi_w = sw * 0.38
+    c.fill(sx + (sw - hi_w) * 0.5, sy + sh - 5.5, hi_w, 2.2, 1.1, vein.argb(0xB0FF_FFFF, 0xB0FF_FFFF))
+    c.restore()
+}
+
+/// Draws the right floating MacBook vector artwork (echoing Tandem desktop's hero laptop illustration).
+pub fn draw_cover_laptop(mut c: vein.Canvas, w: f32, h: f32, dark: bool) {
+    let lid_x = w * 0.09
+    let lid_y: f32 = 4.0
+    let lid_w = w * 0.82
+    let lid_h = h * 0.76
+    let lid_r: f32 = 9.0
+
+    // Laptop display lid
+    c.begin()
+    c.round_rect(lid_x, lid_y, lid_w, lid_h, lid_r)
+    c.gradient(.Linear(lid_x, lid_y, lid_x + lid_w, lid_y + lid_h), [
+        vein.Stop { color: vein.rgb(0x2F3B4E), at: 0.0 }
+        vein.Stop { color: vein.rgb(0x161D2A), at: 1.0 }
+    ], false)
+    c.begin()
+    c.round_rect(lid_x + 0.5, lid_y + 0.5, lid_w - 1.0, lid_h - 1.0, lid_r)
+    c.line_style(1.2, .Round, .Round)
+    c.stroke_path(vein.argb(0x42FF_FFFF, 0x42FF_FFFF))
+
+    // Inner ocean screen
+    let sx = lid_x + 4.5
+    let sy = lid_y + 4.5
+    let sw = lid_w - 9.0
+    let sh = lid_h - 9.0
+    c.save()
+    c.begin()
+    c.round_rect(sx, sy, sw, sh, 5.5)
+    c.clip_path(.NonZero)
+
+    c.begin()
+    c.rect(sx, sy, sw, sh)
+    c.gradient(.Linear(sx, sy, sx + sw, sy + sh), [
+        vein.Stop { color: vein.rgb(0x19376B), at: 0.0 }
+        vein.Stop { color: vein.rgb(0x1A6ED8), at: 0.52 }
+        vein.Stop { color: vein.rgb(0x4CC2FF), at: 1.0 }
+    ], false)
+
+    // Bright moon disc
+    c.dot(sx + sw * 0.74, sy + sh * 0.30, sh * 0.14, vein.rgb(0xFAFDFE))
+
+    // Rear mountain wave
+    c.begin()
+    c.move_to(sx - 2.0, sy + sh * 0.70)
+    c.cubic_to(sx + sw * 0.28, sy + sh * 0.34, sx + sw * 0.56, sy + sh * 0.68, sx + sw + 2.0, sy + sh * 0.44)
+    c.line_to(sx + sw + 2.0, sy + sh + 2.0)
+    c.line_to(sx - 2.0, sy + sh + 2.0)
+    c.close()
+    c.fill_path(vein.argb(0xD826_63BF, 0xD826_63BF), .NonZero)
+
+    // Front wave
+    c.begin()
+    c.move_to(sx - 2.0, sy + sh * 0.84)
+    c.cubic_to(sx + sw * 0.34, sy + sh * 0.60, sx + sw * 0.68, sy + sh * 0.88, sx + sw + 2.0, sy + sh * 0.66)
+    c.line_to(sx + sw + 2.0, sy + sh + 2.0)
+    c.line_to(sx - 2.0, sy + sh + 2.0)
+    c.close()
+    c.fill_path(vein.rgb(0x0A2A66), .NonZero)
+    c.restore()
+
+    // Sleek aluminum base lip
+    let base_y = lid_y + lid_h + 1.5
+    let base_h = h * 0.11
+    c.begin()
+    c.round_rect(2.0, base_y, w - 4.0, base_h, base_h * 0.5)
+    if dark {
+        c.gradient(.Linear(0.0, base_y, 0.0, base_y + base_h), [
+            vein.Stop { color: vein.rgb(0x8899B0), at: 0.0 }
+            vein.Stop { color: vein.rgb(0x475569), at: 1.0 }
+        ], false)
+    } else {
+        c.gradient(.Linear(0.0, base_y, 0.0, base_y + base_h), [
+            vein.Stop { color: vein.rgb(0xCBD5E1), at: 0.0 }
+            vein.Stop { color: vein.rgb(0x94A3B8), at: 1.0 }
+        ], false)
+    }
+    // Center thumb notch
+    let nw = w * 0.18
+    c.fill((w - nw) * 0.5, base_y, nw, base_h * 0.45, 2.0, vein.argb(0x600F_172A, 0x600F_172A))
+}
+
+/// Draws the glowing Ocean Blue curved signal bridges connecting Phone <-> Tandem Hub <-> Laptop.
+pub fn draw_cover_bridges(mut c: vein.Canvas, w: f32, h: f32, dark: bool) {
+    let cy = h * 0.50
+    let left_x = w * 0.22
+    let mid_x = w * 0.50
+    let right_x = w * 0.78
+
+    let glow_col = if dark { vein.argb(0x3647_CAFF, 0x3647_CAFF) } else { vein.argb(0x4400_7CF0, 0x4400_7CF0) }
+    let line_col = if dark { vein.argb(0xB847_CAFF, 0xB847_CAFF) } else { vein.argb(0xB800_7CF0, 0xB800_7CF0) }
+    let sec_col = if dark { vein.argb(0x5547_CAFF, 0x5547_CAFF) } else { vein.argb(0x5500_7CF0, 0x5500_7CF0) }
+
+    // Upper primary curve (soft halo + sharp core)
+    c.begin()
+    c.move_to(left_x, cy - 10.0)
+    c.cubic_to(left_x + 36.0, cy - 28.0, mid_x - 30.0, cy - 12.0, mid_x, cy - 4.0)
+    c.cubic_to(mid_x + 30.0, cy + 4.0, right_x - 36.0, cy - 22.0, right_x, cy - 8.0)
+    c.line_style(5.0, .Round, .Round)
+    c.stroke_path(glow_col)
+
+    c.begin()
+    c.move_to(left_x, cy - 10.0)
+    c.cubic_to(left_x + 36.0, cy - 28.0, mid_x - 30.0, cy - 12.0, mid_x, cy - 4.0)
+    c.cubic_to(mid_x + 30.0, cy + 4.0, right_x - 36.0, cy - 22.0, right_x, cy - 8.0)
+    c.line_style(1.8, .Round, .Round)
+    c.stroke_path(line_col)
+
+    // Lower return curve
+    c.begin()
+    c.move_to(left_x, cy + 12.0)
+    c.cubic_to(left_x + 34.0, cy + 28.0, mid_x - 28.0, cy + 12.0, mid_x, cy + 5.0)
+    c.cubic_to(mid_x + 28.0, cy - 2.0, right_x - 34.0, cy + 26.0, right_x, cy + 10.0)
+    c.line_style(1.4, .Round, .Round)
+    c.stroke_path(sec_col)
+
+    // Crisp cyan node dots at cable anchor points
+    c.dot(left_x + 14.0, cy - 15.0, 2.8, vein.rgb(0x7CE3FF))
+    c.dot(right_x - 16.0, cy + 14.0, 2.8, vein.rgb(0x7CE3FF))
+}
+
+/// Draws a hairline concentric ocean pulse ring (used with v.drive scale + opacity).
+pub fn draw_pulse_ring(mut c: vein.Canvas, size: f32, dark: bool) {
     let half = size * 0.5
-    // Soft ambient radial halo
-    let halo = cookie_path(half, half, half, 1, 0.0, 48, 0.0)
+    let ring = cookie_path(half, half, half - 2.0, 1, 0.0, 56, 0.0)
+    c.begin()
+    c.path(ring)
+    c.line_style(1.4, .Round, .Round)
+    let col = if dark { vein.argb(0x8047_CAFF, 0x8047_CAFF) } else { vein.argb(0x7000_7CF0, 0x7000_7CF0) }
+    c.stroke_path(col)
+}
+
+/// Draws a single glowing ocean signal orb (animated along the bridge with v.drive).
+pub fn draw_signal_orb(mut c: vein.Canvas, size: f32) {
+    let half = size * 0.5
+    let halo = cookie_path(half, half, half, 1, 0.0, 28, 0.0)
     c.begin()
     c.path(halo)
     c.gradient(.Radial(half, half, half), [
-        vein.Stop { color: pal.glow_inner, at: 0.0 }
-        vein.Stop { color: pal.glow_outer, at: 1.0 }
+        vein.Stop { color: vein.argb(0xAA66_E0FF, 0xAA66_E0FF), at: 0.0 }
+        vein.Stop { color: vein.argb(0x0047_CAFF, 0x0047_CAFF), at: 1.0 }
     ], false)
-
-    // Clean inner circle
-    let r = size * 0.33
-    c.fill(half - r, half - r, r * 2.0, r * 2.0, r, pal.accent)
-
-    // Crisp white bidirectional arrows (⇄)
-    let aw = r * 0.48
-    let dy = r * 0.23
-    let head = r * 0.21
-    c.line_style(2.2, .Round, .Round)
-
-    // Top arrow pointing right
-    c.begin()
-    c.move_to(half - aw, half - dy)
-    c.line_to(half + aw, half - dy)
-    c.move_to(half + aw - head, half - dy - head)
-    c.line_to(half + aw, half - dy)
-    c.line_to(half + aw - head, half - dy + head)
-    c.stroke_path(pal.accent_fg)
-
-    // Bottom arrow pointing left
-    c.begin()
-    c.move_to(half + aw, half + dy)
-    c.line_to(half - aw, half + dy)
-    c.move_to(half - aw + head, half + dy - head)
-    c.line_to(half - aw, half + dy)
-    c.line_to(half - aw + head, half + dy + head)
-    c.stroke_path(pal.accent_fg)
+    c.dot(half, half, size * 0.22, vein.rgb(0xE8FAFF))
 }
 
 /// Draws the left-side 10-lobed Cookie badge (48x48) with 2-letter uppercase zone badge.

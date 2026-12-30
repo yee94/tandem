@@ -1,25 +1,163 @@
-/// Minimal, whitespace-first mobile authentication views: Booting, Login, and AwaitingApproval.
-/// Strictly Ocean Blue design system (no purple), zero card clutter, direct single-input entry.
+/// Minimal, whitespace-first mobile authentication views with an animated Ocean Blue
+/// cover scene (Phone <-> Official Tandem Logo <-> Laptop) and native GPU motion.
 namespace tandem_mobile
 
-pub fn booting_page(s: State, pal: Palette, mut v: vein.View<Msg>) {
-    v.col("boot-screen", vein.Style {
-        w: .Fill
-        h: .Fill
+/// Animated hero cover: Phone <-> Official Tandem Logo <-> Laptop with live CoreAnimation motion
+/// (breathing ocean aurora, dual expanding signal rings, levitating devices, and gliding data packets).
+priv fn auth_hero_cover(pal: Palette, fast_pulse: bool, mut v: vein.View<Msg>) {
+    let pulse_secs: f32 = if fast_pulse { 2.4 } else { 3.8 }
+    let half_pulse: f32 = pulse_secs * 0.5
+
+    v.stack("auth-hero-cover", vein.Style {
+        w: .Fixed(324.0)
+        h: .Fixed(164.0)
         align: .Center
         justify: .Center
-        gap: 14.0
-        bg: pal.page
     }) { mut v =>
-        v.canvas(vein.Style { w: .Fixed(84.0), h: .Fixed(84.0) }) { mut c =>
-            draw_tandem_mark(mut c, 84.0, pal)
+        // 1. Soft breathing Ocean Blue aurora behind the hub
+        v.canvas(vein.Style { w: .Fixed(220.0), h: .Fixed(164.0) }) { mut c =>
+            let halo = cookie_path(110.0, 82.0, 88.0, 1, 0.0, 48, 0.0)
+            c.begin()
+            c.path(halo)
+            c.gradient(.Radial(110.0, 82.0, 88.0), [
+                vein.Stop { color: if pal.dark { vein.argb(0x4600_7CF0, 0x4600_7CF0) } else { vein.argb(0x3800_7CF0, 0x3800_7CF0) }, at: 0.0 }
+                vein.Stop { color: vein.argb(0x0000_7CF0, 0x0000_7CF0), at: 1.0 }
+            ], false)
         }
-        v.text("Tandem", vein.Style { font: vein.font(22.0, 700), fg: pal.text })
+        v.on_last { mut v =>
+            v.drive(vein.Drive { by: .Time, what: vein.MOVE_TRANSFORM | vein.MOVE_OPACITY, secs: 5.6, passes: 0 }, [
+                vein.Keyframe { at: 0.0, transform: vein.Transform { scale: 0.90 }, opacity: 0.72, curve: .EaseInOut }
+                vein.Keyframe { at: 0.5, transform: vein.Transform { scale: 1.12 }, opacity: 1.0, curve: .EaseInOut }
+                vein.Keyframe { at: 1.0, transform: vein.Transform { scale: 0.90 }, opacity: 0.72, curve: .EaseInOut }
+            ])
+        }
+
+        // 2. Concentric Ocean Signal Pulse Ring A
+        v.canvas(vein.Style { w: .Fixed(92.0), h: .Fixed(92.0) }) { mut c =>
+            draw_pulse_ring(mut c, 92.0, pal.dark)
+        }
+        v.on_last { mut v =>
+            v.drive(vein.Drive { by: .Time, what: vein.MOVE_TRANSFORM | vein.MOVE_OPACITY, secs: pulse_secs, passes: 0 }, [
+                vein.Keyframe { at: 0.0, transform: vein.Transform { scale: 0.72 }, opacity: 0.60, curve: .EaseOut }
+                vein.Keyframe { at: 1.0, transform: vein.Transform { scale: 1.78 }, opacity: 0.0, curve: .EaseOut }
+            ])
+        }
+
+        // 3. Concentric Ocean Signal Pulse Ring B (half-phase staggered)
+        v.canvas(vein.Style { w: .Fixed(92.0), h: .Fixed(92.0) }) { mut c =>
+            draw_pulse_ring(mut c, 92.0, pal.dark)
+        }
+        v.on_last { mut v =>
+            v.drive(vein.Drive { by: .Time, what: vein.MOVE_TRANSFORM | vein.MOVE_OPACITY, secs: pulse_secs, delay: half_pulse, passes: 0 }, [
+                vein.Keyframe { at: 0.0, transform: vein.Transform { scale: 0.72 }, opacity: 0.52, curve: .EaseOut }
+                vein.Keyframe { at: 1.0, transform: vein.Transform { scale: 1.78 }, opacity: 0.0, curve: .EaseOut }
+            ])
+        }
+
+        // 4. Curved glowing encrypted bridge arcs connecting Phone <-> Hub <-> Laptop
+        v.canvas(vein.Style { w: .Fixed(324.0), h: .Fixed(164.0) }) { mut c =>
+            draw_cover_bridges(mut c, 324.0, 164.0, pal.dark)
+        }
+
+        // 5. Animated gliding data packet (Phone -> Laptop)
+        v.canvas(vein.Style { w: .Fixed(18.0), h: .Fixed(18.0) }) { mut c =>
+            draw_signal_orb(mut c, 18.0)
+        }
+        v.on_last { mut v =>
+            v.drive(vein.Drive { by: .Time, what: vein.MOVE_TRANSFORM | vein.MOVE_OPACITY, secs: 3.2, passes: 0 }, [
+                vein.Keyframe { at: 0.0, transform: vein.Transform { x: -92.0, y: -11.0, scale: 0.7 }, opacity: 0.0, curve: .EaseInOut }
+                vein.Keyframe { at: 0.15, transform: vein.Transform { x: -64.0, y: -17.0, scale: 1.0 }, opacity: 1.0, curve: .EaseInOut }
+                vein.Keyframe { at: 0.50, transform: vein.Transform { x: 0.0, y: -4.0, scale: 1.05 }, opacity: 0.95, curve: .EaseInOut }
+                vein.Keyframe { at: 0.85, transform: vein.Transform { x: 64.0, y: -12.0, scale: 1.0 }, opacity: 1.0, curve: .EaseInOut }
+                vein.Keyframe { at: 1.0, transform: vein.Transform { x: 92.0, y: -8.0, scale: 0.7 }, opacity: 0.0, curve: .EaseInOut }
+            ])
+        }
+
+        // 6. Animated gliding return packet (Laptop -> Phone)
+        v.canvas(vein.Style { w: .Fixed(16.0), h: .Fixed(16.0) }) { mut c =>
+            draw_signal_orb(mut c, 16.0)
+        }
+        v.on_last { mut v =>
+            v.drive(vein.Drive { by: .Time, what: vein.MOVE_TRANSFORM | vein.MOVE_OPACITY, secs: 3.6, delay: 1.4, passes: 0 }, [
+                vein.Keyframe { at: 0.0, transform: vein.Transform { x: 90.0, y: 11.0, scale: 0.7 }, opacity: 0.0, curve: .EaseInOut }
+                vein.Keyframe { at: 0.18, transform: vein.Transform { x: 58.0, y: 16.0, scale: 0.95 }, opacity: 0.9, curve: .EaseInOut }
+                vein.Keyframe { at: 0.50, transform: vein.Transform { x: 0.0, y: 5.0, scale: 1.0 }, opacity: 0.85, curve: .EaseInOut }
+                vein.Keyframe { at: 0.82, transform: vein.Transform { x: -58.0, y: 17.0, scale: 0.95 }, opacity: 0.9, curve: .EaseInOut }
+                vein.Keyframe { at: 1.0, transform: vein.Transform { x: -90.0, y: 12.0, scale: 0.7 }, opacity: 0.0, curve: .EaseInOut }
+            ])
+        }
+
+        // 7. Left floating iPhone device illustration (gentle levitation)
+        v.stack("cover-phone", vein.Style { w: .Fixed(62.0), h: .Fixed(110.0) }) { mut v =>
+            v.pin(vein.PIN_L, vein.Insets { l: 10.0 })
+            v.shadows([vein.SHADOW_MD])
+            v.drive(vein.Drive { by: .Time, what: vein.MOVE_TRANSFORM, secs: 4.8, passes: 0 }, [
+                vein.Keyframe { at: 0.0, transform: vein.Transform { y: -3.5, turn: -2.2 }, curve: .EaseInOut }
+                vein.Keyframe { at: 0.5, transform: vein.Transform { y: 3.5, turn: -0.6 }, curve: .EaseInOut }
+                vein.Keyframe { at: 1.0, transform: vein.Transform { y: -3.5, turn: -2.2 }, curve: .EaseInOut }
+            ])
+            v.canvas(vein.Style { w: .Fixed(62.0), h: .Fixed(110.0) }) { mut c =>
+                draw_cover_phone(mut c, 62.0, 110.0, pal.dark)
+            }
+        }
+
+        // 8. Right floating MacBook device illustration (counter-levitation)
+        v.stack("cover-laptop", vein.Style { w: .Fixed(112.0), h: .Fixed(78.0) }) { mut v =>
+            v.pin(vein.PIN_R, vein.Insets { r: 2.0 })
+            v.shadows([vein.SHADOW_MD])
+            v.drive(vein.Drive { by: .Time, what: vein.MOVE_TRANSFORM, secs: 5.4, passes: 0 }, [
+                vein.Keyframe { at: 0.0, transform: vein.Transform { y: 3.5, turn: 1.8 }, curve: .EaseInOut }
+                vein.Keyframe { at: 0.5, transform: vein.Transform { y: -3.5, turn: 0.4 }, curve: .EaseInOut }
+                vein.Keyframe { at: 1.0, transform: vein.Transform { y: 3.5, turn: 1.8 }, curve: .EaseInOut }
+            ])
+            v.canvas(vein.Style { w: .Fixed(112.0), h: .Fixed(78.0) }) { mut c =>
+                draw_cover_laptop(mut c, 112.0, 78.0, pal.dark)
+            }
+        }
+
+        // 9. Centerpiece: Official Tandem App Icon Logo (1:1 assets/app-icon.svg) with subtle breathing float
+        v.stack("login-logo-wrap", vein.Style {
+            w: .Fixed(82.0)
+            h: .Fixed(82.0)
+            align: .Center
+            justify: .Center
+        }) { mut v =>
+            v.shadows([vein.SHADOW_LG])
+            v.drive(vein.Drive { by: .Time, what: vein.MOVE_TRANSFORM, secs: 4.2, passes: 0 }, [
+                vein.Keyframe { at: 0.0, transform: vein.Transform { y: -2.0, scale: 1.0 }, curve: .EaseInOut }
+                vein.Keyframe { at: 0.5, transform: vein.Transform { y: 2.0, scale: 1.045 }, curve: .EaseInOut }
+                vein.Keyframe { at: 1.0, transform: vein.Transform { y: -2.0, scale: 1.0 }, curve: .EaseInOut }
+            ])
+            v.canvas(vein.Style { w: .Fixed(82.0), h: .Fixed(82.0) }) { mut c =>
+                draw_tandem_logo(mut c, 82.0)
+            }
+        }
+    }
+}
+
+pub fn booting_page(s: State, pal: Palette, mut v: vein.View<Msg>) {
+    let e = v.env
+    let vw = std.f32.max(e.w, 320.0)
+    let vh = std.f32.max(e.h, 560.0)
+    v.stack("boot-screen", vein.Style { w: .Fill, h: .Fill, bg: pal.page }) { mut v =>
+        v.canvas(vein.Style { w: .Fixed(vw), h: .Fixed(vh) }) { mut c =>
+            draw_auth_atmosphere(mut c, vw, vh, pal.dark)
+        }
+        v.on_last { mut v => v.pin(vein.PIN_L | vein.PIN_R | vein.PIN_T | vein.PIN_B, vein.Insets {}) }
+
+        v.col("boot-center", vein.Style { w: .Fill, h: .Fill, align: .Center, justify: .Center, gap: 14.0 }) { mut v =>
+            v.canvas(vein.Style { w: .Fixed(88.0), h: .Fixed(88.0) }) { mut c =>
+                draw_tandem_logo(mut c, 88.0)
+            }
+            v.text("Tandem", vein.Style { font: vein.font(24.0, 700), fg: pal.text })
+        }
     }
 }
 
 pub fn login_page(s: State, pal: Palette, mut v: vein.View<Msg>) {
     let e = v.env
+    let vw = std.f32.max(e.w, 320.0)
+    let vh = std.f32.max(e.h, 560.0)
     let side = std.f32.max((e.w - 380.0) * 0.5, 24.0)
     let top_pad = e.safe.t + 16.0
     let bottom_pad = std.f32.max(e.safe.b, 20.0) + 12.0
@@ -43,54 +181,82 @@ pub fn login_page(s: State, pal: Palette, mut v: vein.View<Msg>) {
         pal.warn_fg
     }
 
+    let pill_bg = if pal.dark { vein.argb(0xCC14_1B27, 0xCC14_1B27) } else { vein.argb(0xEBFF_FFFF, 0xEBFF_FFFF) }
+    let pill_focus = if pal.dark { vein.argb(0xEB18_2232, 0xEB18_2232) } else { vein.rgb(0xFFFFFF) }
+    let pill_border = if !s.auth.error.is_empty() {
+        pal.danger_fg
+    } else if preview.valid {
+        pal.accent
+    } else if pal.dark {
+        vein.argb(0x22FF_FFFF, 0x22FF_FFFF)
+    } else {
+        vein.argb(0x180B_223C, 0x180B_223C)
+    }
+    let idle_btn_bg = if pal.dark { vein.argb(0x1A4C_8DFF, 0x1A4C_8DFF) } else { vein.argb(0x1800_7CF0, 0x1800_7CF0) }
+    let idle_btn_border = if pal.dark { vein.argb(0x2E4C_8DFF, 0x2E4C_8DFF) } else { vein.argb(0x2800_7CF0, 0x2800_7CF0) }
+    let idle_btn_fg = if pal.dark { vein.rgb(0x7DAEF5) } else { vein.rgb(0x3B7AC7) }
+
     v.stack("login-root", vein.Style { w: .Fill, h: .Fill, bg: pal.page }) { mut v =>
+        // Full-bleed Ocean Blue atmospheric backdrop
+        v.canvas(vein.Style { w: .Fixed(vw), h: .Fixed(vh) }) { mut c =>
+            draw_auth_atmosphere(mut c, vw, vh, pal.dark)
+        }
+        v.on_last { mut v => v.pin(vein.PIN_L | vein.PIN_R | vein.PIN_T | vein.PIN_B, vein.Insets {}) }
+
         v.col("login-canvas", vein.Style {
             w: .Fill
             h: .Fill
             align: .Center
             pad: vein.Insets { l: side, t: top_pad, r: side, b: bottom_pad }
         }) { mut v =>
-            // Upper generous whitespace (slightly smaller than bottom spacer for optical center)
+            // Generous upper whitespace
             v.rect(vein.Style { w: .Fill, h: .Fill })
 
-            // Centered minimalist form block directly on the canvas (no wrapper cards)
+            // Centered animated cover + wordmark + single sculpted input + primary pill
             v.col("login-card", vein.Style {
                 w: .Fill
                 align: .Center
                 gap: 0.0
             }) { mut v =>
-                v.canvas(vein.Style { w: .Fixed(88.0), h: .Fixed(88.0) }) { mut c =>
-                    draw_tandem_mark(mut c, 88.0, pal)
-                }
+                auth_hero_cover(pal, false, mut v)
 
                 v.rect(vein.Style { h: .Fixed(18.0) })
 
-                v.text(tr(s.lang, "连接你的设备", "Connect your devices"), vein.Style {
-                    font: vein.font(26.0, 700)
+                v.text("Tandem", vein.Style {
+                    font: vein.font(30.0, 700)
                     fg: pal.text
+                    align: .Center
+                })
+
+                v.rect(vein.Style { h: .Fixed(6.0) })
+
+                v.text(tr(s.lang, "连接你的设备", "Connect your devices"), vein.Style {
+                    font: vein.font(15.0, 500)
+                    fg: pal.muted
                     align: .Center
                 })
 
                 v.rect(vein.Style { h: .Fixed(32.0) })
 
-                // Single clean pill input with inline Paste button
+                // Sculpted translucent glass capsule input with inline Paste action
                 v.row("login-line-box", vein.Style {
                     w: .Fill
-                    h: .Fixed(52.0)
-                    pad: vein.Insets { l: 18.0, t: 0.0, r: 8.0, b: 0.0 }
+                    h: .Fixed(54.0)
+                    pad: vein.Insets { l: 18.0, t: 0.0, r: 10.0, b: 0.0 }
                     gap: 10.0
                     align: .Center
-                    bg: pal.input_bg
-                    border: if !s.auth.error.is_empty() { pal.danger_fg } else if preview.valid { pal.accent } else { pal.input_border }
+                    bg: pill_bg
+                    border: pill_border
                     border_w: 1.0
-                    radius: 26.0
+                    radius: 27.0
                 }) { mut v =>
-                    smooth_card(mut v, 26.0)
+                    smooth_card(mut v, 27.0)
+                    v.shadows([vein.SHADOW_SM])
                     v.states(vein.States {
-                        within: vein.Look { border: pal.accent, border_w: 1.5, bg: pal.input_focus }
+                        within: vein.Look { border: pal.accent, border_w: 1.5, bg: pill_focus }
                         fade: 0.14
                     })
-                    v.icon("link", vein.Style { font: vein.font(15.0, 600), fg: pal.muted })
+                    v.icon("link", vein.Style { font: vein.font(15.5, 600), fg: pal.accent })
                     v.field("login-line-input", s.auth.login_input, tr(s.lang, "粘贴登录口令", "Paste login line"), vein.Style {
                         w: .Fill
                         bg: vein.CLEAR
@@ -112,44 +278,49 @@ pub fn login_page(s: State, pal: Palette, mut v: vein.View<Msg>) {
                     }
                     v.row("login-paste-btn", vein.Style {
                         h: .Fixed(36.0)
-                        pad: vein.xy(14.0, 0.0)
+                        pad: vein.xy(12.0, 0.0)
                         align: .Center
                         justify: .Center
-                        bg: pal.block
                         radius: 18.0
                     }) { mut v =>
-                        smooth_card(mut v, 18.0)
                         v.on_press(.PasteLoginLine)
-                        v.states(vein.States { pressed: vein.Look { scale: 0.95, opacity: 0.8 }, fade: 0.1 })
+                        v.states(vein.States { pressed: vein.Look { scale: 0.94, opacity: 0.65 }, fade: 0.1 })
                         v.access(tr(s.lang, "粘贴", "Paste"), vein.Access { role: .Button })
-                        v.text(tr(s.lang, "粘贴", "Paste"), vein.Style { font: vein.font(13.5, 600), fg: pal.text })
+                        v.text(tr(s.lang, "粘贴", "Paste"), vein.Style { font: vein.font(14.0, 600), fg: pal.accent })
                     }
                 }
 
                 v.rect(vein.Style { h: .Fixed(12.0) })
 
-                // Primary full-width pill action button
+                // Primary capsule button
                 v.row("login-submit-btn", vein.Style {
                     w: .Fill
                     h: .Fixed(52.0)
+                    gap: 6.0
                     align: .Center
                     justify: .Center
-                    bg: if can_submit { pal.accent } else { pal.block }
+                    bg: if can_submit { pal.accent } else { idle_btn_bg }
+                    border: if can_submit { vein.CLEAR } else { idle_btn_border }
+                    border_w: if can_submit { 0.0 } else { 1.0 }
                     radius: 26.0
                 }) { mut v =>
                     smooth_card(mut v, 26.0)
                     if can_submit {
+                        v.shadows([vein.SHADOW_MD])
                         v.on_press(.SubmitLogin)
                         v.states(vein.States { pressed: vein.Look { scale: 0.97, opacity: 0.88 }, fade: 0.1 })
                     }
                     v.access(tr(s.lang, "登录", "Sign In"), vein.Access { role: .Button })
                     v.text(
                         if s.auth.busy { tr(s.lang, "登录中…", "Signing in…") } else { tr(s.lang, "登录", "Sign In") }
-                        vein.Style { font: vein.font(16.0, 700), fg: if can_submit { pal.accent_fg } else { pal.tertiary } }
+                        vein.Style { font: vein.font(16.0, 700), fg: if can_submit { pal.accent_fg } else { idle_btn_fg } }
                     )
+                    if !s.auth.busy {
+                        v.icon("arrow.right", vein.Style { font: vein.font(14.0, 700), fg: if can_submit { pal.accent_fg } else { idle_btn_fg } })
+                    }
                 }
 
-                // Quiet single-line status (only shown when parsed or error)
+                // Quiet single-line status (only appears when valid or error)
                 if !status_text.is_empty() {
                     v.rect(vein.Style { h: .Fixed(14.0) })
                     let status_key = if preview.valid && s.auth.error.is_empty() { "login-preview-ok" } else { "login-status-line" }
@@ -163,11 +334,11 @@ pub fn login_page(s: State, pal: Palette, mut v: vein.View<Msg>) {
                 }
             }
 
-            // Lower generous whitespace
+            // Generous lower whitespace
             v.rect(vein.Style { w: .Fill, h: .Fill })
             v.rect(vein.Style { w: .Fill, h: .Fixed(28.0) })
 
-            // Minimal quiet footer links — plain text, no cards, no icons
+            // Quiet centered footer links
             v.row("login-footer-links", vein.Style {
                 gap: 24.0
                 align: .Center
@@ -196,11 +367,18 @@ pub fn login_page(s: State, pal: Palette, mut v: vein.View<Msg>) {
 
 pub fn awaiting_approval_page(s: State, pal: Palette, mut v: vein.View<Msg>) {
     let e = v.env
+    let vw = std.f32.max(e.w, 320.0)
+    let vh = std.f32.max(e.h, 560.0)
     let side = std.f32.max((e.w - 380.0) * 0.5, 24.0)
     let top_pad = e.safe.t + 16.0
     let bottom_pad = std.f32.max(e.safe.b, 20.0) + 12.0
 
     v.stack("pending-root", vein.Style { w: .Fill, h: .Fill, bg: pal.page }) { mut v =>
+        v.canvas(vein.Style { w: .Fixed(vw), h: .Fixed(vh) }) { mut c =>
+            draw_auth_atmosphere(mut c, vw, vh, pal.dark)
+        }
+        v.on_last { mut v => v.pin(vein.PIN_L | vein.PIN_R | vein.PIN_T | vein.PIN_B, vein.Insets {}) }
+
         v.col("approval-card", vein.Style {
             w: .Fill
             h: .Fill
@@ -214,11 +392,9 @@ pub fn awaiting_approval_page(s: State, pal: Palette, mut v: vein.View<Msg>) {
                 align: .Center
                 gap: 0.0
             }) { mut v =>
-                v.canvas(vein.Style { w: .Fixed(80.0), h: .Fixed(80.0) }) { mut c =>
-                    draw_tandem_mark(mut c, 80.0, pal)
-                }
+                auth_hero_cover(pal, true, mut v)
 
-                v.rect(vein.Style { h: .Fixed(20.0) })
+                v.rect(vein.Style { h: .Fixed(18.0) })
 
                 v.text(tr(s.lang, "等待已有设备批准", "Waiting for approval"), vein.Style {
                     font: vein.font(24.0, 700)
@@ -226,11 +402,11 @@ pub fn awaiting_approval_page(s: State, pal: Palette, mut v: vein.View<Msg>) {
                     align: .Center
                 })
 
-                v.rect(vein.Style { h: .Fixed(10.0) })
+                v.rect(vein.Style { h: .Fixed(8.0) })
 
                 v.text(
                     tr(s.lang, "请在同账号的其他设备上允许本机加入", "Approve this device on another trusted device")
-                    vein.Style { font: vein.font(14.0, 400), fg: pal.muted, align: .Center, lines: 0 }
+                    vein.Style { font: vein.font(14.5, 400), fg: pal.muted, align: .Center, lines: 0 }
                 )
 
                 v.rect(vein.Style { h: .Fixed(16.0) })
@@ -245,23 +421,24 @@ pub fn awaiting_approval_page(s: State, pal: Palette, mut v: vein.View<Msg>) {
                     v.text(s.auth.error, vein.Style { font: vein.font(13.0, 500), fg: pal.danger_fg, align: .Center, lines: 0 })
                 }
 
-                v.rect(vein.Style { h: .Fixed(32.0) })
+                v.rect(vein.Style { h: .Fixed(30.0) })
 
                 v.row("pending-check-now", vein.Style {
                     w: .Fill
-                    h: .Fixed(50.0)
+                    h: .Fixed(52.0)
                     align: .Center
                     justify: .Center
                     bg: pal.accent
-                    radius: 25.0
+                    radius: 26.0
                 }) { mut v =>
-                    smooth_card(mut v, 25.0)
+                    smooth_card(mut v, 26.0)
+                    v.shadows([vein.SHADOW_MD])
                     v.on_press(.PollAdmission)
                     v.states(vein.States { pressed: vein.Look { scale: 0.97, opacity: 0.88 }, fade: 0.1 })
                     v.access(tr(s.lang, "检查状态", "Check status"), vein.Access { role: .Button })
                     v.text(
                         if s.auth.busy { tr(s.lang, "检查中…", "Checking…") } else { tr(s.lang, "检查状态", "Check Now") }
-                        vein.Style { font: vein.font(15.5, 700), fg: pal.accent_fg }
+                        vein.Style { font: vein.font(16.0, 700), fg: pal.accent_fg }
                     )
                 }
             }
