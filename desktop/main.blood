@@ -20,9 +20,9 @@ priv extern service WinLocale {
 
 priv extern service MenuBar {
     fn notify_request(host: [u8]) = "tandem_notify_request"
-    fn widgets_begin() = "tandem_widgets_begin"
+    fn widgets_begin(x: f32, y: f32, w: f32, h: f32, radius: f32) = "tandem_widgets_begin"
     fn widgets_end() = "tandem_widgets_end"
-    fn widget(key: u64, spec: [u8], value: [u8], enabled: i32, x: f32, y: f32, w: f32, h: f32, cx: f32, cy: f32, cw: f32, ch: f32) = "tandem_widget"
+    fn widget(key: u64, spec: [u8], value: [u8], flags: i32, x: f32, y: f32, w: f32, h: f32, cx: f32, cy: f32, cw: f32, ch: f32) = "tandem_widget"
     fn widget_event() -> u64 = "tandem_widget_event"
     fn widget_text(mut out: [u8]) -> u64 = "tandem_widget_text"
     fn controls_open(host: u64) -> i32 = "tandem_controls_open"

@@ -5,6 +5,13 @@
 /// `v.stack` so it covers the window.
 namespace shadcn
 
+// A non-interactive surface shares the panel's layout and separates page controls from modal controls.
+pub const PANEL_SLOT: u32 = 4294967295u32
+priv fn native_panel<Msg>(mut v: ui.View<Msg>) {
+    v.surface("panel_bounds", PANEL_SLOT, .Fill, .Fill)
+    v.decorative()
+}
+
 /// The translucent scrim. Clicking it sends `on_close` when `dismissable`.
 pub fn overlay<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, key: str, dismissable: bool, appkit: bool, on_close: Msg, body: |mut ui.View<Msg>| -> ()) {
     let st = v.style(ui.Style { overlay: !appkit, blocks_input: true, bg: .Some(ui.Color.from_rgb(0x03172bu32, 0.24)), fade_enter: true, fade_exit: true })
@@ -67,6 +74,7 @@ priv fn modal<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, key: str, widt
                 v.describe_dialog()
                 if t.appkit { v.on_input_masked(ui.InputMask.of(.Down)) { move _event => .Take } }
                 v.key(.Escape, ui.Mods {}, on_close.clone())
+                if t.appkit { native_panel(mut v) }
                 v.col("body", ui.Box { gap: 16.0 }) { mut v => body(mut v) }
                 if close_x {
                     v.row("x_row", ui.Box { h: .Hug, justify: .End }) { mut v =>
@@ -166,6 +174,7 @@ priv fn sheet_panel<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, side: Si
         v.describe_dialog()
         if t.appkit { v.on_input_masked(ui.InputMask.of(.Down)) { move _event => .Take } }
         v.key(.Escape, ui.Mods {}, on_close.clone())
+        if t.appkit { native_panel(mut v) }
         v.col("body", ui.Box { h: if vertical { .Fill } else { .Hug }, gap: 16.0 }) { mut v => body(mut v) }
         v.row("x_row", ui.Box { h: .Hug, justify: .End, pad: ui.Insets { top: 14.0, right: 16.0 } }) { mut v =>
             if t.appkit {

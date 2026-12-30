@@ -63,6 +63,13 @@ priv fn displayed_widget(scene: ui.Scene<Msg>, id: u64) -> Option<Msg> {
     .None
 }
 
+priv fn panel_start(scene: ui.Scene<Msg>) -> u64 {
+    for surface in scene.slab.v.decl.surfaces {
+        if surface.slot_id == shadcn.PANEL_SLOT { return scene.slab.v.decl.parent[surface.node.to_u64()].to_u64() }
+    }
+    0
+}
+
 // Match actions to the committed layout, never to the order of a newly filtered list.
 priv fn sync_widgets(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: AppState) -> bool needs { MenuBar } {
     if !std.os.macos() { return false }
@@ -71,6 +78,7 @@ priv fn sync_widgets(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: AppState) ->
     defer r.restore_slot(ix, move slot)
     let scene = slot.session.scene
     let v = scene.slab.v
+    let panel = panel_start(scene)
     let changed = false
     let event = MenuBar.widget_event()
     while event != 0 {
@@ -82,7 +90,7 @@ priv fn sync_widgets(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: AppState) ->
         if n > 65536 { continue }
         for a in v.decl.surfaces {
             let i = a.node.to_u64()
-            if v.decl.id[i].bits != id { continue }
+            if i < panel || v.decl.id[i].bits != id || (panel == 0) != (s.modal is .None) { continue }
             if displayed_widget(scene, id) is .Some(bound) {
                 let msg = widget_action(s, bound, bytes.to_str_range(0, n) ?? "")
                 let cmds = ui.Cmds.new<Msg>()
@@ -92,7 +100,10 @@ priv fn sync_widgets(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: AppState) ->
             break
         }
     }
-    MenuBar.widgets_begin()
+    if panel > 0 && scene.rect_of(v.decl.id[panel]) is .Some(rect) {
+        let radius = if s.modal is .DomainDrawer { 0.0f32 } else { tandem_theme(s.theme, s.locale).radius_lg() }
+        MenuBar.widgets_begin(rect.x, rect.y, rect.w, rect.h, radius)
+    } else { MenuBar.widgets_begin(0.0, 0.0, 0.0, 0.0, 0.0) }
     for p in scene.surfaces() {
         let i = p.slot_id.to_u64()
         if !p.visible || i >= v.decl.len() { continue }
@@ -102,7 +113,8 @@ priv fn sync_widgets(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: AppState) ->
         let value = if binding is .Some(bound) { native_value(s, bound) } else { "" }
         let b = p.rect
         let c = p.clip
-        MenuBar.widget(v.decl.id[i].bits, v.decl.bytes[start..end], value, if binding.is_some() { 1 } else { 0 }, b.x,b.y,b.w,b.h,c.x,c.y,c.w,c.h)
+        let flags = (if binding.is_some() { 1i32 } else { 0i32 }) + (if panel > 0 && i > panel { 2i32 } else { 0i32 })
+        MenuBar.widget(v.decl.id[i].bits, v.decl.bytes[start..end], value, flags, b.x,b.y,b.w,b.h,c.x,c.y,c.w,c.h)
     }
     MenuBar.widgets_end()
     changed
@@ -122,7 +134,7 @@ priv fn sync_native_controls(mut r: ui.app.Runner<ui.app.Main, Msg>, s: AppState
     let page: i32 = 0
     let value: i32 = 0
     let key = root
-    if s.account.is_some() && s.modal is .None {
+    if s.account.is_some() {
         match s.nav {
             .Devices => {
                 if !s.peers.is_empty() || s.peers_error.is_some() {

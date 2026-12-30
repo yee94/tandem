@@ -1033,20 +1033,15 @@ priv fn draw_modals(s: AppState, t: shadcn.Theme, sc: SemanticColors, mut v: ui.
 /// 绘制 Tandem 主窗口完整视图树。
 pub fn draw_app(s: AppState, mut v: ui.View<Msg>) {
     let t = tandem_theme(s.theme, s.locale)
-    t.appkit = s.native_controls && s.modal is .None
+    t.appkit = s.native_controls
     let sc = semantic_colors(t)
     let sky = if t.dark { ui.Color.from_rgb(0x080c12u32, 0.98) } else { ui.Color.from_rgb(0x92c9f2u32, 0.86) }
     let root_st = v.style(ui.Style {
         gradient: .Some(ui.Gradient { from: sky, to: if t.dark { t.background } else { t.background.scale_alpha(0.94) }, vertical: true })
     })
     v.stack("root", ui.Box { w: .Fill, h: .Fill, style: root_st }) { mut v =>
-        if s.native_controls && !(s.modal is .None) {
-            // AppKit controls sit above the Metal surface. Keep background actions inert while a sheet is open.
-            v.scope("background", |move _m: Msg| -> Msg { .Noop }) { mut v => draw_base(s, t, sc, mut v) }
-        } else { draw_base(s, t, sc, mut v) }
-        let modal_theme = tandem_theme(s.theme, s.locale)
-        modal_theme.appkit = s.native_controls
-        draw_modals(s, modal_theme, sc, mut v)
+        draw_base(s, t, sc, mut v)
+        draw_modals(s, t, sc, mut v)
     }
 }
 
@@ -1069,8 +1064,6 @@ priv fn draw_base(s: AppState, t: shadcn.Theme, sc: SemanticColors, mut v: ui.Vi
         }
     } else if s.account.is_some() {
         draw_logged_in_workspace(s, t, sc, mut v)
-    } else if s.modal is .JoinHelp {
-        draw_logged_out_topbar(s, t, mut v)
     } else {
         draw_logged_out_screen(s, t, sc, mut v)
     }

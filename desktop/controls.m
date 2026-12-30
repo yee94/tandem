@@ -1,4 +1,5 @@
 #import <AppKit/AppKit.h>
+#import <QuartzCore/QuartzCore.h>
 #import <dlfcn.h>
 
 extern void *blood_mac_nswindow(uint64_t host);
@@ -7,6 +8,41 @@ static void (*tell)(NSString *, NSString *);
 static NSString *controlsLocale;
 static int page, value;
 static NSMutableArray<NSNumber *> *pending;
+
+// Metal draws the panel below AppKit. Cut its footprint out of the page controls
+// while leaving the panel's own controls in the window above this view.
+@interface TandemPageControls : NSView
+@property(nonatomic) NSRect panel;
+@property(nonatomic) CGFloat radius;
+@end
+
+@implementation TandemPageControls
+- (NSView *)hitTest:(NSPoint)point {
+    if (!NSIsEmptyRect(self.panel)) return nil;
+    NSView *hit = [super hitTest:point];
+    return hit == self ? nil : hit;
+}
+- (void)coverPanel:(NSRect)rect radius:(CGFloat)radius {
+    if (NSEqualRects(rect, self.panel) && radius == self.radius &&
+        (NSIsEmptyRect(rect) || NSEqualRects(self.layer.mask.frame, self.bounds))) return;
+    if (NSIsEmptyRect(self.panel) && !NSIsEmptyRect(rect)) {
+        id focus = self.window.firstResponder;
+        if ([focus isKindOfClass:NSView.class] && [focus isDescendantOf:self]) [self.window makeFirstResponder:nil];
+    }
+    self.panel = rect;
+    self.radius = radius;
+    self.alphaValue = NSIsEmptyRect(rect) ? 1 : 0.76;
+    if (NSIsEmptyRect(rect)) { self.layer.mask = nil; return; }
+    NSBezierPath *path = [NSBezierPath bezierPathWithRect:self.bounds];
+    [path appendBezierPathWithRoundedRect:rect xRadius:radius yRadius:radius];
+    CAShapeLayer *mask = [CAShapeLayer layer];
+    mask.frame = self.bounds;
+    mask.fillRule = kCAFillRuleEvenOdd;
+    mask.path = path.CGPath;
+    self.layer.mask = mask;
+}
+@end
+static TandemPageControls *pageControls;
 
 // Vein owns the toolbar views. Apply the same AppKit sizing and tab role as BetterMac.
 static void styleToolbar(NSView *view) {
@@ -40,7 +76,7 @@ int32_t tandem_controls_open(uint64_t host) {
     if (!make || !listen || !tell || !(pane = make())) return 0;
     pending = [NSMutableArray new];
     listen(^(NSString *name, NSString *text) {
-        if (pane.hidden) return;
+        if (pane.hidden || !NSIsEmptyRect(pageControls.panel)) return;
         if (page == 1 && [name isEqual:@"refresh"]) [pending addObject:@1];
         else if (page == 2 && [name isEqual:@"traffic"]) [pending addObject:@(10 + text.intValue)];
         else return;
@@ -49,7 +85,11 @@ int32_t tandem_controls_open(uint64_t host) {
     });
     pane.hidden = YES;
     pane.frame = NSMakeRect(0, 0, 480, 44);
-    [window.contentView addSubview:pane];
+    pageControls = [[TandemPageControls alloc] initWithFrame:window.contentView.bounds];
+    pageControls.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+    pageControls.wantsLayer = YES;
+    [window.contentView addSubview:pageControls];
+    [pageControls addSubview:pane];
     if (controlsLocale.length) tell(@"labels", controlsLocale);
     return 1;
 }
@@ -152,7 +192,7 @@ static NSMutableArray<NSArray *> *actions;
 #endif
 - (BOOL)isFlipped { return YES; }
 - (void)send:(id)sender {
-    if (!self.seen || !self.control.enabled) return;
+    if (!self.seen || !self.control.enabled || (self.superview == pageControls && !NSIsEmptyRect(pageControls.panel))) return;
     NSString *text = [sender isKindOfClass:NSTextField.class] ? [sender stringValue] : @"";
     if ([sender isKindOfClass:NSPopUpButton.class]) text = @([(NSPopUpButton *)sender indexOfSelectedItem]).stringValue;
     if ([sender isKindOfClass:NSSegmentedControl.class]) text = @([sender selectedSegment]).stringValue;
@@ -269,14 +309,16 @@ static NSMutableArray<NSArray *> *actions;
 }
 @end
 
-void tandem_widgets_begin(void) {
+void tandem_widgets_begin(float x, float y, float w, float h, float radius) {
+    NSRect panel = w > 0 && h > 0 ? NSMakeRect(x, NSHeight(pageControls.bounds)-y-h, w, h) : NSZeroRect;
+    [pageControls coverPanel:panel radius:radius];
     if (!widgets) { widgets = [NSMutableDictionary new]; actions = [NSMutableArray new]; }
     for (TandemControl *w in widgets.allValues) w.seen = NO;
 }
 
 void tandem_widget(uint64_t key, const uint8_t *bytes, uint64_t len, const uint8_t *valueBytes, uint64_t valueLen,
-                   int32_t enabled, float x, float y, float width, float height, float cx, float cy, float cw, float ch) {
-    NSView *root = pane.superview;
+                   int32_t flags, float x, float y, float width, float height, float cx, float cy, float cw, float ch) {
+    NSView *root = (flags & 2) ? pageControls.superview : pageControls;
     NSRect rect = NSMakeRect(x,y,width,height);
     NSRect clip = cw > 0 && ch > 0 ? NSIntersectionRect(rect, NSMakeRect(cx,cy,cw,ch)) : rect;
     if (!root || NSIsEmptyRect(clip)) return;
@@ -300,7 +342,7 @@ void tandem_widget(uint64_t key, const uint8_t *bytes, uint64_t len, const uint8
     [spec release];
 #endif
     NSControl *c = w.control;
-    c.enabled = enabled;
+    c.enabled = flags & 1;
     if ([c isKindOfClass:NSTextField.class]) {
         NSString *text = [[NSString alloc] initWithBytes:valueBytes length:valueLen encoding:NSUTF8StringEncoding];
         if (![(NSTextView *)c.currentEditor hasMarkedText] && ![c.stringValue isEqual:text]) c.stringValue = text;

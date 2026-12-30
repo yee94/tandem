@@ -320,6 +320,66 @@ test "discovered account devices open access without confirmation" {
     assert(s.pending == .Login { url: "https://tandem.example", pin: SAMPLE_SERVER_PIN })
 }
 
+test "revoke keeps native device controls and toolbar in place" {
+    let s = AppState { account: .Some("studio"), nav: .Devices, native_controls: true, pending: .None }
+    let .Ok(peer) = parse_card(SAMPLE_PEER_CARD) else { assert false; return }
+    s.peers.push(peer.clone())
+    let scene = ui.Scene.open<Msg>(1280u64, 920.0, 680.0)
+    let shell = ui.FakeShell {}
+    let _ = scene.step_outline_with(s, mut shell, ui.OutlineText {}, draw_app)
+    let key = ui.key("root").child("ws_root").child("ws_main").child("dev_page").child("dev_toolbar").child("actions").child("native")
+    let .Some(before) = scene.rect_of(key) else { assert false; return }
+    let count = scene.slab.v.decl.surfaces.len()
+    s.modal = .ConfirmRevoke { card: move peer }
+    scene.invalidate()
+    let _ = scene.step_outline_with(s, mut shell, ui.OutlineText {}, draw_app)
+    assert scene.slab.v.decl.surfaces.len() > count
+    let panel = panel_start(scene)
+    assert panel > 0
+    let .Some(bounds) = scene.rect_of(scene.slab.v.decl.id[panel]) else { assert false; return }
+    assert bounds.w == 512.0 && bounds.h > 80.0 && bounds.h < 400.0
+    let .Some(after) = scene.rect_of(key) else { assert false; return }
+    assert before.x == after.x && before.y == after.y && before.w == after.w && before.h == after.h
+}
+
+test "native dialogs and sheets preserve page surfaces across open and close" {
+    let .Ok(peer) = parse_card(SAMPLE_PEER_CARD) else { assert false; return }
+    for modal in [ActiveModal.Access { card: peer.clone() }, ActiveModal.DomainDrawer, ActiveModal.EditRoot,
+                  ActiveModal.PermissionGuide, ActiveModal.RemoveDomain, ActiveModal.JoinHelp, ActiveModal.ClearTraffic,
+                  ActiveModal.IdentityDetail, ActiveModal.ConfirmLogout] {
+        let s = AppState { account: .Some("studio"), native_controls: true, pending: .None }
+        s.identity = .Some(peer.clone())
+        if modal is .JoinHelp { s.account = .None }
+        if modal is .DomainDrawer | .EditRoot | .RemoveDomain { s.nav = .Domains }
+        if modal is .ClearTraffic { s.nav = .Traffic }
+        if modal is .IdentityDetail { s.nav = .Identity }
+        if modal is .ConfirmLogout { s.nav = .Settings }
+        let scene = ui.Scene.open<Msg>(1280u64, 920.0, 680.0)
+        let shell = ui.FakeShell {}
+        let _ = scene.step_outline_with(s, mut shell, ui.OutlineText {}, draw_app)
+        let ids = Vec.new<u64>()
+        for surface in scene.slab.v.decl.surfaces { ids.push(scene.slab.v.decl.id[surface.node.to_u64()].bits) }
+        assert !ids.is_empty()
+        s.modal = modal.clone()
+        scene.invalidate()
+        let _ = scene.step_outline_with(s, mut shell, ui.OutlineText {}, draw_app)
+        let panel = panel_start(scene)
+        assert panel > 0 && scene.rect_of(scene.slab.v.decl.id[panel]).is_some()
+        let count = 0u64
+        for surface in scene.slab.v.decl.surfaces {
+            let i = surface.node.to_u64()
+            if i >= panel { break }
+            assert count < ids.len() && scene.slab.v.decl.id[i].bits == ids[count]
+            count += 1
+        }
+        assert count == ids.len()
+        s.modal = .None
+        scene.invalidate()
+        let _ = scene.step_outline_with(s, mut shell, ui.OutlineText {}, draw_app)
+        assert panel_start(scene) == 0 && scene.slab.v.decl.surfaces.len() == count
+    }
+}
+
 test "headless UI renders cleanly in light and dark themes across modals and states" {
     let s = AppState.initial()
     s.busy_label = ""
