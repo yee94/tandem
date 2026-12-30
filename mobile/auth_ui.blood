@@ -1,5 +1,5 @@
-/// Dedicated production authentication views: Booting, LoggedOut (Login), and AwaitingApproval.
-/// Strictly Ocean Blue design system (no purple), gating access to the main app until authenticated.
+/// Minimal, whitespace-first mobile authentication views: Booting, Login, and AwaitingApproval.
+/// Strictly Ocean Blue design system (no purple), zero card clutter, direct single-input entry.
 namespace tandem_mobile
 
 pub fn booting_page(s: State, pal: Palette, mut v: vein.View<Msg>) {
@@ -11,299 +11,179 @@ pub fn booting_page(s: State, pal: Palette, mut v: vein.View<Msg>) {
         gap: 14.0
         bg: pal.page
     }) { mut v =>
-        v.canvas(vein.Style { w: .Fixed(64.0), h: .Fixed(64.0) }) { mut c =>
-            draw_cookie_badge(mut c, 64.0, pal.accent_soft, pal.accent, "TD")
+        v.canvas(vein.Style { w: .Fixed(84.0), h: .Fixed(84.0) }) { mut c =>
+            draw_tandem_mark(mut c, 84.0, pal)
         }
-        v.text("Tandem", vein.Style { font: vein.font(24.0, 700), fg: pal.text })
-        v.text(tr(s.lang, "正在读取设备身份与账号状态…", "Loading device identity & session…"), vein.Style {
-            font: vein.font(13.0, 500)
-            fg: pal.muted
-        })
+        v.text("Tandem", vein.Style { font: vein.font(22.0, 700), fg: pal.text })
     }
 }
 
 pub fn login_page(s: State, pal: Palette, mut v: vein.View<Msg>) {
     let e = v.env
-    let side = std.f32.max((e.w - 480.0) * 0.5, 16.0)
-    let bottom_pad = std.f32.max(e.safe.b, 20.0) + 24.0
+    let side = std.f32.max((e.w - 380.0) * 0.5, 24.0)
+    let top_pad = e.safe.t + 16.0
+    let bottom_pad = std.f32.max(e.safe.b, 20.0) + 12.0
     let preview = preview_login_state(s.auth)
     let can_submit = preview.valid && !s.auth.busy
 
+    let status_text = if !s.auth.error.is_empty() {
+        s.auth.error.clone()
+    } else if preview.valid {
+        "${preview.account} · ${authority_host_only(preview.url)}"
+    } else if !s.auth.login_input.trim().is_empty() {
+        if s.lang == .Zh { preview.error_zh.clone() } else { preview.error_en.clone() }
+    } else {
+        ""
+    }
+    let status_fg = if !s.auth.error.is_empty() {
+        pal.danger_fg
+    } else if preview.valid {
+        pal.ok_fg
+    } else {
+        pal.warn_fg
+    }
+
     v.stack("login-root", vein.Style { w: .Fill, h: .Fill, bg: pal.page }) { mut v =>
-        v.scroll("login-scroll", vein.Style {
+        v.col("login-canvas", vein.Style {
             w: .Fill
             h: .Fill
-            gap: 14.0
-            pad: vein.Insets { l: side, t: e.safe.t + 16.0, r: side, b: bottom_pad }
+            align: .Center
+            pad: vein.Insets { l: side, t: top_pad, r: side, b: bottom_pad }
         }) { mut v =>
-            // Top bar: Brand + language switcher
-            v.row("login-topbar", vein.Style {
-                w: .Fill
-                align: .Center
-                justify: .Between
-                pad: vein.Insets { l: 4.0, t: 0.0, r: 2.0, b: 4.0 }
-            }) { mut v =>
-                v.row("login-brand", vein.Style { gap: 10.0, align: .Center }) { mut v =>
-                    v.canvas(vein.Style { w: .Fixed(40.0), h: .Fixed(40.0) }) { mut c =>
-                        draw_cookie_badge(mut c, 40.0, pal.accent_soft, pal.accent, "TD")
-                    }
-                    v.col("brand-txt", vein.Style { gap: 1.0 }) { mut v =>
-                        v.text("Tandem", vein.Style { font: vein.font(22.0, 700), fg: pal.text })
-                        v.text(tr(s.lang, "端到端加密私有设备网络", "Encrypted Private Device Network"), vein.Style {
-                            font: vein.font(11.5, 500)
-                            fg: pal.muted
-                        })
-                    }
-                }
-                v.row("login-lang-toggle", vein.Style {
-                    pad: vein.xy(11.0, 7.0)
-                    bg: pal.card
-                    border: pal.card_border
-                    border_w: 1.0
-                    radius: 14.0
-                }) { mut v =>
-                    smooth_card(mut v, 14.0)
-                    v.on_press(.SetLang(if s.lang == .Zh { .En } else { .Zh }))
-                    v.access(tr(s.lang, "切换语言", "Switch language"), vein.Access { role: .Button })
-                    v.text(if s.lang == .Zh { "EN" } else { "中文" }, vein.Style { font: vein.font(12.0, 700), fg: pal.accent })
-                }
-            }
+            // Upper generous whitespace (slightly smaller than bottom spacer for optical center)
+            v.rect(vein.Style { w: .Fill, h: .Fill })
 
-            // Main Sign-In Card
+            // Centered minimalist form block directly on the canvas (no wrapper cards)
             v.col("login-card", vein.Style {
                 w: .Fill
-                pad: vein.Insets { l: 20.0, t: 20.0, r: 20.0, b: 20.0 }
-                gap: 14.0
-                bg: pal.card
-                border: pal.card_border
-                border_w: 1.0
-                radius: CARD_RADIUS
+                align: .Center
+                gap: 0.0
             }) { mut v =>
-                smooth_card(mut v, CARD_RADIUS)
+                v.canvas(vein.Style { w: .Fixed(88.0), h: .Fixed(88.0) }) { mut c =>
+                    draw_tandem_mark(mut c, 88.0, pal)
+                }
 
-                v.col("login-title-wrap", vein.Style { w: .Fill, gap: 4.0 }) { mut v =>
-                    v.text(tr(s.lang, "登录你的 Tandem 账号", "Sign in to Tandem"), vein.Style {
-                        font: vein.font(22.0, 700)
-                        fg: pal.text
+                v.rect(vein.Style { h: .Fixed(18.0) })
+
+                v.text(tr(s.lang, "连接你的设备", "Connect your devices"), vein.Style {
+                    font: vein.font(26.0, 700)
+                    fg: pal.text
+                    align: .Center
+                })
+
+                v.rect(vein.Style { h: .Fixed(32.0) })
+
+                // Single clean pill input with inline Paste button
+                v.row("login-line-box", vein.Style {
+                    w: .Fill
+                    h: .Fixed(52.0)
+                    pad: vein.Insets { l: 18.0, t: 0.0, r: 8.0, b: 0.0 }
+                    gap: 10.0
+                    align: .Center
+                    bg: pal.input_bg
+                    border: if !s.auth.error.is_empty() { pal.danger_fg } else if preview.valid { pal.accent } else { pal.input_border }
+                    border_w: 1.0
+                    radius: 26.0
+                }) { mut v =>
+                    smooth_card(mut v, 26.0)
+                    v.states(vein.States {
+                        within: vein.Look { border: pal.accent, border_w: 1.5, bg: pal.input_focus }
+                        fade: 0.14
                     })
-                    v.text(
-                        tr(s.lang,
-                            "粘贴完整 4 段登录口令即可接入。粘贴成功后账号密钥将立即从输入框隐藏，仅用于本地签名验证。",
-                            "Paste your 4-part login line to connect. Your account key is hidden from the field immediately after paste and used only for local signing.")
-                        vein.Style { font: vein.font(12.5, 400), fg: pal.muted, lines: 0 }
-                    )
-                }
-
-                // Login line input
-                v.col("login-field-group", vein.Style { w: .Fill, gap: 8.0 }) { mut v =>
-                    v.row("login-field-head", vein.Style { w: .Fill, justify: .Between, align: .Center }) { mut v =>
-                        v.text(tr(s.lang, "登录口令", "Login Line"), vein.Style { font: vein.font(13.0, 600), fg: pal.text })
-                        v.row("login-paste-btn", vein.Style {
-                            pad: vein.xy(10.0, 5.0)
-                            gap: 5.0
-                            align: .Center
-                            bg: pal.accent_soft
-                            radius: 11.0
-                        }) { mut v =>
-                            smooth_card(mut v, 11.0)
-                            v.on_press(.PasteLoginLine)
-                            v.states(vein.States { pressed: vein.Look { scale: 0.95, opacity: 0.85 }, fade: 0.1 })
-                            v.access(tr(s.lang, "从剪贴板粘贴登录口令", "Paste login line from clipboard"), vein.Access { role: .Button })
-                            v.icon("doc.on.clipboard", vein.Style { font: vein.font(12.0, 600), fg: pal.accent })
-                            v.text(tr(s.lang, "粘贴剪贴板", "Paste"), vein.Style { font: vein.font(12.0, 700), fg: pal.accent })
-                        }
-                    }
-
-                    styled_field(
-                        mut v, pal, "login-line-box", "login-line-input"
-                        "key.fill", "", "", s.auth.login_input
-                        tr(s.lang, "https://... <服务器公钥> <账号> <账号密钥>", "https://... <server-key> <account> <account-key>")
-                        16.0, .Fill, true, .Ascii, .Go
-                    ) { move t => .EditLoginLine(move t) }
-
-                    // Parsed login line verification badge
-                    if preview.valid {
-                        v.row("login-preview-ok", vein.Style {
-                            w: .Fill
-                            pad: vein.xy(12.0, 9.0)
-                            gap: 8.0
-                            align: .Center
-                            bg: pal.ok_fill
-                            radius: 14.0
-                        }) { mut v =>
-                            smooth_card(mut v, 14.0)
-                            v.icon("checkmark.shield.fill", vein.Style { font: vein.font(15.0, 600), fg: pal.ok_fg })
-                            v.col("meta", vein.Style { w: .Fill, gap: 2.0 }) { mut v =>
-                                v.text(
-                                    tr(s.lang, "账号 ${preview.account} · ${authority_host_only(preview.url)}", "Account ${preview.account} · ${authority_host_only(preview.url)}")
-                                    vein.Style { font: vein.Font { size: 12.5, weight: 700, mono: true }, fg: pal.ok_fg, lines: 1 }
-                                )
-                                v.text(
-                                    tr(s.lang, "口令格式有效，账号密钥已安全隐藏", "Valid login line; account key redacted from input")
-                                    vein.Style { font: vein.font(11.5, 500), fg: pal.ok_fg, lines: 0 }
-                                )
-                            }
-                        }
-                    } else if !s.auth.login_input.trim().is_empty() {
-                        let msg = if s.lang == .Zh { preview.error_zh } else { preview.error_en }
-                        if !msg.is_empty() {
-                            v.row("login-preview-err", vein.Style {
-                                w: .Fill
-                                pad: vein.xy(12.0, 9.0)
-                                gap: 8.0
-                                align: .Center
-                                bg: pal.warn_fill
-                                radius: 14.0
-                            }) { mut v =>
-                                smooth_card(mut v, 14.0)
-                                v.icon("exclamationmark.triangle.fill", vein.Style { font: vein.font(14.0, 600), fg: pal.warn_fg })
-                                v.text(msg, vein.Style { w: .Fill, font: vein.font(12.0, 500), fg: pal.warn_fg, lines: 0 })
-                            }
-                        }
-                    }
-                }
-
-                // Device Name input
-                v.col("login-host-group", vein.Style { w: .Fill, gap: 6.0 }) { mut v =>
-                    v.row("host-head", vein.Style { w: .Fill, justify: .Between, align: .Center }) { mut v =>
-                        v.text(tr(s.lang, "本机设备名", "Device Name"), vein.Style { font: vein.font(13.0, 600), fg: pal.text })
-                        v.text(
-                            "${s.auth.hostname_draft.trim()}.${DEFAULT_ZONE}"
-                            vein.Style { font: vein.Font { size: 11.5, weight: 600, mono: true }, fg: pal.muted, lines: 1 }
-                        )
-                    }
-                    styled_field(
-                        mut v, pal, "login-host-box", "login-host-input"
-                        "iphone", "", "", s.auth.hostname_draft
-                        tr(s.lang, "例如 my-iphone", "e.g. my-iphone")
-                        16.0, .Fill, true, .Ascii, .Done
-                    ) { move t => .EditHostname(move t) }
-                }
-
-                // Server / Auth error banner
-                if !s.auth.error.is_empty() {
-                    v.row("login-error-banner", vein.Style {
+                    v.icon("link", vein.Style { font: vein.font(15.0, 600), fg: pal.muted })
+                    v.field("login-line-input", s.auth.login_input, tr(s.lang, "粘贴登录口令", "Paste login line"), vein.Style {
                         w: .Fill
-                        pad: vein.xy(12.0, 10.0)
-                        gap: 8.0
+                        bg: vein.CLEAR
+                        fg: pal.text
+                        font: vein.Font { size: 15.0, weight: 500, mono: false }
+                        pad: vein.xy(0.0, 12.0)
+                    }) { move t => .EditLoginLine(move t) }
+                    v.on_last { mut v =>
+                        v.input(vein.Input {
+                            plain: true
+                            keyboard: .Ascii
+                            return_key: .Go
+                            capitals: .None
+                            correct: false
+                            caret: pal.accent
+                            hint: pal.tertiary
+                            key_look: if pal.dark { .Dark } else { .Light }
+                        })
+                    }
+                    v.row("login-paste-btn", vein.Style {
+                        h: .Fixed(36.0)
+                        pad: vein.xy(14.0, 0.0)
                         align: .Center
-                        bg: pal.danger_fill
-                        radius: 14.0
+                        justify: .Center
+                        bg: pal.block
+                        radius: 18.0
                     }) { mut v =>
-                        smooth_card(mut v, 14.0)
-                        v.icon("xmark.octagon.fill", vein.Style { font: vein.font(15.0, 600), fg: pal.danger_fg })
-                        v.text(s.auth.error, vein.Style { w: .Fill, font: vein.font(12.5, 600), fg: pal.danger_fg, lines: 0 })
+                        smooth_card(mut v, 18.0)
+                        v.on_press(.PasteLoginLine)
+                        v.states(vein.States { pressed: vein.Look { scale: 0.95, opacity: 0.8 }, fade: 0.1 })
+                        v.access(tr(s.lang, "粘贴", "Paste"), vein.Access { role: .Button })
+                        v.text(tr(s.lang, "粘贴", "Paste"), vein.Style { font: vein.font(13.5, 600), fg: pal.text })
                     }
                 }
 
-                // Primary Submit Button
+                v.rect(vein.Style { h: .Fixed(12.0) })
+
+                // Primary full-width pill action button
                 v.row("login-submit-btn", vein.Style {
                     w: .Fill
-                    h: .Fixed(48.0)
-                    gap: 8.0
+                    h: .Fixed(52.0)
                     align: .Center
                     justify: .Center
-                    bg: if can_submit { pal.accent } else { pal.track }
-                    radius: 18.0
+                    bg: if can_submit { pal.accent } else { pal.block }
+                    radius: 26.0
                 }) { mut v =>
-                    smooth_card(mut v, 18.0)
+                    smooth_card(mut v, 26.0)
                     if can_submit {
                         v.on_press(.SubmitLogin)
                         v.states(vein.States { pressed: vein.Look { scale: 0.97, opacity: 0.88 }, fade: 0.1 })
                     }
-                    v.access(tr(s.lang, "登录并接入账号", "Sign in to Tandem"), vein.Access { role: .Button })
-                    v.icon(
-                        if s.auth.busy { "arrow.triangle.2.circlepath" } else { "lock.shield.fill" }
-                        vein.Style { font: vein.font(15.0, 700), fg: if can_submit { pal.accent_fg } else { pal.muted } }
-                    )
+                    v.access(tr(s.lang, "登录", "Sign In"), vein.Access { role: .Button })
                     v.text(
-                        if s.auth.busy {
-                            if !s.auth.busy_label.is_empty() { s.auth.busy_label } else { tr(s.lang, "正在验证登录…", "Signing in…") }
-                        } else {
-                            tr(s.lang, "登录并接入账号", "Sign In")
-                        }
-                        vein.Style { font: vein.font(15.0, 700), fg: if can_submit { pal.accent_fg } else { pal.muted } }
+                        if s.auth.busy { tr(s.lang, "登录中…", "Signing in…") } else { tr(s.lang, "登录", "Sign In") }
+                        vein.Style { font: vein.font(16.0, 700), fg: if can_submit { pal.accent_fg } else { pal.tertiary } }
                     )
                 }
-            }
 
-            // Onboarding Help Card (Real Trial Server & Self-Hosting Docs)
-            v.col("login-help-card", vein.Style {
-                w: .Fill
-                pad: vein.Insets { l: 20.0, t: 18.0, r: 20.0, b: 18.0 }
-                gap: 10.0
-                bg: pal.card
-                border: pal.card_border
-                border_w: 1.0
-                radius: CARD_RADIUS
-            }) { mut v =>
-                smooth_card(mut v, CARD_RADIUS)
-                v.text(tr(s.lang, "还没有登录口令？", "Need a login line?"), vein.Style { font: vein.font(15.0, 700), fg: pal.text })
-                v.text(
-                    tr(s.lang,
-                        "你可以在试用服务页面一键生成临时账号口令，或在自己的服务器上部署 Tandem 授权服务。",
-                        "Create a trial login line on the hosted trial page, or deploy your own Tandem authority server.")
-                    vein.Style { font: vein.font(12.0, 400), fg: pal.muted, lines: 0 }
-                )
-                v.row("login-help-btns", vein.Style { w: .Fill, gap: 8.0 }) { mut v =>
-                    v.row("login-open-trial", vein.Style {
-                        w: .Fill
-                        h: .Fixed(42.0)
-                        gap: 6.0
-                        align: .Center
-                        justify: .Center
-                        bg: pal.accent_soft
-                        radius: 15.0
-                    }) { mut v =>
-                        smooth_card(mut v, 15.0)
-                        v.on_press(.OpenTrialWeb)
-                        v.states(vein.States { pressed: vein.Look { scale: 0.96, opacity: 0.86 }, fade: 0.1 })
-                        v.access(tr(s.lang, "获取试用账号", "Get trial account"), vein.Access { role: .Button })
-                        v.icon("safari", vein.Style { font: vein.font(13.0, 600), fg: pal.accent })
-                        v.text(tr(s.lang, "获取试用口令", "Get Trial Line"), vein.Style { font: vein.font(13.0, 700), fg: pal.accent })
-                    }
-                    v.row("login-open-docs", vein.Style {
-                        w: .Fill
-                        h: .Fixed(42.0)
-                        gap: 6.0
-                        align: .Center
-                        justify: .Center
-                        bg: pal.block
-                        border: pal.input_border
-                        border_w: 1.0
-                        radius: 15.0
-                    }) { mut v =>
-                        smooth_card(mut v, 15.0)
-                        v.on_press(.OpenSelfHostDocs)
-                        v.states(vein.States { pressed: vein.Look { scale: 0.96, opacity: 0.86 }, fade: 0.1 })
-                        v.access(tr(s.lang, "自建部署文档", "Self-hosting guide"), vein.Access { role: .Button })
-                        v.icon("book.closed", vein.Style { font: vein.font(13.0, 600), fg: pal.muted })
-                        v.text(tr(s.lang, "自建部署指南", "Self-Host Guide"), vein.Style { font: vein.font(13.0, 600), fg: pal.text })
+                // Quiet single-line status (only shown when parsed or error)
+                if !status_text.is_empty() {
+                    v.rect(vein.Style { h: .Fixed(14.0) })
+                    let status_key = if preview.valid && s.auth.error.is_empty() { "login-preview-ok" } else { "login-status-line" }
+                    v.row(status_key, vein.Style { w: .Fill, align: .Center, justify: .Center }) { mut v =>
+                        v.text(status_text, vein.Style {
+                            font: vein.font(13.0, 500)
+                            fg: status_fg
+                            lines: 0
+                        })
                     }
                 }
             }
 
-            // Local Device Cryptographic Identity Footer
-            v.row("login-device-id", vein.Style {
-                w: .Fill
-                pad: vein.xy(16.0, 12.0)
-                justify: .Between
+            // Lower generous whitespace
+            v.rect(vein.Style { w: .Fill, h: .Fill })
+            v.rect(vein.Style { w: .Fill, h: .Fixed(28.0) })
+
+            // Minimal quiet footer links — plain text, no cards, no icons
+            v.row("login-footer-links", vein.Style {
+                gap: 24.0
                 align: .Center
-                bg: pal.card
-                border: pal.card_border
-                border_w: 1.0
-                radius: 20.0
+                justify: .Center
             }) { mut v =>
-                smooth_card(mut v, 20.0)
-                v.col("id-meta", vein.Style { w: .Fill, gap: 2.0 }) { mut v =>
-                    v.text(tr(s.lang, "本机设备公钥指纹", "Device Public Key"), vein.Style { font: vein.font(11.5, 600), fg: pal.muted })
-                    v.text(short_fp(s.auth.pk_hex), vein.Style { font: vein.Font { size: 12.5, weight: 700, mono: true }, fg: pal.text })
+                v.row("login-open-trial", vein.Style { pad: vein.xy(6.0, 8.0) }) { mut v =>
+                    v.on_press(.OpenTrialWeb)
+                    v.states(vein.States { pressed: vein.Look { opacity: 0.6 }, fade: 0.1 })
+                    v.access(tr(s.lang, "获取登录信息", "Get login line"), vein.Access { role: .Button })
+                    v.text(tr(s.lang, "获取登录信息", "Get login line"), vein.Style { font: vein.font(13.5, 500), fg: pal.muted })
                 }
-                v.row("login-copy-card", vein.Style { pad: vein.xy(10.0, 6.0), bg: pal.block, radius: 11.0 }) { mut v =>
-                    smooth_card(mut v, 11.0)
-                    v.on_press(.CopyText(s.auth.my_card.clone()))
-                    v.access(tr(s.lang, "复制设备名片", "Copy device card"), vein.Access { role: .Button })
-                    v.text(tr(s.lang, "复制名片", "Copy Card"), vein.Style { font: vein.font(11.5, 600), fg: pal.accent })
+                v.row("login-open-docs", vein.Style { pad: vein.xy(6.0, 8.0) }) { mut v =>
+                    v.on_press(.OpenSelfHostDocs)
+                    v.states(vein.States { pressed: vein.Look { opacity: 0.6 }, fade: 0.1 })
+                    v.access(tr(s.lang, "自己部署", "Self-host"), vein.Access { role: .Button })
+                    v.text(tr(s.lang, "自己部署", "Self-host"), vein.Style { font: vein.font(13.5, 500), fg: pal.muted })
                 }
             }
         }
@@ -316,132 +196,90 @@ pub fn login_page(s: State, pal: Palette, mut v: vein.View<Msg>) {
 
 pub fn awaiting_approval_page(s: State, pal: Palette, mut v: vein.View<Msg>) {
     let e = v.env
-    let side = std.f32.max((e.w - 480.0) * 0.5, 16.0)
-    let bottom_pad = std.f32.max(e.safe.b, 20.0) + 24.0
+    let side = std.f32.max((e.w - 380.0) * 0.5, 24.0)
+    let top_pad = e.safe.t + 16.0
+    let bottom_pad = std.f32.max(e.safe.b, 20.0) + 12.0
 
     v.stack("pending-root", vein.Style { w: .Fill, h: .Fill, bg: pal.page }) { mut v =>
-        v.scroll("pending-scroll", vein.Style {
+        v.col("approval-card", vein.Style {
             w: .Fill
             h: .Fill
-            gap: 14.0
-            pad: vein.Insets { l: side, t: e.safe.t + 24.0, r: side, b: bottom_pad }
+            align: .Center
+            pad: vein.Insets { l: side, t: top_pad, r: side, b: bottom_pad }
         }) { mut v =>
-            v.col("approval-card", vein.Style {
+            v.rect(vein.Style { w: .Fill, h: .Fill })
+
+            v.col("approval-body", vein.Style {
                 w: .Fill
-                pad: vein.Insets { l: 22.0, t: 24.0, r: 22.0, b: 22.0 }
-                gap: 16.0
-                bg: pal.card
-                border: pal.card_border
-                border_w: 1.0
-                radius: CARD_RADIUS
+                align: .Center
+                gap: 0.0
             }) { mut v =>
-                smooth_card(mut v, CARD_RADIUS)
+                v.canvas(vein.Style { w: .Fixed(80.0), h: .Fixed(80.0) }) { mut c =>
+                    draw_tandem_mark(mut c, 80.0, pal)
+                }
 
-                v.row("approval-badge", vein.Style {
-                    pad: vein.xy(11.0, 5.0)
-                    gap: 6.0
+                v.rect(vein.Style { h: .Fixed(20.0) })
+
+                v.text(tr(s.lang, "等待已有设备批准", "Waiting for approval"), vein.Style {
+                    font: vein.font(24.0, 700)
+                    fg: pal.text
                     align: .Center
-                    bg: pal.warn_fill
-                    radius: PILL_RADIUS
-                }) { mut v =>
-                    smooth_card(mut v, PILL_RADIUS)
-                    v.icon("checkmark.shield.fill", vein.Style { font: vein.font(13.0, 600), fg: pal.warn_fg })
-                    v.text(tr(s.lang, "等待已有设备批准", "Waiting for Device Approval"), vein.Style { font: vein.font(12.0, 700), fg: pal.warn_fg })
-                }
+                })
 
-                v.col("approval-copy", vein.Style { w: .Fill, gap: 6.0 }) { mut v =>
-                    v.text(tr(s.lang, "请在已有设备上确认本机", "Approve this device from a trusted device"), vein.Style {
-                        font: vein.font(21.0, 700)
-                        fg: pal.text
-                        lines: 0
-                    })
-                    v.text(
-                        tr(s.lang,
-                            "为防止服务端被攻破后伪造设备，新设备加入已有账号必须由同账号中已信任的设备亲笔签名批准。",
-                            "To keep your account zero-trust, a new device must be cryptographically approved by an existing trusted device in this account.")
-                        vein.Style { font: vein.font(13.0, 400), fg: pal.muted, lines: 0 }
-                    )
-                }
+                v.rect(vein.Style { h: .Fixed(10.0) })
 
-                // Details block
-                v.col("approval-details", vein.Style {
-                    w: .Fill
-                    pad: vein.all(14.0)
-                    gap: 8.0
-                    bg: pal.block
-                    radius: BLOCK_RADIUS
-                }) { mut v =>
-                    smooth_card(mut v, BLOCK_RADIUS)
-                    approval_detail_row(mut v, pal, "ad-acc", tr(s.lang, "账号", "Account"), s.auth.waiting.account)
-                    approval_detail_row(mut v, pal, "ad-svr", tr(s.lang, "授权服务", "Authority"), authority_host_only(s.auth.waiting.url))
-                    approval_detail_row(mut v, pal, "ad-dev", tr(s.lang, "本机名称", "Device"), s.auth.hostname)
-                    approval_detail_row(mut v, pal, "ad-fp", tr(s.lang, "公钥指纹", "Key ID"), short_fp(s.auth.pk_hex))
-                }
+                v.text(
+                    tr(s.lang, "请在同账号的其他设备上允许本机加入", "Approve this device on another trusted device")
+                    vein.Style { font: vein.font(14.0, 400), fg: pal.muted, align: .Center, lines: 0 }
+                )
+
+                v.rect(vein.Style { h: .Fixed(16.0) })
+
+                v.text(
+                    "${s.auth.waiting.account} · ${s.auth.hostname} · ${short_fp(s.auth.pk_hex)}"
+                    vein.Style { font: vein.Font { size: 12.5, weight: 500, mono: true }, fg: pal.tertiary, align: .Center, lines: 1 }
+                )
 
                 if !s.auth.error.is_empty() {
-                    v.row("approval-err", vein.Style {
-                        w: .Fill
-                        pad: vein.xy(12.0, 9.0)
-                        gap: 8.0
-                        align: .Center
-                        bg: pal.danger_fill
-                        radius: 14.0
-                    }) { mut v =>
-                        smooth_card(mut v, 14.0)
-                        v.icon("exclamationmark.circle.fill", vein.Style { font: vein.font(14.0, 600), fg: pal.danger_fg })
-                        v.text(s.auth.error, vein.Style { w: .Fill, font: vein.font(12.0, 500), fg: pal.danger_fg, lines: 0 })
-                    }
+                    v.rect(vein.Style { h: .Fixed(12.0) })
+                    v.text(s.auth.error, vein.Style { font: vein.font(13.0, 500), fg: pal.danger_fg, align: .Center, lines: 0 })
                 }
 
-                v.row("approval-actions", vein.Style { w: .Fill, gap: 10.0 }) { mut v =>
-                    v.row("pending-check-now", vein.Style {
-                        w: .Fill
-                        h: .Fixed(46.0)
-                        gap: 6.0
-                        align: .Center
-                        justify: .Center
-                        bg: pal.accent
-                        radius: 16.0
-                    }) { mut v =>
-                        smooth_card(mut v, 16.0)
-                        v.on_press(.PollAdmission)
-                        v.states(vein.States { pressed: vein.Look { scale: 0.96, opacity: 0.88 }, fade: 0.1 })
-                        v.access(tr(s.lang, "检查批准状态", "Check approval status"), vein.Access { role: .Button })
-                        v.icon("arrow.clockwise", vein.Style { font: vein.font(14.0, 700), fg: pal.accent_fg })
-                        v.text(
-                            if s.auth.busy { tr(s.lang, "正在检查…", "Checking…") } else { tr(s.lang, "检查状态", "Check Now") }
-                            vein.Style { font: vein.font(14.0, 700), fg: pal.accent_fg }
-                        )
-                    }
-                    v.row("pending-cancel-btn", vein.Style {
-                        w: .Fill
-                        h: .Fixed(46.0)
-                        gap: 6.0
-                        align: .Center
-                        justify: .Center
-                        bg: pal.danger_fill
-                        radius: 16.0
-                    }) { mut v =>
-                        smooth_card(mut v, 16.0)
-                        v.on_press(.CancelAdmission)
-                        v.states(vein.States { pressed: vein.Look { scale: 0.96, opacity: 0.88 }, fade: 0.1 })
-                        v.access(tr(s.lang, "取消接入申请", "Cancel join request"), vein.Access { role: .Button })
-                        v.text(tr(s.lang, "取消申请", "Cancel"), vein.Style { font: vein.font(14.0, 700), fg: pal.danger_fg })
-                    }
+                v.rect(vein.Style { h: .Fixed(32.0) })
+
+                v.row("pending-check-now", vein.Style {
+                    w: .Fill
+                    h: .Fixed(50.0)
+                    align: .Center
+                    justify: .Center
+                    bg: pal.accent
+                    radius: 25.0
+                }) { mut v =>
+                    smooth_card(mut v, 25.0)
+                    v.on_press(.PollAdmission)
+                    v.states(vein.States { pressed: vein.Look { scale: 0.97, opacity: 0.88 }, fade: 0.1 })
+                    v.access(tr(s.lang, "检查状态", "Check status"), vein.Access { role: .Button })
+                    v.text(
+                        if s.auth.busy { tr(s.lang, "检查中…", "Checking…") } else { tr(s.lang, "检查状态", "Check Now") }
+                        vein.Style { font: vein.font(15.5, 700), fg: pal.accent_fg }
+                    )
                 }
+            }
+
+            v.rect(vein.Style { w: .Fill, h: .Fill })
+            v.rect(vein.Style { w: .Fill, h: .Fixed(28.0) })
+
+            v.row("pending-cancel-btn", vein.Style { pad: vein.xy(12.0, 8.0) }) { mut v =>
+                v.on_press(.CancelAdmission)
+                v.states(vein.States { pressed: vein.Look { opacity: 0.6 }, fade: 0.1 })
+                v.access(tr(s.lang, "取消", "Cancel"), vein.Access { role: .Button })
+                v.text(tr(s.lang, "取消并返回", "Cancel"), vein.Style { font: vein.font(14.0, 500), fg: pal.muted })
             }
         }
 
         if s.toast.len() > 0 {
             toast_pill(s, pal, side, e.safe.t, mut v)
         }
-    }
-}
-
-priv fn approval_detail_row(mut v: vein.View<Msg>, pal: Palette, key: str, label: str, val: str) {
-    v.row(key, vein.Style { w: .Fill, justify: .Between, align: .Center, gap: 8.0 }) { mut v =>
-        v.text(label, vein.Style { font: vein.font(12.5, 500), fg: pal.muted })
-        v.text(val, vein.Style { font: vein.Font { size: 12.5, weight: 700, mono: true }, fg: pal.text, lines: 1 })
     }
 }
 

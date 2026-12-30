@@ -63,6 +63,47 @@ pub fn draw_toggle_glyph(mut c: vein.Canvas, size: f32, running: bool, fg: vein.
     }
 }
 
+/// Draws a minimal Ocean Blue Tandem mark (soft halo + clean circular badge + bidirectional arrows).
+pub fn draw_tandem_mark(mut c: vein.Canvas, size: f32, pal: Palette) {
+    let half = size * 0.5
+    // Soft ambient radial halo
+    let halo = cookie_path(half, half, half, 1, 0.0, 48, 0.0)
+    c.begin()
+    c.path(halo)
+    c.gradient(.Radial(half, half, half), [
+        vein.Stop { color: pal.glow_inner, at: 0.0 }
+        vein.Stop { color: pal.glow_outer, at: 1.0 }
+    ], false)
+
+    // Clean inner circle
+    let r = size * 0.33
+    c.fill(half - r, half - r, r * 2.0, r * 2.0, r, pal.accent)
+
+    // Crisp white bidirectional arrows (⇄)
+    let aw = r * 0.48
+    let dy = r * 0.23
+    let head = r * 0.21
+    c.line_style(2.2, .Round, .Round)
+
+    // Top arrow pointing right
+    c.begin()
+    c.move_to(half - aw, half - dy)
+    c.line_to(half + aw, half - dy)
+    c.move_to(half + aw - head, half - dy - head)
+    c.line_to(half + aw, half - dy)
+    c.line_to(half + aw - head, half - dy + head)
+    c.stroke_path(pal.accent_fg)
+
+    // Bottom arrow pointing left
+    c.begin()
+    c.move_to(half + aw, half + dy)
+    c.line_to(half - aw, half + dy)
+    c.move_to(half - aw + head, half + dy - head)
+    c.line_to(half - aw, half + dy)
+    c.line_to(half - aw + head, half + dy + head)
+    c.stroke_path(pal.accent_fg)
+}
+
 /// Draws the left-side 10-lobed Cookie badge (48x48) with 2-letter uppercase zone badge.
 pub fn draw_cookie_badge(mut c: vein.Canvas, size: f32, fill: vein.Color, fg: vein.Color, code: str) {
     let half = size * 0.5

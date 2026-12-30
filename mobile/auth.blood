@@ -182,25 +182,34 @@ pub fn authority_host_only(url: str) -> str {
     if parts.len() >= 3 { parts[2].clone() } else { url.clone() }
 }
 
-/// Sanitizes device model/name into a valid DNS hostname label, with short pk suffix to avoid collisions.
+/// Sanitizes device model/name into a clean, readable DNS hostname label with short pk suffix.
 pub fn sanitize_device_hostname(raw: str, pk_hex: str) -> str {
-    let out = std.bytes.Bytes.new()
-    let prev_dash = true
-    for ch in raw.chars() {
-        let is_alnum = (ch >= 65 && ch <= 90) || (ch >= 97 && ch <= 122) || (ch >= 48 && ch <= 57)
-        if is_alnum {
-            out.push_byte(ch.to_u8())
-            prev_dash = false
-        } else if !prev_dash && out.len() > 0 {
-            out.push_byte(45)
-            prev_dash = true
+    let low = std.text.lower(raw.trim())
+    let base = if low.starts_with("iphone") {
+        "iphone"
+    } else if low.starts_with("ipad") {
+        "ipad"
+    } else if low.starts_with("mac") {
+        "mac"
+    } else {
+        let out = std.bytes.Bytes.new()
+        let prev_dash = true
+        for ch in low.chars() {
+            let is_alnum = (ch >= 97 && ch <= 122) || (ch >= 48 && ch <= 57)
+            if is_alnum {
+                out.push_byte(ch.to_u8())
+                prev_dash = false
+            } else if !prev_dash && out.len() > 0 {
+                out.push_byte(45)
+                prev_dash = true
+            }
+            if out.len() >= 18 { break }
         }
-        if out.len() >= 24 { break }
+        let s = std.text.from_utf8_lossy(out.view_of())
+        while s.ends_with("-") { s = s[..s.len() - 1].clone() }
+        while s.starts_with("-") { s = s[1..].clone() }
+        if s.is_empty() { "mobile" } else { s }
     }
-    let base = std.text.from_utf8_lossy(out.view_of())
-    while base.ends_with("-") { base = base[..base.len() - 1].clone() }
-    while base.starts_with("-") { base = base[1..].clone() }
-    if base.is_empty() { base = "tandem-mobile" }
     let suffix = if pk_hex.len() >= 4 { pk_hex[0..4].clone() } else { "01" }
     let candidate = "$base-$suffix"
     if valid_host_label(candidate) { candidate } else { "mobile-$suffix" }
