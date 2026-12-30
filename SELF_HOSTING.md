@@ -144,6 +144,27 @@ tandem link serve 0.0.0.0:8082
 tandem link up --udp
 ```
 
+### 可选的 WSS 443 入口
+
+同一个 HTTPS 站点可以同时提供 `/account` 和 `wss://你的域名/link`。`/link` 把二进制 WebSocket 帧转给现有的 TCP 8082 服务，两种入口共用设备认证和配对。每条 WebSocket 对应一条 TCP 连接，使用不分片、最大 64 KiB 的二进制消息。UDP 不经过 WSS。
+
+服务端需要带 `lua-resty-websocket` 的 OpenResty，且能通过 `127.0.0.1:8082` 访问 `link`。将 [link-wss.lua](relay/link-wss.lua) 放到 OpenResty 的 `/usr/local/openresty/nginx/conf/conf.d/`。在 `http` 块加入下列限流配置，再将 [link-wss.conf](relay/link-wss.conf) 的内容放进已有的 HTTPS `server` 块。检查配置后重载 OpenResty。
+
+```nginx
+limit_req_zone $binary_remote_addr zone=tandem_link:1m rate=20r/s;
+```
+
+客户端在仓库根目录用 `uv` 启动本地适配器，替换示例域名。它只监听本机回环地址。另开终端，给需要走 WSS 的 Tandem 命令设置 `TANDEM_LINK_ADDR`，不要加 `--udp`。
+
+```sh
+uv run relay/link-wss.py wss://relay.example.org/link
+
+# 在另一个终端运行
+TANDEM_LINK_ADDR=127.0.0.1:18082 tandem link up
+```
+
+只需在使用 WSS 的一端启动适配器。未设置该变量的客户端仍走原来的 8082。WSS 仅用于协调与中继，设备仍可能通过内网或 IPv6 直连。账号登录地址保持不变。
+
 ### 设备域名与访问
 
 **域名同步**　先升级账号服务和反向代理，再升级客户端。新版只读取账号配置，不导入旧版的本机根域名和别名。在「域名分配」粘贴完整账号登录信息，或通过标准输入运行 `tandem domain unlock < "$PRIVATE_LOGIN_FILE"`。在一台机器上重新分配即可。退出登录会清除本机密钥和缓存，保留账号端配置。
