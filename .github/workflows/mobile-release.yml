@@ -213,7 +213,7 @@ jobs:
     concurrency:
       group: tandem-ios-testflight
       cancel-in-progress: false
-    runs-on: macos-26
+    runs-on: xcode-27
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
@@ -224,6 +224,16 @@ jobs:
         with:
           path: build/libsodium-*.tar.gz
           key: mobile-sodium-source-${{ hashFiles('scripts/mobile-sodium.sh') }}
+      - name: Verify iOS release SDK
+        run: |
+          set -euo pipefail
+          xcodebuild -version
+          sdk=$(xcrun --sdk iphoneos --show-sdk-version)
+          echo "iOS SDK: $sdk"
+          if [[ ! "$sdk" =~ ^[0-9]+(\.[0-9]+)+$ ]] || [[ "${sdk%%.*}" -lt 27 ]]; then
+            echo "iOS releases require iOS SDK 27 or later; found $sdk." >&2
+            exit 1
+          fi
       - name: Build and sign iOS .ipa (main app + tunnel.appex)
         env:
           MOBILE_VERSION: ${{ needs.resolve.outputs.version }}
@@ -266,6 +276,22 @@ jobs:
           [ -f "$ipa" ]
           cp "$ipa" "$RUNNER_TEMP/Tandem.ipa"
           unzip -tq "$RUNNER_TEMP/Tandem.ipa"
+      - name: Verify SDK linked into the signed IPA
+        run: |
+          set -euo pipefail
+          extracted=$(mktemp -d "$RUNNER_TEMP/tandem-ipa.XXXXXX")
+          trap 'rm -rf "$extracted"' EXIT
+          unzip -q "$RUNNER_TEMP/Tandem.ipa" -d "$extracted"
+          app="$extracted/Payload/Tandem.app"
+          for bundle in "$app" "$app/PlugIns/tunnel.appex"; do
+            executable=$(plutil -extract CFBundleExecutable raw "$bundle/Info.plist")
+            sdk=$(xcrun vtool -show-build "$bundle/$executable" | awk '$1 == "sdk" { print $2 }')
+            echo "$(basename "$bundle") linked iOS SDK: $sdk"
+            if [[ ! "$sdk" =~ ^[0-9]+(\.[0-9]+)+$ ]] || [[ "${sdk%%.*}" -lt 27 ]]; then
+              echo "$(basename "$bundle") must link against iOS SDK 27 or later." >&2
+              exit 1
+            fi
+          done
       - name: Upload iOS .ipa to App Store Connect / TestFlight
         env:
           APP_STORE_CONNECT_KEY_ID: ${{ secrets.APP_STORE_CONNECT_KEY_ID }}

@@ -9,7 +9,7 @@ import AppKit
 /// Uses direct HTTPS (`URLSession`) against GitHub Releases manifests with zero dependency on `gh`.
 @MainActor func registerUpdaterParts() {
     Vein.answer("updater.info") { _ in
-        let version = (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "0.5.5"
+        let version = (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "0.5.6"
         let build = (Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String) ?? "1"
         return "\(version)\t\(build)"
     }
