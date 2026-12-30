@@ -1,7 +1,6 @@
 /// Full-screen Remote Desktop viewer UI modeled after Yuri:
 /// - Adaptive layout across desktop windows, tablets, portrait phones, and landscape phones.
-/// - Native zero-copy hardware video surface (`tandem_rd_surface`) layered with an interactive
-///   high-DPI virtual desktop canvas preview and zero-latency vector local cursor (Trackpad mode).
+/// - Native video surface with a transparent local pointer overlay.
 /// - Quick 3-mode switcher pill (`触控板` / `直点` / `拖拽`) + Yuri-style collapsible Liquid Glass
 ///   floating control bar (fold, health dot, mode cycle, cursor size L/M/S, quality A/HD/SD,
 ///   fit-to-screen, keyboard & modifier accessory bar, rotate portrait/landscape, wake/refresh, close).
@@ -59,89 +58,9 @@ priv fn draw_local_cursor(mut c: vein.Canvas, px: f32, py: f32, size: f32, press
     c.stroke_path(if pressed { accent } else { vein.rgb(0xFFFFFF) })
 }
 
-/// Renders the adaptive virtual desktop canvas (transformed by zoom & pan) + click ripple + local cursor.
-priv fn draw_remote_stage(mut c: vein.Canvas, r: RdSession, stage_w: f32, stage_h: f32, pal: Palette, lang: Lang) {
-    let fitted = rd_fit_rect(stage_w, stage_h, r.gesture.remote_w, r.gesture.remote_h)
+priv fn draw_remote_stage(mut c: vein.Canvas, r: RdSession, stage_w: f32, stage_h: f32, pal: Palette) {
+    if !r.video_active || r.phase != .Live { return }
     let tr = r.gesture.transform
-    let fx = fitted.x * tr.scale + tr.x
-    let fy = fitted.y * tr.scale + tr.y
-    let fw = fitted.w * tr.scale
-    let fh = fitted.h * tr.scale
-
-    // Pure black letterbox background
-    c.fill(0.0, 0.0, stage_w, stage_h, 0.0, vein.rgb(0x05070B))
-
-    // When native H.264 video frames are live, only render overlay cursor/ripple on top of the surface.
-    if !r.video_active {
-        // Ocean-blue adaptive desktop wallpaper frame
-        c.begin()
-        c.move_to(fx, fy)
-        c.line_to(fx + fw, fy)
-        c.line_to(fx + fw, fy + fh)
-        c.line_to(fx, fy + fh)
-        c.close()
-        c.gradient(.Linear(fx, fy, fx + fw, fy + fh), [
-            vein.Stop { color: vein.rgb(0x0C1A33), at: 0.0 }
-            vein.Stop { color: vein.rgb(0x112B52), at: 0.55 }
-            vein.Stop { color: vein.rgb(0x0B1526), at: 1.0 }
-        ], false)
-
-        // Subtle remote desktop frame border
-        c.begin()
-        c.move_to(fx, fy)
-        c.line_to(fx + fw, fy)
-        c.line_to(fx + fw, fy + fh)
-        c.line_to(fx, fy + fh)
-        c.close()
-        c.line_style(1.0, .Round, .Round)
-        c.stroke_path(vein.argb(0x3858_9CFF, 0x3858_9CFF))
-
-        // macOS / Windows top bar inside the virtual desktop
-        let bar_h = std.f32.max(18.0, std.f32.min(28.0, fh * 0.055))
-        c.fill(fx, fy, fw, bar_h, 0.0, vein.argb(0xC009_0E17, 0xC009_0E17))
-        let top_info = "${r.peer_name}  ·  ${r.viewport.width}×${r.viewport.height}@${r.viewport.scale}x  ·  ${r.device_kind.label(lang)}"
-        c.text(top_info, fx + 12.0, fy + bar_h * 0.22, vein.font(std.f32.max(10.0, bar_h * 0.44), 600), vein.rgb(0xDCEBFF), .Start, std.f32.max(120.0, fw - 24.0))
-
-        // Interactive mock workspace window (reacts to scroll_offset_y & clicks)
-        let pad_x = fw * 0.07
-        let pad_y = bar_h + fh * 0.07
-        let win_w = fw - pad_x * 2.0
-        let win_h = std.f32.max(60.0, fh - pad_y - fh * 0.14)
-        let wx = fx + pad_x
-        let wy = fy + pad_y
-        c.fill(wx, wy, win_w, win_h, 12.0, vein.argb(0xD812_1822, 0xD812_1822))
-
-        // Window titlebar + traffic lights
-        let th = std.f32.max(22.0, std.f32.min(32.0, win_h * 0.12))
-        c.fill(wx, wy, win_w, th, 10.0, vein.argb(0xE01A_2230, 0xE01A_2230))
-        c.fill(wx + 12.0, wy + th * 0.34, 8.0, 8.0, 4.0, vein.rgb(0xFF5F57))
-        c.fill(wx + 25.0, wy + th * 0.34, 8.0, 8.0, 4.0, vein.rgb(0xFEBC2E))
-        c.fill(wx + 38.0, wy + th * 0.34, 8.0, 8.0, 4.0, vein.rgb(0x28C840))
-        c.text("tandem://screen-v1 · ${r.peer_host}", wx + 56.0, wy + th * 0.24, vein.Font { size: 11.0, weight: 600, mono: true }, vein.rgb(0x9FB7D8), .Start, std.f32.max(80.0, win_w - 68.0))
-
-        // Scrollable workspace content rows inside the remote window
-        let body_y = wy + th + 12.0
-        let row_h: f32 = 22.0
-        let scroll_shift = std.f32.clamp(r.scroll_offset_y, -120.0, 120.0)
-        let lines: [str] = [
-            "● Virtual Display: ${r.viewport.width}×${r.viewport.height} (${r.viewport.pixels_w}×${r.viewport.pixels_h}px)"
-            "● Stream: ${r.codec.label()} · ${r.fps} fps · ${r.rtt_ms} ms · ${r.path.label(lang)}"
-            "● Mode: ${r.mode.label(lang)} · Cursor: ${if r.mode == .Trackpad { "local" } else { "host" }}"
-            "● Zoom: ${(tr.scale * 100.0 + 0.5).to_u32()}% · Packets: ${r.packets_sent}"
-            "● Last Input: ${if r.last_action.len() > 0 { r.last_action } else { "ready" }}"
-        ]
-        for idx in 0..lines.len() {
-            let ry = body_y + idx.to_f32() * row_h + scroll_shift * 0.25
-            if ry >= wy + th + 4.0 && ry + 16.0 <= wy + win_h - 8.0 {
-                c.text(lines[idx], wx + 14.0, ry, vein.Font { size: 11.5, weight: 500, mono: true }, if idx == 4 { pal.accent } else { vein.rgb(0xD7E3F4) }, .Start, std.f32.max(80.0, win_w - 28.0))
-            }
-        }
-
-        // Bottom dock indicator inside the virtual desktop
-        let dock_w = std.f32.min(fw * 0.52, 220.0)
-        let dock_h = std.f32.max(14.0, fh * 0.045)
-        c.fill(fx + (fw - dock_w) * 0.5, fy + fh - dock_h - 8.0, dock_w, dock_h, dock_h * 0.5, vein.argb(0x7025_344B, 0x7025_344B))
-    }
 
     // Visual click / right-click ripple feedback
     if r.ripple_ticks > 0 {
@@ -332,6 +251,7 @@ pub fn remote_desktop_page(s: State, pal: Palette, mut v: vein.View<Msg>) {
     let stage_h = std.f32.max(200.0, e.h - kb_h)
 
     // 16ms inertia & click-pulse driver while gesture inertia or click pulse/ripple is active.
+    if r.phase == .Connecting { v.every("rd-deadline", 1000, .RdDeadline) }
     if r.gesture.inertia_active || r.gesture.pulse_until_ms > 0 || r.ripple_ticks > 0 || r.mode_banner_ticks > 0 {
         v.every("rd-anim", 16, .RdAnimTick)
     }
@@ -345,29 +265,33 @@ pub fn remote_desktop_page(s: State, pal: Palette, mut v: vein.View<Msg>) {
         }) { mut v =>
             v.stack("rd-screen", vein.Style { w: .Fill, h: .Fill, bg: vein.rgb(0x05070B) }) { mut v =>
                 // Native Swift/UIKit/AppKit zero-copy H.264 AVSampleBufferDisplayLayer & multi-touch bridge
-                let live_flag: u32 = if r.phase == .Live { 1 } else { 0 }
+                let live_flag: u32 = if r.phase == .Live || r.phase == .Connecting { 1 } else { 0 }
                 let surface_cfg = "${r.owner}\t$live_flag\t${r.mode.wire()}\t${r.viewport.width}\t${r.viewport.height}"
                 native.swift(mut v, "rd-native-surface", "tandem_rd_surface", surface_cfg, vein.Style {
                     w: .Fill
                     h: .Fill
-                    opacity: if r.video_active { 1.0 } else { 0.01 }
+                    opacity: 1.0
                 }) { ev => .RdSurfaceEvent(ev.clone()) }
+                v.on_last { mut v =>
+                    let transform = r.gesture.transform
+                    v.transform(vein.Transform { x: transform.x, y: transform.y, scale: transform.scale, ox: 0.0, oy: 0.0 })
+                }
 
                 // Adaptive virtual desktop canvas + click ripples + zero-latency local cursor
                 v.canvas(vein.Style { w: .Fill, h: .Fill }) { mut c =>
-                    draw_remote_stage(mut c, r, stage_w, stage_h, pal, s.lang)
+                    draw_remote_stage(mut c, r, stage_w, stage_h, pal)
                 }
 
                 // Single-finger / trackpad / wheel pointer handler (cross-platform iOS, Android, macOS)
-                if v.pointer(vein.POINT_DOWN | vein.POINT_MOVE | vein.POINT_UP | vein.POINT_CANCEL | vein.POINT_WHEEL, 0) is .Some(pt) {
+                if r.video_active && v.pointer(vein.POINT_DOWN | vein.POINT_MOVE | vein.POINT_UP | vein.POINT_CANCEL | vein.POINT_WHEEL, 0) is .Some(pt) {
                     v.send(.RdPointer(pt))
                 }
                 // Long press (Cursor mode right-click / Trackpad tap-and-half-drag)
-                if v.hold(RD_LONG_PRESS_MS.to_u32()) {
+                if r.video_active && v.hold(RD_LONG_PRESS_MS.to_u32()) {
                     v.send(.RdLongPress)
                 }
                 // Two-finger pinch zoom across all 3 interaction modes
-                if v.pinch() is .Some(g) {
+                if r.video_active && v.pinch() is .Some(g) {
                     v.send(.RdPinch(g))
                 }
             }
@@ -396,7 +320,7 @@ pub fn remote_desktop_page(s: State, pal: Palette, mut v: vein.View<Msg>) {
                 rd_mode_chip(mut v, .Drag, r.mode, s.lang, pal)
 
                 // Compact live telemetry badge on wider viewports
-                if stage_w >= 460.0 {
+                if stage_w >= 460.0 && r.video_active && r.fps > 0 {
                     v.row("rd-meta-pill", vein.Style {
                         pad: vein.xy(8.0, 4.0)
                         gap: 5.0
@@ -438,7 +362,7 @@ pub fn remote_desktop_page(s: State, pal: Palette, mut v: vein.View<Msg>) {
                 if r.phase == .Connecting {
                     v.spinner()
                     v.text(tr(s.lang, "正在连接 ${r.peer_name}…", "Connecting to ${r.peer_name}…"), vein.Style { font: vein.font(16.0, 700), fg: vein.rgb(0xFFFFFF) })
-                    v.text("${r.path.label(s.lang)} · ${r.viewport.width}×${r.viewport.height}@${r.viewport.scale}x", vein.Style { font: vein.Font { size: 12.0, weight: 500, mono: true }, fg: pal.muted })
+                    v.text("${r.viewport.width}×${r.viewport.height}@${r.viewport.scale}x", vein.Style { font: vein.Font { size: 12.0, weight: 500, mono: true }, fg: pal.muted })
                 } else {
                     v.icon("wifi.exclamationmark", vein.Style { font: vein.font(26.0, 600), fg: pal.warn_fg })
                     v.text(if r.error_code.len() > 0 { r.error_code } else { tr(s.lang, "远程桌面连接已断开", "Remote desktop disconnected") }, vein.Style { font: vein.font(16.0, 700), fg: vein.rgb(0xFFFFFF) })

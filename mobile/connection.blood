@@ -1,0 +1,76 @@
+namespace tandem_mobile
+
+fn transport_valid(s: State, now_ms: u64) -> bool {
+    s.auth.phase == .LoggedIn && s.transport_ready && now_ms / 1000 < s.verified_until
+}
+
+// Pass private configuration directly to the native host. Shared settings only carry public routes.
+fn configure_transport(s: State, mut c: vein.Cmds<Msg>) {
+    let session = s.auth.session
+    let host = authority_host_only(session.url).split(":")[0].clone()
+    let lines: Vec<str> = ["${s.verified_until}\t${session.url}\t${s.verified_digest}", "${host}\t${session.pin}\t${session.account}\t${session.issuer}\t${session.anchor}\t${s.auth.my_card}\t${s.auth.seed_hex}\t${s.mode.wire()}"]
+    for d in s.devices { lines.push(d.card.clone()) }
+    system.ask_swift(mut c, "transport.config", std.text.join(lines, "\n"), .TransportConfigured(s.verified_until))
+}
+
+fn disconnect_transport(mut s: State, mut c: vein.Cmds<Msg>) {
+    close_desktop(mut s, mut c)
+    s.transport_ready = false
+    s.verified_until = 0
+    s.devices = []
+    s.pending = []
+    s.routes = []
+    system.ask_swift(mut c, "transport.config", "", .TransportConfigured(0))
+    system.set_shared(mut c, "tandem.routes", "")
+}
+
+fn close_desktop(mut s: State, mut c: vein.Cmds<Msg>) {
+    if !s.rd.open { return }
+    system.ask_swift(mut c, "rd.close", s.rd.owner.clone(), .RdBridgeReplied)
+    s.rd = RdSession {}
+}
+
+fn open_desktop(mut s: State, mut c: vein.Cmds<Msg>, card: str) {
+    if s.rd.open || !transport_valid(s, c.env.now_ms) {
+        s.toast = tr(s.lang, "请先同步设备", "Sync devices first")
+        return
+    }
+    for d in s.devices {
+        if d.card != card || !valid_device_card(card) { continue }
+        s.next_id += 1
+        s.rd = RdSession {
+            open: true, phase: .Connecting, owner: "rd-${s.next_id}", deadline_ms: c.env.now_ms + 20000
+            peer_name: d.name.clone(), peer_card: card.clone(), peer_host: qualified(d.host_label, s.zone)
+        }
+        let _ = s.rd.sync_viewport(c.env.platform, c.env.w, c.env.h, rd_default_scale(c.env.platform))
+        let r = s.rd
+        let payload = "${r.owner}\t${r.peer_host}\t${r.device_kind.code()}\t${r.viewport.width}\t${r.viewport.height}\t${r.viewport.scale}\t${r.quality.code()}\t${r.mode.cursor_mode_code()}\t$card"
+        system.ask_swift(mut c, "rd.open", payload, .RdOpened(r.owner.clone()))
+        return
+    }
+}
+
+fn handle_rd_host_event(mut s: State, text: str) {
+    let f = text.split("\t")
+    if !s.rd.open || s.rd.phase == .Closed || f.len() < 3 || f[0] != s.rd.owner { return }
+    if f[1] == "state" && f[2] == "closed" {
+        s.rd.phase = .Closed
+        s.rd.keyboard_open = false
+        s.rd.video_active = false
+        s.rd.error_code = tr(s.lang, "远程桌面已断开，请检查对端共享和录屏权限", "Disconnected. Check screen sharing and recording permission on the host.")
+    } else if f[1] == "video" && f.len() == 5 {
+        let w = std.num.parse_u64(f[2]) ?? 0
+        let h = std.num.parse_u64(f[3]) ?? 0
+        if w == 0 || h == 0 || w > 4096 || h > 4096 || (f[4] != "jpeg" && f[4] != "h264") { return }
+        s.rd.gesture.remote_w = w.to_f32()
+        s.rd.gesture.remote_h = h.to_f32()
+        s.rd.codec = if f[4] == "jpeg" { .Jpeg } else { .H264 }
+        s.rd.video_active = true
+        s.rd.phase = .Live
+        s.rd.error_code = ""
+    } else if f[1] == "stats" && f.len() >= 5 && s.rd.video_active {
+        s.rd.fps = (std.num.parse_u64(f[2]) ?? 0).to_u32()
+        s.rd.rtt_ms = (std.num.parse_u64(f[3]) ?? 0).to_u32()
+        s.rd.bitrate_kbps = (std.num.parse_u64(f[4]) ?? 0).to_u32()
+    }
+}

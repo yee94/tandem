@@ -1,18 +1,19 @@
 package dev.yee94.tandem;
 
-import android.media.MediaCodec;
-import android.media.MediaFormat;
-import android.view.MotionEvent;
-import android.view.Surface;
-import java.io.IOException;
-import java.nio.ByteBuffer;
+import android.content.Context;
+import android.graphics.SurfaceTexture;
+import android.view.Gravity;
+import android.view.TextureView;
+import android.widget.FrameLayout;
+import android.widget.ImageView;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 
 /**
  * Android Remote Desktop bridge for Tandem Mobile:
  * - Adaptive virtual display viewport sizing (byte-exact with Blood `transport/screen.blood` & Swift).
  * - Tandem `screen-v1` wire encoders (including `type=23` cursorMode host/local switching).
- * - Two-finger MotionEvent tracker for Trackpad scroll/pinch/right-click disambiguation.
+ * - Vein forwards two-finger gestures to Blood's trackpad engine.
  * - Low-latency MediaCodec H.264 hardware decoder helper (pure Android API 28+, zero external deps).
  */
 public final class TandemRemoteDesktopBridge {
@@ -145,93 +146,134 @@ public final class TandemRemoteDesktopBridge {
         return new byte[]{15};
     }
 
-    /**
-     * Converts Android multi-touch MotionEvents into normalized two-finger TSV messages
-     * consumed by Blood's `RdGestureEngine` (`two_down`, `two_move`, `two_up`).
-     */
-    public static final class TwoFingerTracker {
-        private boolean active;
+    private static int num(String[] f, int i) { return Integer.parseInt(f[i]); }
 
-        public String onTouchEvent(MotionEvent event) {
-            if (event == null) {
-                return null;
-            }
-            int action = event.getActionMasked();
-            int count = event.getPointerCount();
-            if (action == MotionEvent.ACTION_POINTER_DOWN && count >= 2 && !active) {
-                active = true;
-                return format("two_down", event);
-            }
-            if (action == MotionEvent.ACTION_MOVE && active && count >= 2) {
-                return format("two_move", event);
-            }
-            if (active && (action == MotionEvent.ACTION_POINTER_UP || action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL)) {
-                boolean cancelled = action == MotionEvent.ACTION_CANCEL;
-                if (cancelled || count <= 2) {
-                    active = false;
-                    return cancelled ? "two_up\t1" : "two_up\t0";
+    public static byte[][] encodeInput(String tsv) {
+        String[] f = tsv.split("\t", -1);
+        ArrayList<byte[]> out = new ArrayList<>();
+        switch (f[0]) {
+            case "move": case "down": case "up": case "click": case "right":
+                int x = num(f,1), y = num(f,2);
+                int button = f[0].equals("right") ? 2 : f.length > 3 ? num(f,3) : 0;
+                if (f[0].equals("move")) out.add(encodePointer(0,0,0,x,y));
+                else {
+                    if (!f[0].equals("up")) out.add(encodePointer(1,button,0,x,y));
+                    if (!f[0].equals("down")) out.add(encodePointer(2,button,0,x,y));
                 }
-            }
-            return null;
+                break;
+            case "scroll": out.add(encodeScroll(0,num(f,1),num(f,2),num(f,3),num(f,4))); break;
+            case "key":
+                int code = num(f,1), mods = num(f,2);
+                if (code < 0 || code > 127 || mods < 0 || mods > 31) throw new IllegalArgumentException();
+                out.add(new byte[]{12,1,(byte)code,(byte)mods,0});
+                out.add(new byte[]{12,0,(byte)code,(byte)mods,0}); break;
+            case "text":
+                if (tsv.length() > 65541) throw new IllegalArgumentException();
+                for (int i = 5; i < tsv.length();) {
+                    int end = Math.min(i + 1024, tsv.length());
+                    if (end < tsv.length() && Character.isHighSurrogate(tsv.charAt(end-1))) end--;
+                    out.add(encodeText(tsv.substring(i, end)));
+                    i = end;
+                }
+                break;
+            case "release": out.add(encodeRelease()); break;
+            case "resize": out.add(encodeResize(num(f,1),num(f,4),num(f,5),num(f,2),num(f,3))); break;
+            case "cursor_mode": case "cursor": out.add(encodeCursorMode(num(f,1) == 1)); break;
+            case "keyframe": out.add(new byte[]{17}); break;
+            case "zoomed": out.add(new byte[]{18, (byte)(num(f,1) == 1 ? 1 : 0)}); break;
+            case "wake": out.add(new byte[]{19}); break;
+            default: throw new IllegalArgumentException();
         }
-
-        private static String format(String tag, MotionEvent ev) {
-            float x0 = ev.getX(0), y0 = ev.getY(0);
-            float x1 = ev.getX(1), y1 = ev.getY(1);
-            float mx = (x0 + x1) * 0.5f;
-            float my = (y0 + y1) * 0.5f;
-            float dist = (float) Math.max(1.0, Math.hypot(x0 - x1, y0 - y1));
-            return tag + "\t" + mx + "\t" + my + "\t" + dist;
-        }
+        return out.toArray(new byte[0][]);
     }
 
-    /**
-     * Minimal zero-copy H.264 MediaCodec decoder helper targeting a SurfaceView / TextureView.
-     */
-    public static final class H264SurfaceDecoder {
-        private MediaCodec codec;
+    static TandemScreenSession current;
+    private static Stage stage;
+    static void disconnect(String reason) {
+        TandemScreenSession session = current;
+        if (session == null) return;
+        current = null;
+        session.stop();
+        if (reason != null) TandemAndroidBridge.emit("rd.event", session.owner + "\tstate\tclosed\t" + reason);
+    }
 
-        public void start(Surface surface, int width, int height) throws IOException {
-            stop();
-            MediaFormat format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, Math.max(2, width), Math.max(2, height));
-            codec = MediaCodec.createDecoderByType(MediaFormat.MIMETYPE_VIDEO_AVC);
-            codec.configure(format, surface, null, 0);
-            codec.start();
+    static void call(Context context, String name, String text) throws Exception {
+        int sep = text.indexOf('\t');
+        String owner = sep < 0 ? text : text.substring(0, sep);
+        String args = sep < 0 ? "" : text.substring(sep+1);
+        if (name.equals("rd.open")) {
+            disconnect(null);
+            try {
+                String[] f = text.split("\t", -1);
+                if (f.length != 9 || owner.isEmpty() || f[8].isEmpty()) throw new IllegalArgumentException();
+                byte[] size = encodeResize(num(f,2), num(f,5), num(f,6), num(f,3), num(f,4));
+                current = TandemScreenSession.connect(context.getApplicationContext(), owner, f[8]);
+                current.send(size);
+                current.send(encodeCursorMode(f[7].equals("1")));
+                if (stage != null) stage.attach();
+            } catch (Exception | LinkageError failure) {
+                disconnect(null);
+                TandemAndroidBridge.emit("rd.event", owner + "\tstate\tclosed\tunavailable");
+                throw failure;
+            }
+            return;
         }
+        if (current == null || !current.owner.equals(owner)) return;
+        if (name.equals("rd.close")) { disconnect(null); return; }
+        if (name.equals("rd.clipboard")) { current.clipboard(args); return; }
+        String command = name.equals("rd.input") ? args : name.substring(3) + "\t" + args;
+        for (byte[] packet : encodeInput(command)) current.send(packet);
+    }
 
-        public boolean feedAnnexB(byte[] nal, long ptsUs) {
-            if (codec == null || nal == null || nal.length == 0) {
-                return false;
-            }
-            int inIdx = codec.dequeueInputBuffer(0);
-            if (inIdx < 0) {
-                return false;
-            }
-            ByteBuffer buf = codec.getInputBuffer(inIdx);
-            if (buf == null || buf.capacity() < nal.length) {
-                return false;
-            }
-            buf.clear();
-            buf.put(nal);
-            codec.queueInputBuffer(inIdx, 0, nal.length, ptsUs, 0);
-            MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
-            int outIdx = codec.dequeueOutputBuffer(info, 0);
-            while (outIdx >= 0) {
-                codec.releaseOutputBuffer(outIdx, true);
-                outIdx = codec.dequeueOutputBuffer(info, 0);
-            }
+    /** Vein lays this out below its transparent gesture canvas. */
+    public static final class Stage extends FrameLayout implements TextureView.SurfaceTextureListener {
+        final TextureView video;
+        final ImageView jpeg;
+        private String owner = "";
+        public static Stage forCanvas(android.view.View view) {
+            return current != null && current.stage != null && current.stage.getParent() == view.getParent()
+                    ? current.stage : null;
+        }
+        private int width, height;
+        public Stage(Context context) {
+            super(context);
+            video = new TextureView(context);
+            video.setSurfaceTextureListener(this);
+            addView(video);
+            jpeg = new ImageView(context);
+            jpeg.setScaleType(ImageView.ScaleType.FIT_CENTER);
+            addView(jpeg);
+        }
+        public void bind(String config) {
+            owner = config.split("\t", 2)[0];
+            attach();
+        }
+        void attach() {
+            if (!isAttachedToWindow()) return;
+            stage = this;
+            if (current != null && current.owner.equals(owner) && video.isAvailable()) current.start(this);
+        }
+        void aspect(int w, int h) {
+            width = w; height = h;
+            float scale = Math.min(getWidth()/(float)w, getHeight()/(float)h);
+            if (scale > 0) video.setLayoutParams(new LayoutParams(Math.round(w*scale), Math.round(h*scale), Gravity.CENTER));
+        }
+        @Override protected void onSizeChanged(int w,int h,int oldW,int oldH) {
+            if (width > 0) aspect(width,height);
+        }
+        @Override protected void onAttachedToWindow() { super.onAttachedToWindow(); attach(); }
+        @Override protected void onDetachedFromWindow() {
+            if (stage == this) stage = null;
+            super.onDetachedFromWindow();
+        }
+        public void onSurfaceTextureAvailable(SurfaceTexture t,int w,int h) { attach(); }
+        public void onSurfaceTextureSizeChanged(SurfaceTexture t,int w,int h) {}
+        public void onSurfaceTextureUpdated(SurfaceTexture t) {
+            if (current != null && current.stage == this) current.rendered();
+        }
+        public boolean onSurfaceTextureDestroyed(SurfaceTexture t) {
+            if (current != null && current.stage == this) disconnect("surface");
             return true;
-        }
-
-        public void stop() {
-            if (codec != null) {
-                try {
-                    codec.stop();
-                } catch (IllegalStateException ignored) {
-                }
-                codec.release();
-                codec = null;
-            }
         }
     }
 }

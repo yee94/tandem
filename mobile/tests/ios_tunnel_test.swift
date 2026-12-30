@@ -156,18 +156,39 @@ private func testRouteTableAndDnsRoundTrip() {
 
     let tsv = """
     # Tandem Mobile Routes
-    macbook.tandem\t\(macIP)\tmacbook\t80\tlan
-    ai.tandem\t\(aiIP)\tstudio\t8080\tipv6
-    dev.tandem\tauto\tdevbox\t3000\trelay
+    macbook.tandem\t\(macIP)\tmacbook\t80\tlan\tcard1\tmachine
+    ai.tandem\t\(aiIP)\tstudio\t8080\tipv6\tcard2\talias
+    dev.tandem\t\(devIP)\tdevbox\t3000\trelay\tcard3\talias
     """
 
     let engine = SplitDnsEngine(rootZone: "tandem", routesTSV: tsv)
     check(engine.routes.count == 3, "Expected 3 parsed routes, got \(engine.routes.count)")
     check(engine.route(forDomain: "MACBOOK.TANDEM.")?.virtualIPString == macIP, "Route lookup by domain failed")
-    check(engine.route(forDomain: "dev.tandem")?.virtualIPString == devIP, "Auto virtual IP fallback failed")
+    check(engine.route(forDomain: "dev.tandem")?.virtualIPString == devIP, "Explicit virtual IP mapping failed")
     if let parsedMac = SplitDnsEngine.parseIPv4(macIP) {
         check(engine.route(forVirtualIP: parsedMac)?.deviceHost == "macbook", "Reverse lookup by virtual IP failed")
     }
+
+    check(engine.route(forDomain: "ai.tandem")?.card == "card2", "Card lost")
+    check(engine.route(forDomain: "ai.tandem")?.path == "ipv6", "Path lost")
+    check(engine.route(forDomain: "ai.tandem")?.routeKind == "alias", "Alias lost")
+    let row = "ai.tandem\t\(aiIP)\tstudio\t8080\tipv6\tcard2\talias"
+    func snapshot(_ routes: String, deadline: String = "101") -> TunnelSnapshot {
+        let seed = String(repeating: "0", count: 64)
+        let data = try! JSONEncoder().encode(["config": "host\tpin\tid\tissuer\tanchor\tme\t\(seed)\tsplit\ncard2",
+                                              "expires": deadline, "routes": routes, "zone": "tandem"])
+        return try! JSONDecoder().decode(TunnelSnapshot.self, from: data)
+    }
+    check(snapshot(row).validated(now: 100)?.dns.routes.count == 1, "Valid snapshot rejected")
+    let revoked = snapshot(row.replacingOccurrences(of: "card2", with: "revoked")).validated(now: 100)
+    check(revoked?.dns.routes.isEmpty == true && revoked?.table == "", "Revoked peer retained in DNS or TCP")
+    check(snapshot(row).validated(now: 101) == nil, "Lease valid at expiration")
+    check(snapshot(row, deadline: "bad").validated(now: 100) == nil, "Invalid deadline accepted")
+    check(snapshot("").validated(now: 100)?.dns.routes.isEmpty == true, "Route removal failed")
+    check(snapshot(row + "\n" + row).validated(now: 100) == nil, "Duplicate route accepted")
+    check(snapshot(row + "\nother.tandem\t\(aiIP)\tb\t80\tlan\tcard\tmachine").validated(now: 100) == nil, "IP collision accepted")
+    check(snapshot("ai.tandem\t\(aiIP)\tstudio\t8080\tipv6").validated(now: 100) == nil, "Legacy table accepted")
+    check(snapshot(row + "\0").validated(now: 100) == nil, "Embedded NUL accepted")
 
     // 1. IN A matched domain (macbook.tandem) with EDNS0 OPT record (as iOS mDNSResponder sends)
     let clientPort: UInt16 = 54321
@@ -295,7 +316,9 @@ private func testVirtualTcpExtraction() {
         virtualIP: macIP,
         deviceHost: "macbook",
         targetPort: 80,
-        routeKind: "lan"
+        path: "lan",
+        card: "card1",
+        routeKind: "machine"
     )
     let engine = SplitDnsEngine(rootZone: "tandem", routes: [route])
 
@@ -311,7 +334,7 @@ private func testVirtualTcpExtraction() {
     check(synInfo?.route.domain == "macbook.tandem", "TCP SYN domain mismatch")
     check(synInfo?.route.deviceHost == "macbook", "TCP SYN deviceHost mismatch")
     check(synInfo?.route.targetPort == 80, "TCP SYN targetPort mismatch")
-    check(synInfo?.route.routeKind == "lan", "TCP SYN routeKind mismatch")
+    check(synInfo?.route.routeKind == "machine", "TCP SYN routeKind mismatch")
     check(synInfo?.isSynOnly == true, "Expected isSynOnly == true")
 
     let ackPacket = buildIPv4TcpPacket(
@@ -350,6 +373,64 @@ private func testSplitTunnelPolicyInvariants() {
     check(customPolicy.matchDomains == ["my.lab"], "Custom root zone normalization failed")
 }
 
+#if TD_TUN_TEST
+// Link with td_tun.c and the provider. A local socket pair isolates the adapter from account services.
+private var peerFD: Int32 = -1
+@_cdecl("td_connect")
+func testConnect(_ config: UnsafePointer<CChar>, _ card: UnsafePointer<CChar>, _ port: Int32, _ expires: Int64) -> Int32 {
+    precondition(String(cString: card) == "card" && port == 8080)
+    var pair = [Int32](repeating: -1, count: 2)
+    precondition(socketpair(AF_UNIX, SOCK_STREAM, 0, &pair) == 0)
+    peerFD = pair[1]
+    return pair[0]
+}
+
+@_cdecl("td_refresh")
+func testRefresh(_ config: UnsafePointer<CChar>?, _ expires: Int64) {}
+
+private func testNativeAdapter() {
+    let tun = td_tun_new()!
+    defer {
+        td_tun_free(tun)
+        if peerFD >= 0 { close(peerFD) }
+    }
+    let expiry = Int64(Date().timeIntervalSince1970) + 30
+    let routes = "api.tandem\t198.18.0.20\tbox\t8080\tlan\tcard\talias"
+    td_tun_config(tun, "test", routes, expiry)
+    func inject(_ flags: UInt8, _ seq: UInt32, _ ack: UInt32, _ payload: String = "") {
+        var packet = Array(buildIPv4TcpPacket(srcIP: SplitDnsEngine.virtualInterfaceIP, dstIP: 0xc6120014,
+                                             srcPort: 50000, dstPort: 80, flags: flags, payload: Data(payload.utf8)))
+        SplitDnsEngine.writeUInt32BE(seq, into: &packet, at: 24)
+        SplitDnsEngine.writeUInt32BE(ack, into: &packet, at: 28)
+        packet[34] = 0x40
+        let pseudo = Array(packet[12..<20]) + [0, 6, 0, UInt8(packet.count - 20)]
+        let sum = SplitDnsEngine.ipv4HeaderChecksum(pseudo + packet[20...])
+        packet[36] = UInt8(sum >> 8)
+        packet[37] = UInt8(truncatingIfNeeded: sum)
+        td_tun_input(tun, packet, Int32(packet.count))
+    }
+    func readPacket() -> [UInt8] {
+        var bytes = [UInt8](repeating: 0, count: 1500)
+        let n = td_tun_read(tun, &bytes, 1500)
+        return Array(bytes.prefix(Int(n)))
+    }
+    inject(2, 100, 0)
+    let synAck = readPacket()
+    guard synAck.count >= 40, synAck[33] == 0x12 else { return check(false, "Missing SYN ACK") }
+    check(td_tun_count(tun) == 1, "Missing native flow")
+    let ack = SplitDnsEngine.readUInt32BE(synAck, at: 24) &+ 1
+    inject(0x18, 101, ack, "ping")
+    _ = readPacket()
+    var bytes = [UInt8](repeating: 0, count: 4)
+    check(recv(peerFD, &bytes, 4, MSG_DONTWAIT) == 4 && bytes == Array("ping".utf8), "TCP upload failed")
+    td_tun_config(tun, "test", routes, expiry + 15)
+    check(send(peerFD, Array("pong".utf8), 4, 0) == 4, "Lease refresh lost peer")
+    check(readPacket().suffix(4).elementsEqual("pong".utf8), "TCP download failed")
+    td_tun_config(tun, "test", "", expiry + 15)
+    check(td_tun_count(tun) == 0, "Route removal retained flow")
+}
+#endif
+
 @main
 struct IosTunnelTestRunner {
     static func main() {
@@ -357,6 +438,9 @@ struct IosTunnelTestRunner {
         testRouteTableAndDnsRoundTrip()
         testVirtualTcpExtraction()
         testSplitTunnelPolicyInvariants()
+        #if TD_TUN_TEST
+        testNativeAdapter()
+        #endif
 
         print("iOS Tunnel Test Summary: \(passedTests) passed, \(failedTests) failed")
         if failedTests > 0 {

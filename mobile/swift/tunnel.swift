@@ -10,41 +10,26 @@ import AppKit
 
 /// Vein bridge registration for the Tandem mobile tunnel host actions.
 @MainActor func veinParts() {
+    Vein.answer("transport.config") { text in
+        try await TandemTunnelBridge.shared.configure(text)
+    }
     Vein.answer("tunnel.start") { text in
         try await TandemTunnelBridge.shared.start(payload: text)
     }
     Vein.answer("tunnel.stop") { _ in
-        await TandemTunnelBridge.shared.stop()
+        try await TandemTunnelBridge.shared.stop()
     }
     Vein.answer("tunnel.status") { _ in
-        TandemTunnelBridge.shared.statusLine()
+        try await TandemTunnelBridge.shared.statusLine()
     }
     Vein.answer("tunnel.sync") { text in
-        await TandemTunnelBridge.shared.syncRoutes(tsv: text)
+        try await TandemTunnelBridge.shared.syncRoutes(tsv: text)
     }
     Vein.answer("tunnel.open_web") { text in
         try await TandemTunnelBridge.shared.openWeb(urlString: text)
     }
     registerRemoteDesktopParts()
     registerUpdaterParts()
-}
-
-private enum TandemSharedKey {
-    static let defaultGroup = "group.dev.yee94.tandem.mobile"
-    static let providerBundleID = "dev.yee94.tandem.mobile.tunnel"
-    static let zone = "tandem.zone"
-    static let mode = "tandem.mode"
-    static let routes = "tandem.routes"
-    static let status = "tandem.status"
-    static let stats = "tandem.stats"
-}
-
-private struct TandemRouteEntry {
-    let domain: String
-    let virtualIP: String
-    let deviceHost: String
-    let targetPort: String
-    let routeKind: String
 }
 
 private enum TandemBridgeError: LocalizedError {
@@ -65,136 +50,186 @@ private enum TandemBridgeError: LocalizedError {
 private final class TandemTunnelBridge {
     static let shared = TandemTunnelBridge()
 
-    private let sharedDefaults: UserDefaults
-    private var status: String = "stopped"
-    private var backend: String = "sim"
-    private var zone: String = "tandem"
-    private var mode: String = "split"
-
-    private var startedAt: Date?
-    private var upBps: UInt64 = 0
-    private var downBps: UInt64 = 0
-    private var upTotal: UInt64 = 0
-    private var downTotal: UInt64 = 0
-    private var activeConns: Int = 0
-
-    private var routes: [TandemRouteEntry] = []
+    private var config = ""
+    private var renewal = ""
+    private var expires: Int64 = 0
+    private var routes = ""
+    private var zone: String?
+    private var expiryTask: Task<Void, Never>?
     private var telemetryTask: Task<Void, Never>?
-    private var tickCount: UInt64 = 0
+    private var generation = 0
+    private var starting = false
+    private var status = "stopped"
+    private var stats = [UInt64](repeating: 0, count: 6)
+    private enum Failure: Error { case unavailable, invalidConfig, invalidRoutes, disconnected, timeout }
 
-    #if canImport(NetworkExtension) && os(iOS)
-    private var activeManager: NETunnelProviderManager?
-    #endif
+    private var valid: Bool { expires > Int64(Date().timeIntervalSince1970) && !config.isEmpty }
 
-    private init() {
-        let groupID = (Bundle.main.object(forInfoDictionaryKey: "VeinGroup") as? String)
-            ?? TandemSharedKey.defaultGroup
-        self.sharedDefaults = UserDefaults(suiteName: groupID) ?? .standard
-
-        if let savedZone = sharedDefaults.string(forKey: TandemSharedKey.zone), !savedZone.isEmpty {
-            self.zone = Self.normalizeZone(savedZone)
+    func configure(_ payload: String) async throws -> String {
+        let parts = payload.split(separator: "\n", maxSplits: 1, omittingEmptySubsequences: false)
+        let header = parts.last?.prefix(while: { $0 != "\n" }).split(separator: "\t", omittingEmptySubsequences: false) ?? []
+        let meta = parts[0].split(separator: "\t", maxSplits: 1)
+        guard parts.count == 2, let first = meta.first, let deadline = Int64(first), deadline > Int64(Date().timeIntervalSince1970),
+              !payload.utf8.contains(0), header.count == 8, header.allSatisfy({ !$0.isEmpty }),
+              header[6].utf8.count == 64, header[6].allSatisfy(\.isHexDigit) else {
+            try await clear()
+            if payload.isEmpty { return "ok" }
+            throw Failure.invalidConfig
         }
-        if let savedMode = sharedDefaults.string(forKey: TandemSharedKey.mode), !savedMode.isEmpty {
-            self.mode = savedMode
+        config = String(parts[1])
+        renewal = meta.count == 2 ? String(meta[1]) : ""
+        expires = deadline
+        configureDesktop(config, expires: deadline)
+        expiryTask?.cancel()
+        expiryTask = Task { @MainActor in
+            while !Task.isCancelled {
+                let remaining = Double(deadline) - Date().timeIntervalSince1970
+                if remaining <= 0 {
+                    self.expiryTask = nil
+                    self.config = ""
+                    configureDesktop("", expires: 0)
+                    return
+                }
+                try? await Task.sleep(nanoseconds: UInt64(min(remaining, 1) * 1e9))
+            }
         }
-        if let savedRoutes = sharedDefaults.string(forKey: TandemSharedKey.routes), !savedRoutes.isEmpty {
-            self.routes = Self.parseRoutes(savedRoutes)
-        }
-    }
-
-    // MARK: - Bridge Actions
-
-    func start(payload: String) async throws -> String {
-        let parts = payload.split(separator: "\t", omittingEmptySubsequences: false).map(String.init)
-        let requestedZone = parts.first.map(Self.normalizeZone) ?? zone
-        let requestedMode = parts.count > 1 ? parts[1].trimmingCharacters(in: .whitespacesAndNewlines) : mode
-
-        zone = requestedZone
-        mode = requestedMode.isEmpty ? "split" : requestedMode
-        status = "starting"
-
-        sharedDefaults.set(zone, forKey: TandemSharedKey.zone)
-        sharedDefaults.set(mode, forKey: TandemSharedKey.mode)
-        sharedDefaults.set("starting", forKey: TandemSharedKey.status)
-        Vein.tell("tunnel.state", "starting\t\(backend)")
-
         #if canImport(NetworkExtension) && os(iOS) && !targetEnvironment(simulator)
-        do {
-            try await startNetworkExtensionTunnel()
-            backend = "ne"
-            status = "running"
-            startedAt = Date()
-            tickCount = 0
-            sharedDefaults.set("running", forKey: TandemSharedKey.status)
-            Vein.tell("tunnel.state", "running\tne")
-            emitLog(domain: "*.\(zone)", path: mode, detail: "Split-Tunnel NE 198.18.0.0/16")
-            startTelemetryLoop()
-            return "ok:ne"
-        } catch {
-            // Fall back cleanly to the in-process Split-Tunnel simulator runtime if NE is unavailable.
-            startSimulatorRuntime(reason: error.localizedDescription)
-            return "ok:sim"
-        }
-        #else
-        startSimulatorRuntime(reason: nil)
-        return "ok:sim"
+        try await refreshIfConnected()
         #endif
-    }
-
-    func stop() async -> String {
-        telemetryTask?.cancel()
-        telemetryTask = nil
-
-        #if canImport(NetworkExtension) && os(iOS)
-        if let manager = activeManager {
-            manager.connection.stopVPNTunnel()
-        }
-        #endif
-
-        status = "stopped"
-        startedAt = nil
-        upBps = 0
-        downBps = 0
-        activeConns = 0
-        tickCount = 0
-
-        sharedDefaults.set("stopped", forKey: TandemSharedKey.status)
-        sharedDefaults.set("0\t0\t\(upTotal)\t\(downTotal)\t0\t0", forKey: TandemSharedKey.stats)
-
-        Vein.tell("tunnel.state", "stopped\t\(backend)")
-        Vein.tell("tunnel.stats", "0\t0\t\(upTotal)\t\(downTotal)\t0\t0")
-        emitLog(domain: "*.\(zone)", path: "stop", detail: "Tunnel stopped")
         return "ok"
     }
 
-    func statusLine() -> String {
-        let uptime = currentUptimeSeconds()
-        return "\(status)\t\(backend)\t\(uptime)\t\(upBps)\t\(downBps)\t\(upTotal)\t\(downTotal)"
+    private func clear() async throws {
+        expiryTask?.cancel()
+        expiryTask = nil
+        config = ""
+        routes = ""
+        expires = 0
+        configureDesktop("", expires: 0)
+        _ = try await stop()
     }
 
-    func syncRoutes(tsv: String) async -> String {
-        routes = Self.parseRoutes(tsv)
-        sharedDefaults.set(tsv, forKey: TandemSharedKey.routes)
+    func syncRoutes(tsv: String) async throws -> String {
+        let rows = tsv.split(whereSeparator: \.isNewline)
+        guard !tsv.utf8.contains(0), rows.allSatisfy({ row in
+            let fields = row.split(separator: "\t", omittingEmptySubsequences: false)
+            return fields.count == 7 && (fields[6] == "machine" || fields[6] == "alias")
+        }) else { throw Failure.invalidRoutes }
+        routes = tsv
+        #if canImport(NetworkExtension) && os(iOS) && !targetEnvironment(simulator)
+        let group = Bundle.main.object(forInfoDictionaryKey: "VeinGroup") as? String ?? "group.dev.yee94.tandem.mobile"
+        if let root = UserDefaults(suiteName: group)?.string(forKey: "tandem.zone") {
+            zone = Self.normalizeZone(root)
+        }
+        if valid { try await refreshIfConnected() }
+        #endif
+        return "ok:\(rows.count)"
+    }
 
-        #if canImport(NetworkExtension) && os(iOS)
-        if backend == "ne", let session = activeManager?.connection as? NETunnelProviderSession {
-            _ = await sendProviderMessage("reload", on: session)
+    func start(payload: String) async throws -> String {
+        #if canImport(NetworkExtension) && os(iOS) && !targetEnvironment(simulator)
+        guard valid, !starting else { throw Failure.invalidConfig }
+        zone = Self.normalizeZone(String(payload.prefix(while: { $0 != "\t" })))
+        generation += 1
+        let token = generation
+        starting = true
+        telemetryTask?.cancel()
+        publish("starting")
+        do {
+            let manager = try await loadManager() ?? NETunnelProviderManager()
+            guard token == generation else { throw Failure.disconnected }
+            activeManager = manager
+            if manager.connection.status == .invalid || manager.connection.status == .disconnected {
+                let proto = NETunnelProviderProtocol()
+                proto.providerBundleIdentifier = providerID
+                proto.serverAddress = "198.18.0.1"
+                manager.protocolConfiguration = proto
+                manager.localizedDescription = "Tandem Split Tunnel"
+                manager.isEnabled = true
+                try await savePreferences(for: manager)
+                try await loadPreferences(for: manager)
+                guard token == generation, valid else { throw Failure.disconnected }
+                try manager.connection.startVPNTunnel(options: ["snapshot": try snapshot() as NSData])
+            }
+            for attempt in 0..<200 {
+                guard token == generation, valid else { throw Failure.disconnected }
+                if manager.connection.status == .connected {
+                    try await update(manager)
+                    guard token == generation, await sample(manager), token == generation else { throw Failure.disconnected }
+                    starting = false
+                    publish("running")
+                    monitor(manager)
+                    return "ok:ne"
+                }
+                if attempt > 5 && [.invalid, .disconnected, .disconnecting].contains(manager.connection.status) {
+                    throw Failure.disconnected
+                }
+                try await Task.sleep(nanoseconds: 100_000_000)
+            }
+            throw Failure.timeout
+        } catch {
+            if token == generation {
+                starting = false
+                activeManager?.connection.stopVPNTunnel()
+                publish("stopped")
+            }
+            throw error
+        }
+        #else
+        throw Failure.unavailable
+        #endif
+    }
+
+    func stop() async throws -> String {
+        generation += 1
+        starting = false
+        telemetryTask?.cancel()
+        telemetryTask = nil
+        #if canImport(NetworkExtension) && os(iOS) && !targetEnvironment(simulator)
+        let token = generation
+        let manager = try await loadManager()
+        guard token == generation else { throw Failure.disconnected }
+        if let connection = manager?.connection, ![.invalid, .disconnected].contains(connection.status) {
+            connection.stopVPNTunnel()
+            for _ in 0..<100 {
+                if [.invalid, .disconnected].contains(connection.status) { break }
+                try await Task.sleep(nanoseconds: 100_000_000)
+                guard token == generation else { throw Failure.disconnected }
+            }
+            guard [.invalid, .disconnected].contains(connection.status) else { throw Failure.timeout }
         }
         #endif
+        publish("stopped")
+        return "ok"
+    }
 
-        if status == "running" {
-            activeConns = max(activeConns, min(routes.count, 1))
-            if let first = routes.first {
-                emitLog(
-                    domain: first.domain,
-                    path: first.routeKind,
-                    detail: "\(first.virtualIP):\(first.targetPort)"
-                )
-            } else {
-                emitLog(domain: "*.\(zone)", path: mode, detail: "Synced \(routes.count) routes")
-            }
+    private func publish(_ value: String) {
+        if value == "stopped" {
+            stats = [0, 0, stats[2], stats[3], 0, 0]
+            Vein.tell("tunnel.stats", stats.map(String.init).joined(separator: "\t"))
         }
-        return "ok:\(routes.count)"
+        if status != value {
+            status = value
+            Vein.tell("tunnel.state", "\(value)\tne")
+        }
+    }
+
+    func statusLine() async throws -> String {
+        #if canImport(NetworkExtension) && os(iOS) && !targetEnvironment(simulator)
+        let token = generation
+        if !starting, let manager = try await loadManager(), token == generation {
+            if manager.connection.status == .connected {
+                let live = await sample(manager)
+                guard token == generation else { throw Failure.disconnected }
+                publish(live ? "running" : "starting")
+                monitor(manager)
+            } else if manager.connection.status == .connecting || manager.connection.status == .reasserting {
+                publish("starting")
+                monitor(manager)
+            } else { publish("stopped") }
+        }
+        #endif
+        return "\(status)\tne\t\(stats[4])\t\(stats[0])\t\(stats[1])\t\(stats[2])\t\(stats[3])"
     }
 
     func openWeb(urlString: String) async throws -> String {
@@ -227,41 +262,77 @@ private final class TandemTunnelBridge {
         }
         return "ok"
         #else
-        return "ok"
+        throw Failure.unavailable
         #endif
     }
 
-    // MARK: - NetworkExtension & Simulator Runtime
+    #if canImport(NetworkExtension) && os(iOS) && !targetEnvironment(simulator)
+    private let providerID = "dev.yee94.tandem.mobile.tunnel"
+    private var activeManager: NETunnelProviderManager?
 
-    #if canImport(NetworkExtension) && os(iOS)
-    private func startNetworkExtensionTunnel() async throws {
+    private func loadManager() async throws -> NETunnelProviderManager? {
+        if let activeManager { return activeManager }
         let managers = try await loadTunnelManagers()
-        let manager = managers.first(where: { existing in
-            (existing.protocolConfiguration as? NETunnelProviderProtocol)?.providerBundleIdentifier
-                == TandemSharedKey.providerBundleID
-        }) ?? NETunnelProviderManager()
+        if activeManager == nil {
+            activeManager = managers.first {
+                ($0.protocolConfiguration as? NETunnelProviderProtocol)?.providerBundleIdentifier == providerID
+            }
+        }
+        return activeManager
+    }
 
-        let proto = (manager.protocolConfiguration as? NETunnelProviderProtocol) ?? NETunnelProviderProtocol()
-        proto.providerBundleIdentifier = TandemSharedKey.providerBundleID
-        proto.serverAddress = "198.18.0.1"
-        proto.providerConfiguration = [
-            "zone": zone,
-            "mode": mode
-        ]
+    private func snapshot() throws -> Data {
+        guard valid else { throw Failure.invalidConfig }
+        var fields = ["config": config, "expires": String(expires), "routes": routes]
+        fields["zone"] = zone
+        fields["renewal"] = renewal
+        return try JSONEncoder().encode(fields)
+    }
 
-        manager.protocolConfiguration = proto
-        manager.localizedDescription = "Tandem Split Tunnel"
-        manager.isEnabled = true
+    private func refreshIfConnected() async throws {
+        if let manager = try await loadManager(), manager.connection.status == .connected, valid {
+            try await update(manager)
+        }
+    }
 
-        try await savePreferences(for: manager)
-        try await loadPreferences(for: manager)
+    private func update(_ manager: NETunnelProviderManager) async throws {
+        guard let session = manager.connection as? NETunnelProviderSession,
+              await sendProviderMessage(try snapshot(), on: session) == "ok" else {
+            manager.connection.stopVPNTunnel()
+            throw Failure.invalidConfig
+        }
+    }
 
-        let startOptions: [String: NSObject] = [
-            "zone": zone as NSString,
-            "mode": mode as NSString
-        ]
-        try manager.connection.startVPNTunnel(options: startOptions)
-        activeManager = manager
+    private func sample(_ manager: NETunnelProviderManager) async -> Bool {
+        let token = generation
+        guard let session = manager.connection as? NETunnelProviderSession,
+              let line = await sendProviderMessage(Data("stats".utf8), on: session),
+              token == generation, session.status == .connected else { return false }
+        let values = line.split(separator: "\t").compactMap { UInt64($0) }
+        guard values.count == 6 else { return false }
+        stats = values
+        Vein.tell("tunnel.stats", line)
+        return true
+    }
+
+    private func monitor(_ manager: NETunnelProviderManager) {
+        telemetryTask?.cancel()
+        telemetryTask = Task { @MainActor in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+                guard !Task.isCancelled else { return }
+                switch manager.connection.status {
+                case .connected:
+                    let live = await self.sample(manager)
+                    guard !Task.isCancelled else { return }
+                    self.publish(live ? "running" : "starting")
+                case .connecting, .reasserting: self.publish("starting")
+                default:
+                    self.publish("stopped")
+                    return
+                }
+            }
+        }
     }
 
     private func loadTunnelManagers() async throws -> [NETunnelProviderManager] {
@@ -300,179 +371,35 @@ private final class TandemTunnelBridge {
         }
     }
 
-    private func sendProviderMessage(_ text: String, on session: NETunnelProviderSession) async -> String? {
+    private func sendProviderMessage(_ data: Data, on session: NETunnelProviderSession) async -> String? {
         await withCheckedContinuation { continuation in
+            var pending: CheckedContinuation<String?, Never>? = continuation
+            let timeout = Task { @MainActor in
+                do { try await Task.sleep(nanoseconds: 5_000_000_000) } catch { return }
+                pending?.resume(returning: nil)
+                pending = nil
+            }
             do {
-                try session.sendProviderMessage(Data(text.utf8)) { responseData in
-                    let reply = responseData.flatMap { String(data: $0, encoding: .utf8) }
-                    continuation.resume(returning: reply)
+                try session.sendProviderMessage(data) { responseData in
+                    Task { @MainActor in
+                        timeout.cancel()
+                        pending?.resume(returning: responseData.flatMap { String(data: $0, encoding: .utf8) })
+                        pending = nil
+                    }
                 }
             } catch {
-                continuation.resume(returning: nil)
+                timeout.cancel()
+                pending?.resume(returning: nil)
+                pending = nil
             }
         }
     }
     #endif
-
-    private func startSimulatorRuntime(reason: String?) {
-        backend = "sim"
-        status = "running"
-        startedAt = Date()
-        tickCount = 0
-        upBps = 0
-        downBps = 0
-        activeConns = routes.isEmpty ? 0 : 1
-
-        sharedDefaults.set("running", forKey: TandemSharedKey.status)
-        let statsLine = "0\t0\t\(upTotal)\t\(downTotal)\t0\t\(activeConns)"
-        sharedDefaults.set(statsLine, forKey: TandemSharedKey.stats)
-
-        Vein.tell("tunnel.state", "running\tsim")
-        Vein.tell("tunnel.stats", statsLine)
-        let detail = reason == nil
-            ? "Split-DNS 198.18.0.1 (*.\(zone))"
-            : "Simulator fallback (*.\(zone))"
-        emitLog(domain: "*.\(zone)", path: mode, detail: detail)
-        startTelemetryLoop()
-    }
-
-    private func startTelemetryLoop() {
-        telemetryTask?.cancel()
-        telemetryTask = Task { @MainActor [weak self] in
-            while !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: 1_000_000_000)
-                guard !Task.isCancelled, let self, self.status == "running" else { break }
-                await self.pollTelemetryTick()
-            }
-        }
-    }
-
-    private func pollTelemetryTick() async {
-        tickCount &+= 1
-
-        #if canImport(NetworkExtension) && os(iOS)
-        if backend == "ne", let manager = activeManager {
-            let connStatus = manager.connection.status
-            if connStatus == .disconnected || connStatus == .invalid {
-                status = "stopped"
-                startedAt = nil
-                upBps = 0
-                downBps = 0
-                activeConns = 0
-                telemetryTask?.cancel()
-                telemetryTask = nil
-                sharedDefaults.set("stopped", forKey: TandemSharedKey.status)
-                Vein.tell("tunnel.state", "stopped\tne")
-                return
-            }
-
-            if let session = manager.connection as? NETunnelProviderSession,
-               let reply = await sendProviderMessage("stats", on: session),
-               applyStatsLine(reply) {
-                Vein.tell("tunnel.stats", reply)
-                return
-            }
-
-            if let cached = sharedDefaults.string(forKey: TandemSharedKey.stats),
-               applyStatsLine(cached) {
-                Vein.tell("tunnel.stats", cached)
-                return
-            }
-        }
-        #endif
-
-        // Simulator Split-Tunnel telemetry tick.
-        let uptime = currentUptimeSeconds()
-        let routeCount = routes.count
-        activeConns = routeCount > 0 ? min(routeCount, 1 + Int(tickCount % UInt64(max(1, min(routeCount, 3))))) : 0
-
-        let wave = (tickCount % 6)
-        let baseUp: UInt64 = routeCount > 0 ? (320 + wave * 180) : 64
-        let baseDown: UInt64 = routeCount > 0 ? (960 + wave * 640) : 128
-        upBps = baseUp
-        downBps = baseDown
-        upTotal &+= upBps
-        downTotal &+= downBps
-
-        let line = "\(upBps)\t\(downBps)\t\(upTotal)\t\(downTotal)\t\(uptime)\t\(activeConns)"
-        sharedDefaults.set(line, forKey: TandemSharedKey.stats)
-        Vein.tell("tunnel.stats", line)
-
-        if tickCount % 5 == 0, !routes.isEmpty {
-            let route = routes[Int((tickCount / 5) % UInt64(routes.count))]
-            emitLog(
-                domain: route.domain,
-                path: route.routeKind,
-                detail: "\(route.virtualIP):\(route.targetPort)"
-            )
-        }
-    }
-
-    private func applyStatsLine(_ line: String) -> Bool {
-        let parts = line.split(separator: "\t", omittingEmptySubsequences: false)
-        guard parts.count >= 6,
-              let up = UInt64(parts[0]),
-              let down = UInt64(parts[1]),
-              let totalUp = UInt64(parts[2]),
-              let totalDown = UInt64(parts[3]),
-              let conns = Int(parts[5]) else {
-            return false
-        }
-        upBps = up
-        downBps = down
-        upTotal = totalUp
-        downTotal = totalDown
-        activeConns = conns
-        return true
-    }
-
-    private func currentUptimeSeconds() -> UInt64 {
-        guard status == "running", let startedAt else { return 0 }
-        return UInt64(max(0, Int(Date().timeIntervalSince(startedAt))))
-    }
-
-    private func emitLog(domain: String, path: String, detail: String) {
-        let timestamp = Self.formatTimestamp(Date())
-        Vein.tell("tunnel.log", "\(timestamp)\t\(domain)\t\(path)\t\(detail)")
-    }
-
-    // MARK: - Helpers
 
     private static func normalizeZone(_ raw: String) -> String {
         var value = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         while value.hasPrefix(".") { value.removeFirst() }
         while value.hasSuffix(".") { value.removeLast() }
         return value.isEmpty ? "tandem" : value
-    }
-
-    private static func parseRoutes(_ tsv: String) -> [TandemRouteEntry] {
-        var parsed: [TandemRouteEntry] = []
-        for rawLine in tsv.split(whereSeparator: { $0 == "\n" || $0 == "\r" }) {
-            let line = rawLine.trimmingCharacters(in: .whitespaces)
-            if line.isEmpty || line.hasPrefix("#") { continue }
-            let cols = line.split(separator: "\t", omittingEmptySubsequences: false).map(String.init)
-            guard cols.count >= 5 else { continue }
-            let domain = cols[0].trimmingCharacters(in: .whitespaces).lowercased()
-            guard !domain.isEmpty else { continue }
-            parsed.append(
-                TandemRouteEntry(
-                    domain: domain,
-                    virtualIP: cols[1].trimmingCharacters(in: .whitespaces),
-                    deviceHost: cols[2].trimmingCharacters(in: .whitespaces),
-                    targetPort: cols[3].trimmingCharacters(in: .whitespaces),
-                    routeKind: cols[4].trimmingCharacters(in: .whitespaces)
-                )
-            )
-        }
-        return parsed
-    }
-
-    private static func formatTimestamp(_ date: Date) -> String {
-        let calendar = Calendar.current
-        let comps = calendar.dateComponents([.hour, .minute, .second], from: date)
-        let h = comps.hour ?? 0
-        let m = comps.minute ?? 0
-        let s = comps.second ?? 0
-        return String(format: "%02d:%02d:%02d", h, m, s)
     }
 }

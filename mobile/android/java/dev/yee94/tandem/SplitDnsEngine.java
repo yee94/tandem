@@ -86,6 +86,7 @@ public final class SplitDnsEngine {
         public final String deviceHost;
         public final int targetPort;
         public final String routeKind;
+        public final String card, kind;
 
         public RouteEntry(
                 String domain,
@@ -93,6 +94,13 @@ public final class SplitDnsEngine {
                 String deviceHost,
                 int targetPort,
                 String routeKind) {
+            this(domain, virtualIp, deviceHost, targetPort, routeKind, "", "");
+        }
+
+        RouteEntry(String domain, int virtualIp, String deviceHost, int targetPort,
+                   String routeKind, String card, String kind) {
+            this.card = card;
+            this.kind = kind;
             this.domain = normalizeDomain(domain);
             this.virtualIp = virtualIp;
             this.virtualIpString = formatIpv4(virtualIp);
@@ -102,7 +110,8 @@ public final class SplitDnsEngine {
         }
 
         public String toTsvLine() {
-            return domain + "\t" + virtualIpString + "\t" + deviceHost + "\t" + targetPort + "\t" + routeKind;
+            return domain + "\t" + virtualIpString + "\t" + deviceHost + "\t" + targetPort + "\t" + routeKind
+                    + (kind.isEmpty() ? "" : "\t" + card + "\t" + kind);
         }
     }
 
@@ -384,9 +393,10 @@ public final class SplitDnsEngine {
                 continue;
             }
             String[] cols = line.split("\t", -1);
-            if (cols.length < 5) {
+            if (cols.length != 5 && cols.length != 7) {
                 continue;
             }
+            if (cols.length == 7 && !("machine".equals(cols[6]) || "alias".equals(cols[6]))) continue;
             String domain = normalizeDomain(cols[0]);
             if (domain.isEmpty()) {
                 continue;
@@ -397,10 +407,10 @@ public final class SplitDnsEngine {
             try {
                 targetPort = Integer.parseInt(cols[3].trim());
             } catch (NumberFormatException e) {
-                targetPort = 80;
+                continue;
             }
             if (targetPort < 0 || targetPort > 65535) {
-                targetPort = 80;
+                continue;
             }
             String routeKind = cols[4].trim();
             if (routeKind.isEmpty()) {
@@ -430,7 +440,8 @@ public final class SplitDnsEngine {
                 virtualIp = ipv4ForSlot(probed);
             }
 
-            RouteEntry entry = new RouteEntry(domain, virtualIp, deviceHost, targetPort, routeKind);
+            RouteEntry entry = new RouteEntry(domain, virtualIp, deviceHost, targetPort, routeKind,
+                    cols.length == 7 ? cols[5] : "", cols.length == 7 ? cols[6] : "");
             if (existingIdx != null) {
                 entries.set(existingIdx, entry);
             } else {
@@ -644,7 +655,7 @@ public final class SplitDnsEngine {
             return null;
         }
         int protocol = packet[9] & 0xFF;
-        if (protocol != 17) { // UDP
+        if (protocol != 17 || (readU16BE(packet, 6) & 0x3fff) != 0) { // unfragmented UDP
             return null;
         }
 
@@ -674,6 +685,11 @@ public final class SplitDnsEngine {
             return null;
         }
 
+        return wrapDnsReply(srcIp, srcPort, dnsReply);
+    }
+
+    public static byte[] wrapDnsReply(int srcIp, int srcPort, byte[] dnsReply) {
+        int dstIp = VIRTUAL_DNS_IP_INT, dstPort = DNS_PORT;
         int replyIpHeaderLen = 20;
         int replyUdpLen = 8 + dnsReply.length;
         int replyTotalLen = replyIpHeaderLen + replyUdpLen;
@@ -684,8 +700,8 @@ public final class SplitDnsEngine {
         reply[1] = 0x00; // DSCP / ECN
         writeU16BE(reply, 2, replyTotalLen);
         // Identification: reuse DNS query ID
-        reply[4] = dnsQuery[0];
-        reply[5] = dnsQuery[1];
+        reply[4] = dnsReply[0];
+        reply[5] = dnsReply[1];
         // Flags (DF) + Fragment offset 0
         reply[6] = 0x40;
         reply[7] = 0x00;

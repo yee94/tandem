@@ -142,6 +142,10 @@ jobs:
         with:
           persist-credentials: false
       - uses: anomalyco/blood/.github/actions/setup-blood@5e39bf1df33b6f948a10ad29dc8060682bf0233d # v0.0.26
+      - uses: actions/cache@v4
+        with:
+          path: build/libsodium-*.tar.gz
+          key: mobile-sodium-source-${{ hashFiles('scripts/mobile-sodium.sh') }}
       - uses: actions/setup-java@v5
         with:
           distribution: temurin
@@ -215,6 +219,10 @@ jobs:
         with:
           persist-credentials: false
       - uses: anomalyco/blood/.github/actions/setup-blood@5e39bf1df33b6f948a10ad29dc8060682bf0233d # v0.0.26
+      - uses: actions/cache@v4
+        with:
+          path: build/libsodium-*.tar.gz
+          key: mobile-sodium-source-${{ hashFiles('scripts/mobile-sodium.sh') }}
       - name: Build and sign iOS .ipa (main app + tunnel.appex)
         env:
           MOBILE_VERSION: ${{ needs.resolve.outputs.version }}
@@ -314,8 +322,8 @@ jobs:
           node scripts/publish-testflight.mjs
 
   publish-manifest:
-    needs: [resolve, android]
-    if: needs.resolve.outputs.skip_android != 'true'
+    needs: [resolve, android, distribute-ios]
+    if: always() && !cancelled() && needs.android.result == 'success' && (needs.distribute-ios.result == 'success' || needs.resolve.outputs.skip_ios == 'true' || needs.resolve.outputs.ios_distribution == 'none')
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
@@ -382,12 +390,18 @@ jobs:
                 "$apk_path" "$sha_path" build/mobile-manifest.tsv
             fi
           else
-            # Stable release attaches directly to the v<version> release (served by /releases/latest/download/mobile-manifest.tsv)
+            # Keep the mobile feed independent of later desktop-only releases.
             if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
               gh release upload "$RELEASE_TAG" "$apk_path" "$sha_path" build/mobile-manifest.tsv --clobber
             else
               gh release create "$RELEASE_TAG" --target "$GITHUB_SHA" --generate-notes \
                 --title "Tandem ${RELEASE_TAG}" \
                 "$apk_path" "$sha_path" build/mobile-manifest.tsv
+            fi
+            if gh release view mobile-stable-latest >/dev/null 2>&1; then
+              gh release upload mobile-stable-latest build/mobile-manifest.tsv --clobber
+            else
+              gh release create mobile-stable-latest --target "$GITHUB_SHA" --latest=false \
+                --title "Tandem Mobile Stable" build/mobile-manifest.tsv
             fi
           fi

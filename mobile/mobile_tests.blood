@@ -4,6 +4,16 @@
 /// Auto-Updater, and Sign Out on iOS (402x874) and Android (412x915).
 namespace tandem_mobile
 
+pub fn initial_state() -> State {
+    let test_seed: [u8; 32] = [
+        0x54, 0x61, 0x6e, 0x64, 0x65, 0x6d, 0x4d, 0x6f,
+        0x62, 0x69, 0x6c, 0x65, 0x54, 0x65, 0x73, 0x74,
+        0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08,
+        0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f, 0x10
+    ]
+    initial_state_with_rng(drbg_from_seed(test_seed[..]))
+}
+
 impl vein.App<Msg> for State {
     fn init(mut s: State, mut c: vein.Cmds<Msg>) { init(mut s, mut c) }
     fn view(s: State, mut v: vein.View<Msg>) { view(s, mut v) }
@@ -82,15 +92,15 @@ fn make_signed_authority_reply(
 fn open_logged_out_app(env: vein.Env) -> vein.Probe<State, Msg> needs { std.test.Asserts } {
     let t = vein.Probe.open<State, Msg>(initial_state(), env)
     if t.waiting("setting.all") { t.answer("setting.all", 0, []) }
-    if t.waiting("secret.get") { t.answer("secret.get", 2, []) }
-    if t.waiting("secret.get") { t.answer("secret.get", 2, []) }
+    if t.waiting("secret.get") { t.answer("secret.get", 1, []) }
+    if t.waiting("secret.get") { t.answer("secret.get", 1, []) }
     if t.waiting("about") { t.answer("about", 2, []) }
     if t.waiting("shared.all") { t.answer("shared.all", 0, []) }
     if t.waiting("swift") {
         if env.platform == .Android {
             t.answer("swift", 127, "")
         } else {
-            t.answer("swift", 0, "stopped\tsim\t0\t0\t0\t0\t0")
+            t.answer("swift", 0, "stopped\tne\t0\t0\t0\t0\t0")
         }
     }
     if t.waiting("swift") {
@@ -141,6 +151,7 @@ fn open_logged_in_app(env: vein.Env) -> vein.Probe<State, Msg> needs { std.test.
     let domains_req = t.state().auth.domain_rpc_req.clone()
     let inbox_reply = make_signed_authority_reply(svr_sk, my_pk, TEST_ACCOUNT, ledger, inbox_req)
     t.answer("http", 0, inbox_reply.view_of())
+    t.answer("swift", 0, "ok")
     if t.waiting("swift") { t.answer("swift", 0, "ok:1") }
 
     // Encrypted initial domain snapshot with 1 real alias (ai.tandem -> macbook:3000)
@@ -300,6 +311,7 @@ test "second device enters AwaitingApproval gate, verifies founder approval chai
     let inbox_req = t.state().auth.pending_rpc.request_text.clone()
     let dom_req = t.state().auth.domain_rpc_req.clone()
     t.answer("http", 0, make_signed_authority_reply(svr_sk, my_pk, TEST_ACCOUNT, ledger, inbox_req).view_of())
+    t.answer("swift", 0, "ok")
     if t.waiting("swift") { t.answer("swift", 0, "ok:1") }
     t.answer("http", 0, make_signed_authority_reply(svr_sk, my_pk, TEST_ACCOUNT, "empty", dom_req).view_of())
 
@@ -383,7 +395,7 @@ test "domain and zone validation matches Tandem DNS rules" {
 
 test "wire-level DNS responder handles A hit, AAAA NODATA, NXDOMAIN, and REFUSED" {
     let devs: Vec<DeviceEntry> = [
-        DeviceEntry { id: 1, name: "macbook", host_label: "macbook", path: .Lan, online: true, latency_ms: 2, os: "macOS" }
+        DeviceEntry { id: 1, name: "macbook", host_label: "macbook", path: .Lan, os: "macOS" }
     ]
     let routes = build_route_table("tandem", devs, [])
     let expected_ip = domain_ipv4("macbook.tandem")
@@ -411,7 +423,7 @@ test "wire-level DNS responder handles A hit, AAAA NODATA, NXDOMAIN, and REFUSED
 
 test "TSV routes and stats serialize and parse per CONTRACT.md" {
     let devs: Vec<DeviceEntry> = [
-        DeviceEntry { id: 1, name: "macbook", host_label: "macbook", path: .Lan, online: true, latency_ms: 2, os: "macOS" }
+        DeviceEntry { id: 1, name: "macbook", host_label: "macbook", path: .Lan, os: "macOS" }
     ]
     let aliases: Vec<AliasEntry> = [
         AliasEntry { id: 1, label: "ai", device_host: "macbook", target_port: 3000 }
@@ -444,13 +456,12 @@ test "iOS dashboard start/stop Split-Tunnel updates status, Swift bridge, uptime
     assert t.text("hero-uptime").contains("00:00:00")
 
     t.tap("toggle-tunnel")
-    assert t.state().running
-    assert t.text("status-pill") == "● 运行中"
+    assert t.state().starting && !t.state().running
     assert t.waiting("swift")
     t.answer("swift", 0, "ok:2")
     assert t.waiting("swift")
     t.answer("swift", 0, "ok:ne")
-    assert t.state().backend == "ne"
+    assert t.state().running && t.state().backend == "ne"
 
     t.wait(3000)
     assert t.state().stats.uptime_sec == 3
@@ -461,6 +472,17 @@ test "iOS dashboard start/stop Split-Tunnel updates status, Swift bridge, uptime
     assert t.text("status-pill") == "● 未运行"
     assert t.waiting("swift")
     t.answer("swift", 0, "ok")
+}
+
+test "an unsupported native bridge must never report a running tunnel or a live desktop" {
+    let t = open_logged_in_app(ANDROID_PHONE)
+    t.tap("toggle-tunnel")
+    while t.waiting("swift") { t.answer("swift", 127, "") }
+    assert !t.state().running && !t.state().starting
+    t.tap("quick-rd")
+    assert t.state().rd.phase == .Connecting
+    t.answer("swift", 127, "")
+    assert t.state().rd.phase == .Closed && !t.state().rd.video_active
 }
 
 test "routing mode segment group switches Split -> Direct -> Relay" {
@@ -670,6 +692,15 @@ test "vein.Probe end-to-end Remote Desktop workflow across iPhone, Android, and 
     t.tap("dev-rd-1")
     if t.waiting("swift") { t.answer("swift", 0, "ok:rd-1") }
 
+    assert t.state().rd.phase == .Connecting && !t.state().rd.video_active
+    let owner = t.state().rd.owner.clone()
+    for event in ["state\tlive", "old\tvideo\t100\t100\th264", "$owner\tvideo\t0\t100\th264", "$owner\tvideo\t1600\t2560\th264"] {
+        assert t.state().rd.phase == .Connecting
+        let b = std.bytes.Bytes.new()
+        vein.put_str(mut b, "rd.event")
+        vein.put_str(mut b, event)
+        t.answer("host", 0, b.view_of())
+    }
     assert t.state().rd.open && t.state().rd.phase == .Live && t.state().rd.device_kind == .Phone
     assert t.state().rd.mode == .Trackpad && t.shows("rd-page") && t.shows("rd-bar")
 

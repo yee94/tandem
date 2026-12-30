@@ -159,7 +159,7 @@ pub fn login_page(s: State, pal: Palette, mut v: vein.View<Msg>) {
     let top_pad = e.safe.t + 16.0
     let bottom_pad = std.f32.max(e.safe.b, 20.0) + 12.0
     let preview = preview_login_state(s.auth)
-    let can_submit = preview.valid && !s.auth.busy
+    let can_submit = preview.valid && !s.auth.busy && !s.auth.identity_failed
 
     let status_text = if !s.auth.error.is_empty() {
         s.auth.error.clone()
@@ -289,6 +289,12 @@ pub fn login_page(s: State, pal: Palette, mut v: vein.View<Msg>) {
 
                 v.rect(vein.Style { h: .Fixed(12.0) })
 
+                styled_field(
+                    mut v, pal, "login-host-box", "login-host"
+                    "iphone", tr(s.lang, "设备名", "Device name"), "", s.auth.hostname_draft, ""
+                    16.0, .Fill, true, .Ascii, .Done
+                ) { move t => .EditHostname(move t) }
+                v.rect(vein.Style { h: .Fixed(12.0) })
                 // Primary capsule button
                 v.row("login-submit-btn", vein.Style {
                     w: .Fill

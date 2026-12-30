@@ -32,14 +32,15 @@ pub fn parse_route_mode(s: str) -> RouteMode {
 
 /// Four Tandem connection paths in priority order (P0 LAN > P1 IPv6 > P2 UDP > P3 Relay).
 @derive(Copy, Eq)
-pub enum PathKind { Lan, Ipv6, Udp, Relay }
+pub enum PathKind { Unknown, Lan, Ipv6, Udp, Relay }
 
 pub fn PathKind.wire(p: PathKind) -> str {
-    match p { .Lan => "lan", .Ipv6 => "ipv6", .Udp => "udp", .Relay => "relay" }
+    match p { .Unknown => "unknown", .Lan => "lan", .Ipv6 => "ipv6", .Udp => "udp", .Relay => "relay" }
 }
 
 pub fn PathKind.label(p: PathKind, lang: Lang) -> str {
     match p {
+        .Unknown => "—"
         .Lan => tr(lang, "内网直连", "LAN Direct")
         .Ipv6 => tr(lang, "IPv6 直连", "IPv6 Direct")
         .Udp => tr(lang, "UDP 直连", "UDP Direct")
@@ -49,7 +50,7 @@ pub fn PathKind.label(p: PathKind, lang: Lang) -> str {
 
 pub fn parse_path_kind(s: str) -> PathKind {
     let low = std.text.lower(s.trim())
-    if low == "ipv6" { .Ipv6 } else if low == "udp" { .Udp } else if low == "relay" { .Relay } else { .Lan }
+    if low == "ipv6" { .Ipv6 } else if low == "udp" { .Udp } else if low == "relay" { .Relay } else if low == "lan" { .Lan } else { .Unknown }
 }
 
 pub struct DeviceEntry {
@@ -59,8 +60,6 @@ pub struct DeviceEntry {
     card: str = ""
     check_code: str = ""
     path: PathKind
-    online: bool
-    latency_ms: u32
     os: str
 }
 
@@ -84,6 +83,9 @@ pub struct AliasEntry {
 }
 
 pub struct RouteEntry {
+    card: str = ""
+    kind: str = "machine"
+    https: bool = false
     domain: str
     virtual_ip: str
     ip_u32: u32
@@ -234,6 +236,7 @@ pub fn build_route_table(zone: str, devices: Vec<DeviceEntry>, aliases: Vec<Alia
         let _ = used_slots.insert(slot)
         let ip = slot_to_ipv4(slot)
         out.push(RouteEntry {
+            card: d.card.clone()
             domain: dom
             virtual_ip: format_ipv4(ip)
             ip_u32: ip
@@ -243,16 +246,21 @@ pub fn build_route_table(zone: str, devices: Vec<DeviceEntry>, aliases: Vec<Alia
         })
     }
     for a in aliases {
+        let path: PathKind = .Unknown
+        let trusted = false
+        for d in devices {
+            if d.host_label == a.device_host && d.card == a.target_card { trusted = true; path = d.path; break }
+        }
+        if !trusted || a.target_port == 0 { continue }
         let dom = qualified(a.label, zone)
         if dom.is_empty() || !seen_domains.insert(dom.clone()) { continue }
         let slot = resolve_slot(domain_slot(dom), used_slots)
         let _ = used_slots.insert(slot)
         let ip = slot_to_ipv4(slot)
-        let path: PathKind = .Lan
-        for d in devices {
-            if d.host_label == a.device_host { path = d.path; break }
-        }
         out.push(RouteEntry {
+            card: a.target_card.clone()
+            kind: "alias"
+            https: a.target_url.starts_with("https://")
             domain: dom
             virtual_ip: format_ipv4(ip)
             ip_u32: ip
@@ -269,7 +277,7 @@ pub fn build_route_table(zone: str, devices: Vec<DeviceEntry>, aliases: Vec<Alia
 pub fn serialize_routes_tsv(routes: Vec<RouteEntry>) -> str {
     let lines: Vec<str> = []
     for r in routes {
-        lines.push("${r.domain}\t${r.virtual_ip}\t${r.device_host}\t${r.target_port}\t${r.route_kind.wire()}")
+        lines.push("${r.domain}\t${r.virtual_ip}\t${r.device_host}\t${r.target_port}\t${r.route_kind.wire()}\t${r.card}\t${r.kind}")
     }
     std.text.join(lines, "\n")
 }
@@ -286,6 +294,8 @@ pub fn parse_routes_tsv(tsv: str) -> Vec<RouteEntry> {
         let .Some(ip) = parse_ipv4(cols[1]) else { continue }
         let port = (std.num.parse_u64(cols[3]) ?? 80).to_u16()
         out.push(RouteEntry {
+            card: cols.get_cloned(5) ?? ""
+            kind: cols.get_cloned(6) ?? "machine"
             domain
             virtual_ip: format_ipv4(ip)
             ip_u32: ip

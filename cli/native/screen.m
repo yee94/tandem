@@ -58,6 +58,7 @@ static void enqueue(const void *bytes, size_t count) {
 
 // Old viewers ignore the reserved H.264 byte and the JPEG application marker.
 static const uint8_t jpegExtension[] = {0xff,0xef,0,6,'T','D','R',1};
+static const uint8_t cursorExtension[] = {0xff,0xef,0,6,'T','D','C',1};
 
 static void frame(uint8_t type, const uint8_t *data, size_t len) {
     @synchronized (queue) {
@@ -73,10 +74,13 @@ static void frame(uint8_t type, const uint8_t *data, size_t len) {
         NSMutableData *item = [NSMutableData dataWithBytes:&type length:1];
         if (type == 1 && len+sizeof jpegExtension <= TANDEM_RD_MAX_JPEG_BYTES) {
             [item appendBytes:data length:2]; [item appendBytes:jpegExtension length:sizeof jpegExtension];
+            if (len+sizeof jpegExtension+sizeof cursorExtension <= TANDEM_RD_MAX_JPEG_BYTES)
+                [item appendBytes:cursorExtension length:sizeof cursorExtension];
             [item appendBytes:data+2 length:len-2];
         } else [item appendBytes:data length:len];
         if (type == 2) {
             ((uint8_t *)item.mutableBytes)[6] = 1;
+            ((uint8_t *)item.mutableBytes)[15] = 1;
             waitingKey = NO; needSync = false;
             if (!video.count) {
                 pendingSince = CACurrentMediaTime();

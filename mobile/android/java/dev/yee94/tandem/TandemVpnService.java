@@ -1,490 +1,221 @@
 package dev.yee94.tandem;
 
-import android.app.Notification;
-import android.app.NotificationChannel;
-import android.app.NotificationManager;
-import android.app.PendingIntent;
-import android.content.Context;
+import android.app.*;
 import android.content.Intent;
-import android.content.SharedPreferences;
-import android.content.pm.PackageManager;
-import android.net.VpnService;
-import android.os.Build;
-import android.os.ParcelFileDescriptor;
-import android.util.Log;
-import java.io.FileInputStream;
-import java.io.FileOutputStream;
-import java.io.IOException;
-import java.text.SimpleDateFormat;
-import java.util.Date;
-import java.util.HashMap;
-import java.util.Iterator;
-import java.util.Locale;
-import java.util.Map;
+import android.net.*;
+import android.os.*;
+import android.system.*;
+import java.io.*;
+import java.net.*;
+import java.util.*;
+import java.util.concurrent.*;
+import static dev.yee94.tandem.TandemAndroidBridge.*;
+import static dev.yee94.tandem.SplitDnsEngine.*;
 
-/**
- * Android Split-Tunnel VpnService for Tandem.
- *
- * Captures ONLY virtual CIDR 198.18.0.0/16 and answers root-zone DNS queries at
- * 198.18.0.1:53 via SplitDnsEngine. Public internet traffic is NEVER routed
- * through the VPN (no 0.0.0.0/0 default route).
- *
- * Targets pure Android framework API 28+ with zero external Gradle/AndroidX dependencies.
- */
+/** The packet thread exclusively owns the adapter and the TUN descriptor. */
 public final class TandemVpnService extends VpnService {
-    private static final String TAG = "TandemVpnService";
+    private final Handler main = new Handler(Looper.getMainLooper());
+    private Thread worker;
+    private static final String CHANNEL = "tandem_vpn_channel";
 
-    public static final String PREFS_NAME = "tandem_mobile_prefs";
-    public static final String KEY_ZONE = "tandem.zone";
-    public static final String KEY_MODE = "tandem.mode";
-    public static final String KEY_ROUTES = "tandem.routes";
-    public static final String KEY_STATUS = "tandem.status";
-    public static final String KEY_STATS = "tandem.stats";
-    public static final String KEY_LAST_LOG = "tandem.last_log";
-
-    public static final String ACTION_START = "dev.yee94.tandem.vpn.START";
-    public static final String ACTION_STOP = "dev.yee94.tandem.vpn.STOP";
-    public static final String ACTION_SYNC_ROUTES = "dev.yee94.tandem.vpn.SYNC_ROUTES";
-
-    public static final String EXTRA_ZONE = "zone";
-    public static final String EXTRA_MODE = "mode";
-    public static final String EXTRA_ROUTES = "routes";
-
-    private static final String NOTIFICATION_CHANNEL_ID = "tandem_vpn_channel";
-    private static final int NOTIFICATION_ID = 4091;
-    private static final int TUN_BUFFER_SIZE = 32768;
-    private static final long FLOW_IDLE_TIMEOUT_NS = 60_000_000_000L;
-    private static final long STATS_INTERVAL_NS = 1_000_000_000L;
-
-    private static volatile boolean runningFlag = false;
-
-    private final SplitDnsEngine engine = new SplitDnsEngine();
-    private final Object tunnelLock = new Object();
-
-    private volatile boolean active = false;
-    private ParcelFileDescriptor tunInterface;
-    private Thread readerThread;
-    private String currentZone = SplitDnsEngine.DEFAULT_ZONE;
-    private String currentMode = "split";
-
-    private long startTimeNs = 0L;
-    private long upTotalBytes = 0L;
-    private long downTotalBytes = 0L;
-    private long upBps = 0L;
-    private long downBps = 0L;
-    private int activeConnections = 0;
-
-    public static boolean isRunning() {
-        return runningFlag;
+    @Override public int onStartCommand(Intent intent, int flags, int id) {
+        try {
+            NotificationManager manager = getSystemService(NotificationManager.class);
+            manager.createNotificationChannel(new NotificationChannel(CHANNEL, "Tandem VPN", NotificationManager.IMPORTANCE_LOW));
+            PendingIntent stop = PendingIntent.getService(this, 1, new Intent(this, getClass()).setAction("stop"), PendingIntent.FLAG_IMMUTABLE);
+            startForeground(4091, new Notification.Builder(this, CHANNEL).setSmallIcon(android.R.drawable.ic_lock_lock)
+                    .setContentTitle("Tandem VPN").setContentText("*." + zone).setOngoing(true)
+                    .addAction(new Notification.Action.Builder(null, getString(android.R.string.cancel), stop).build()).build());
+            if (intent == null || "stop".equals(intent.getAction()) || !wanted) finish("stopped");
+            else if (!lease.valid()) finish("error:expired");
+            else {
+                if (worker != null) worker.interrupt();
+                String root = zone;
+                Builder b = new Builder().setSession("Tandem").setMtu(DEFAULT_MTU).setBlocking(false)
+                        .addAddress(VIRTUAL_INTERFACE_IP, VIRTUAL_PREFIX_LENGTH).addRoute(VIRTUAL_NETWORK, VIRTUAL_PREFIX_LENGTH)
+                        .addDnsServer(VIRTUAL_DNS_IP).addSearchDomain(root).allowFamily(OsConstants.AF_INET6)
+                        .addDisallowedApplication(getPackageName());
+                if (Build.VERSION.SDK_INT >= 29) b.setMetered(false);
+                ParcelFileDescriptor fd = b.establish();
+                if (fd == null) finish("error:vpn_permission_required");
+                else {
+                    worker = new Thread(() -> runTunnel(fd, root), "tandem-tun");
+                    worker.start();
+                }
+            }
+        } catch (Exception failure) { finish("error:vpn_start"); }
+        return START_NOT_STICKY;
     }
 
-    @Override
-    public void onCreate() {
-        super.onCreate();
-        ensureNotificationChannel();
-    }
-
-    @Override
-    public int onStartCommand(Intent intent, int flags, int startId) {
-        String action = intent != null ? intent.getAction() : ACTION_START;
-        if (ACTION_STOP.equals(action)) {
-            stopTunnel();
-            stopSelf();
-            return START_NOT_STICKY;
-        }
-        if (ACTION_SYNC_ROUTES.equals(action)) {
-            handleSyncRoutes(intent);
-            return active ? START_STICKY : START_NOT_STICKY;
-        }
-        handleStart(intent);
-        return active ? START_STICKY : START_NOT_STICKY;
-    }
-
-    @Override
-    public void onRevoke() {
-        Log.i(TAG, "VPN permission revoked by system");
-        stopTunnel();
+    private void finish(String status) {
+        if (worker != null) worker.interrupt();
+        worker = null;
+        state(status);
+        stopForeground(STOP_FOREGROUND_REMOVE);
         stopSelf();
-        super.onRevoke();
     }
-
-    @Override
-    public void onDestroy() {
-        stopTunnel();
+    @Override public void onRevoke() { main.post(() -> finish("error:vpn_revoked")); }
+    @Override public void onDestroy() {
+        if (worker != null) {
+            worker.interrupt();
+            worker = null;
+            if (wanted) state("stopped");
+        }
         super.onDestroy();
     }
 
-    private void handleStart(Intent intent) {
-        SharedPreferences prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
-        String zone = (intent != null && intent.hasExtra(EXTRA_ZONE))
-                ? intent.getStringExtra(EXTRA_ZONE)
-                : prefs.getString(KEY_ZONE, SplitDnsEngine.DEFAULT_ZONE);
-        String mode = (intent != null && intent.hasExtra(EXTRA_MODE))
-                ? intent.getStringExtra(EXTRA_MODE)
-                : prefs.getString(KEY_MODE, "split");
-        String routesTsv = (intent != null && intent.hasExtra(EXTRA_ROUTES))
-                ? intent.getStringExtra(EXTRA_ROUTES)
-                : prefs.getString(KEY_ROUTES, "");
-
-        zone = SplitDnsEngine.normalizeZone(zone);
-        mode = normalizeMode(mode);
-        if (routesTsv == null) {
-            routesTsv = "";
-        }
-
-        engine.updateConfig(zone, routesTsv);
-        prefs.edit()
-                .putString(KEY_ZONE, zone)
-                .putString(KEY_MODE, mode)
-                .putString(KEY_ROUTES, engine.serializeRoutes())
-                .putString(KEY_STATUS, "starting")
-                .apply();
-
-        synchronized (tunnelLock) {
-            if (active && currentZone.equals(zone) && tunInterface != null) {
-                currentMode = mode;
-                persistStatus("running");
-                updateForegroundNotification();
-                return;
-            }
-            teardownTunnelLocked();
-            currentZone = zone;
-            currentMode = mode;
-
-            ParcelFileDescriptor pfd = establishSplitTunnel();
-            if (pfd == null) {
-                Log.w(TAG, "VpnService.Builder.establish() returned null");
-                persistStatus("error:vpn_permission_required");
-                runningFlag = false;
-                stopSelf();
-                return;
-            }
-
-            tunInterface = pfd;
-            active = true;
-            runningFlag = true;
-            startTimeNs = System.nanoTime();
-            upTotalBytes = 0L;
-            downTotalBytes = 0L;
-            upBps = 0L;
-            downBps = 0L;
-            activeConnections = 0;
-
-            startForegroundSafe();
-            persistStatus("running");
-            persistStats(0L, 0L, 0L, 0L, 0L, 0);
-
-            final ParcelFileDescriptor fdRef = pfd;
-            readerThread = new Thread(() -> runPacketLoop(fdRef), "tandem-tun-reader");
-            readerThread.start();
-        }
-    }
-
-    private void handleSyncRoutes(Intent intent) {
-        SharedPreferences prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
-        String zone = (intent != null && intent.hasExtra(EXTRA_ZONE))
-                ? intent.getStringExtra(EXTRA_ZONE)
-                : prefs.getString(KEY_ZONE, currentZone);
-        String routesTsv = (intent != null && intent.hasExtra(EXTRA_ROUTES))
-                ? intent.getStringExtra(EXTRA_ROUTES)
-                : prefs.getString(KEY_ROUTES, "");
-
-        zone = SplitDnsEngine.normalizeZone(zone);
-        if (routesTsv == null) {
-            routesTsv = "";
-        }
-
-        boolean zoneChanged = !zone.equals(currentZone);
-        engine.updateConfig(zone, routesTsv);
-        prefs.edit()
-                .putString(KEY_ZONE, zone)
-                .putString(KEY_ROUTES, engine.serializeRoutes())
-                .apply();
-
-        synchronized (tunnelLock) {
-            if (!active) {
-                currentZone = zone;
-                return;
-            }
-            if (zoneChanged) {
-                // Search domain changed: re-establish split-tunnel builder cleanly.
-                Intent restart = new Intent(this, TandemVpnService.class);
-                restart.setAction(ACTION_START);
-                restart.putExtra(EXTRA_ZONE, zone);
-                restart.putExtra(EXTRA_MODE, currentMode);
-                restart.putExtra(EXTRA_ROUTES, engine.serializeRoutes());
-                handleStart(restart);
-            } else {
-                updateForegroundNotification();
-            }
-        }
-    }
-
-    private ParcelFileDescriptor establishSplitTunnel() {
-        SplitDnsEngine.SplitTunnelConfig config = engine.getSplitTunnelConfig();
-        Builder builder = new Builder();
-        builder.setSession("Tandem");
-        builder.setMtu(config.mtu);
-        builder.addAddress(config.interfaceAddress, config.prefixLength);
-        // Split-tunnel ONLY: route 198.18.0.0/16, NEVER 0.0.0.0/0.
-        builder.addRoute(config.routeNetwork, config.routePrefix);
-        builder.addDnsServer(config.dnsServer);
-        builder.addSearchDomain(config.searchDomain);
-
-        try {
-            builder.addDisallowedApplication(getPackageName());
-        } catch (PackageManager.NameNotFoundException ignored) {
-            // Package lookup should not fail for own app, ignore defensively.
-        }
-
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            builder.setMetered(false);
-        }
-
-        return builder.establish();
-    }
-
-    private void runPacketLoop(ParcelFileDescriptor pfd) {
-        byte[] buffer = new byte[TUN_BUFFER_SIZE];
-        Map<Long, Long> activeFlows = new HashMap<>();
-
-        long lastStatsNs = System.nanoTime();
-        long windowUpBytes = 0L;
-        long windowDownBytes = 0L;
-
-        try (FileInputStream in = new FileInputStream(pfd.getFileDescriptor());
-             FileOutputStream out = new FileOutputStream(pfd.getFileDescriptor())) {
-
-            while (active) {
-                int len = in.read(buffer);
-                if (len < 0) {
-                    break;
+    private void runTunnel(ParcelFileDescriptor descriptor, String root) {
+        Thread self = Thread.currentThread();
+        long tun = 0;
+        ThreadPoolExecutor dns = new ThreadPoolExecutor(4, 4, 0, TimeUnit.SECONDS,
+                new ArrayBlockingQueue<>(64), new ThreadPoolExecutor.DiscardPolicy());
+        ArrayBlockingQueue<byte[]> replies = new ArrayBlockingQueue<>(128);
+        SplitDnsEngine engine = new SplitDnsEngine(root);
+        try (ParcelFileDescriptor owned = descriptor) {
+            tun = create();
+            if (tun == 0) throw new IOException();
+            FileDescriptor fd = owned.getFileDescriptor();
+            StructPollfd poll = new StructPollfd();
+            poll.fd = fd;
+            poll.events = (short) OsConstants.POLLIN;
+            StructPollfd[] watches = {poll};
+            byte[] packet = new byte[65535];
+            long start = SystemClock.elapsedRealtime(), last = start, up = 0, down = 0, prevUp = 0, prevDown = 0;
+            Lease current = null;
+            String table = null;
+            while (!self.isInterrupted()) {
+                Lease next = lease;
+                String tsv = routes;
+                if (!next.valid()) break;
+                if (current != next || table != tsv) {
+                    if (table != tsv) engine.setRoutesTsv(tsv);
+                    configure(tun, next.config, tsv, next.expires);
+                    if (current == null) main.post(() -> { if (worker == self && wanted) state("running"); });
+                    current = next;
+                    table = tsv;
                 }
-                if (len == 0) {
-                    continue;
-                }
-
-                upTotalBytes += len;
-                windowUpBytes += len;
-
-                long nowNs = System.nanoTime();
-
-                if (len >= 20 && ((buffer[0] >>> 4) & 0x0F) == 4) {
-                    int ihl = (buffer[0] & 0x0F) * 4;
-                    int proto = buffer[9] & 0xFF;
-                    int dstIp = SplitDnsEngine.readU32BE(buffer, 16);
-
-                    if (proto == 17 && dstIp == SplitDnsEngine.VIRTUAL_DNS_IP_INT && len >= ihl + 8) {
-                        int dstPort = SplitDnsEngine.readU16BE(buffer, ihl + 2);
-                        if (dstPort == SplitDnsEngine.DNS_PORT) {
-                            byte[] dnsReply = engine.handleIPv4DnsPacket(buffer, len);
-                            if (dnsReply != null) {
-                                out.write(dnsReply);
-                                downTotalBytes += dnsReply.length;
-                                windowDownBytes += dnsReply.length;
-                                recordDnsLog(buffer, ihl, len);
-                            }
-                        }
-                    } else if (SplitDnsEngine.isVirtualIpv4(dstIp) && len >= ihl + 4) {
-                        SplitDnsEngine.RouteEntry route = engine.lookupRouteByIp(dstIp);
-                        if (route != null) {
-                            int srcPort = SplitDnsEngine.readU16BE(buffer, ihl);
-                            int dstPort = SplitDnsEngine.readU16BE(buffer, ihl + 2);
-                            long flowKey = (((long) dstIp & 0xFFFFFFFFL) << 32)
-                                    | (((long) srcPort & 0xFFFFL) << 16)
-                                    | ((long) dstPort & 0xFFFFL);
-                            activeFlows.put(flowKey, nowNs);
-                        }
+                int ready = Os.poll(watches, 10);
+                if (self.isInterrupted()) break;
+                if (ready > 0) {
+                    if ((poll.revents & OsConstants.POLLIN) == 0) throw new IOException();
+                    int n = Os.read(fd, packet, 0, packet.length);
+                    if (n <= 0) throw new IOException();
+                    up += n;
+                    if (n >= 20 && packet[9] == 6) input(tun, packet, n);
+                    else {
+                        byte[] reply = engine.handleIPv4DnsPacket(packet, n);
+                        if (reply != null && (reply[31] & 15) == RCODE_REFUSED) {
+                            int offset = (packet[0] & 15) * 4 + 8;
+                            byte[] query = Arrays.copyOfRange(packet, offset, offset + readU16BE(packet, offset - 4) - 8);
+                            if (!engine.isInRootZone(extractDnsQueryName(query)))
+                                dns.execute(() -> replies.offer(resolve(query, reply)));
+                        } else if (reply != null) replies.offer(reply);
                     }
                 }
-
-                long elapsedNs = nowNs - lastStatsNs;
-                if (elapsedNs >= STATS_INTERVAL_NS) {
-                    pruneIdleFlows(activeFlows, nowNs);
-                    double seconds = elapsedNs / 1_000_000_000.0;
-                    upBps = (long) (windowUpBytes / seconds);
-                    downBps = (long) (windowDownBytes / seconds);
-                    activeConnections = activeFlows.size();
-                    long uptimeSec = Math.max(0L, (nowNs - startTimeNs) / 1_000_000_000L);
-                    persistStats(upBps, downBps, upTotalBytes, downTotalBytes, uptimeSec, activeConnections);
-                    windowUpBytes = 0L;
-                    windowDownBytes = 0L;
-                    lastStatsNs = nowNs;
+                for (byte[] p; (p = replies.poll()) != null;) down += write(fd, p, p.length);
+                for (int i = 0; i < 128; i++) {
+                    int n = output(tun, packet);
+                    if (n <= 0) break;
+                    down += write(fd, packet, n);
+                }
+                long now = SystemClock.elapsedRealtime(), ms = now - last;
+                if (ms >= 1000) {
+                    String value = (up-prevUp)*1000/ms + "\t" + (down-prevDown)*1000/ms + "\t" + up + "\t" + down
+                            + "\t" + (now-start)/1000 + "\t" + count(tun);
+                    main.post(() -> { if (worker == self && wanted) stats(value); });
+                    last = now; prevUp = up; prevDown = down;
                 }
             }
-        } catch (IOException e) {
-            if (active) {
-                Log.w(TAG, "TUN packet loop stopped with IO error: " + e.getMessage());
-                persistStatus("error:" + (e.getMessage() == null ? "io_error" : e.getMessage()));
-            }
+        } catch (Exception | LinkageError failure) {
+            // Surface a fixed error code only. Transport data must never reach logs.
         } finally {
-            long uptimeSec = startTimeNs > 0L ? Math.max(0L, (System.nanoTime() - startTimeNs) / 1_000_000_000L) : 0L;
-            persistStats(0L, 0L, upTotalBytes, downTotalBytes, uptimeSec, 0);
+            dns.shutdownNow();
+            if (tun != 0) destroy(tun);
+            main.post(() -> { if (worker == self) finish(lease.valid() ? "error:vpn_io" : "error:expired"); });
         }
     }
 
-    private void recordDnsLog(byte[] packet, int ihl, int len) {
-        int udpLen = SplitDnsEngine.readU16BE(packet, ihl + 4);
-        if (udpLen < 8 || ihl + udpLen > len) {
-            return;
-        }
-        int dnsLen = udpLen - 8;
-        byte[] dnsPayload = new byte[dnsLen];
-        System.arraycopy(packet, ihl + 8, dnsPayload, 0, dnsLen);
-        String domain = SplitDnsEngine.extractDnsQueryName(dnsPayload);
-        if (domain == null) {
-            return;
-        }
-        SplitDnsEngine.RouteEntry route = engine.lookupRouteByDomain(domain);
-        String timestamp = new SimpleDateFormat("HH:mm:ss", Locale.US).format(new Date());
-        String detail = route != null
-                ? (route.routeKind + "\t" + route.virtualIpString + ":" + route.targetPort)
-                : "dns\tmiss";
-        getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                .edit()
-                .putString(KEY_LAST_LOG, timestamp + "\t" + domain + "\t" + detail)
-                .apply();
-    }
-
-    private static void pruneIdleFlows(Map<Long, Long> flows, long nowNs) {
-        Iterator<Map.Entry<Long, Long>> it = flows.entrySet().iterator();
-        while (it.hasNext()) {
-            if (nowNs - it.next().getValue() > FLOW_IDLE_TIMEOUT_NS) {
-                it.remove();
-            }
+    private static int write(FileDescriptor fd, byte[] p, int n) throws Exception {
+        try { return Os.write(fd, p, 0, n); }
+        catch (ErrnoException e) {
+            if (e.errno == OsConstants.EAGAIN) return 0;
+            throw e;
         }
     }
 
-    private void stopTunnel() {
-        synchronized (tunnelLock) {
-            teardownTunnelLocked();
-            runningFlag = false;
-            persistStatus("stopped");
-            long uptimeSec = startTimeNs > 0L ? Math.max(0L, (System.nanoTime() - startTimeNs) / 1_000_000_000L) : 0L;
-            persistStats(0L, 0L, upTotalBytes, downTotalBytes, uptimeSec, 0);
-            try {
-                stopForeground(STOP_FOREGROUND_REMOVE);
-            } catch (RuntimeException ignored) {
-                // Ignore if service was not started in foreground.
-            }
-        }
-    }
-
-    private void teardownTunnelLocked() {
-        active = false;
-        ParcelFileDescriptor pfd = tunInterface;
-        tunInterface = null;
-        if (pfd != null) {
-            try {
-                pfd.close();
-            } catch (IOException ignored) {
-                // Closing TUN fd unblocks reader thread.
-            }
-        }
-        Thread worker = readerThread;
-        readerThread = null;
-        if (worker != null && worker != Thread.currentThread()) {
-            worker.interrupt();
-            try {
-                worker.join(500);
-            } catch (InterruptedException ignored) {
-                Thread.currentThread().interrupt();
-            }
-        }
-    }
-
-    private void ensureNotificationChannel() {
-        NotificationManager manager = getSystemService(NotificationManager.class);
-        if (manager == null) {
-            return;
-        }
-        NotificationChannel channel = new NotificationChannel(
-                NOTIFICATION_CHANNEL_ID,
-                "Tandem Split Tunnel",
-                NotificationManager.IMPORTANCE_LOW);
-        channel.setDescription("Tandem private domain split-tunnel VPN status");
-        channel.setShowBadge(false);
-        manager.createNotificationChannel(channel);
-    }
-
-    private Notification buildNotification() {
-        Intent stopIntent = new Intent(this, TandemVpnService.class);
-        stopIntent.setAction(ACTION_STOP);
-        PendingIntent stopPending = PendingIntent.getService(
-                this,
-                1,
-                stopIntent,
-                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
-
-        int routeCount = engine.getRoutes().size();
-        String text = "*." + currentZone + " · " + routeCount + " routes (" + currentMode + ")";
-
-        Notification.Builder builder = new Notification.Builder(this, NOTIFICATION_CHANNEL_ID)
-                .setSmallIcon(android.R.drawable.ic_lock_lock)
-                .setContentTitle("Tandem Split Tunnel")
-                .setContentText(text)
-                .setOngoing(true)
-                .addAction(new Notification.Action.Builder(
-                        null,
-                        "Stop",
-                        stopPending).build());
-
-        return builder.build();
-    }
-
-    private void startForegroundSafe() {
+    // The app UID is excluded from the VPN. Bind explicitly as well to prevent recursion.
+    private byte[] resolve(byte[] query, byte[] fallback) {
         try {
-            startForeground(NOTIFICATION_ID, buildNotification());
-        } catch (RuntimeException e) {
-            Log.w(TAG, "Unable to enter foreground notification state: " + e.getMessage());
-        }
-    }
-
-    private void updateForegroundNotification() {
-        NotificationManager manager = getSystemService(NotificationManager.class);
-        if (manager != null) {
-            try {
-                manager.notify(NOTIFICATION_ID, buildNotification());
-            } catch (RuntimeException ignored) {
-                // Notification permission may not be granted on API 33+.
+            ConnectivityManager cm = getSystemService(ConnectivityManager.class);
+            Network net = cm.getActiveNetwork();
+            NetworkCapabilities caps = cm.getNetworkCapabilities(net);
+            if (caps == null || !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)) throw new IOException();
+            byte[] answer;
+            if (Build.VERSION.SDK_INT >= 29) {
+                CompletableFuture<byte[]> result = new CompletableFuture<>();
+                CancellationSignal cancel = new CancellationSignal();
+                try {
+                    DnsResolver.getInstance().rawQuery(net, query, 0, Runnable::run, cancel, new DnsResolver.Callback<byte[]>() {
+                        public void onAnswer(byte[] bytes, int rcode) { result.complete(bytes); }
+                        public void onError(DnsResolver.DnsException error) { result.completeExceptionally(error); }
+                    });
+                    answer = result.get(4, TimeUnit.SECONDS);
+                } finally { cancel.cancel(); }
+            } else {
+                LinkProperties link = cm.getLinkProperties(net);
+                if (link == null) throw new IOException();
+                if (link.isPrivateDnsActive()) {
+                    String host = extractDnsQueryName(query);
+                    InetAddress[] addresses;
+                    try { addresses = net.getAllByName(host); }
+                    catch (UnknownHostException missing) { addresses = new InetAddress[0]; }
+                    answer = addressReply(Arrays.copyOfRange(fallback,28,fallback.length), addresses);
+                } else try (DatagramSocket socket = new DatagramSocket()) {
+                    if (!protect(socket)) throw new IOException();
+                    net.bindSocket(socket);
+                    socket.connect(link.getDnsServers().get(0), 53);
+                    socket.setSoTimeout(3000);
+                    socket.send(new DatagramPacket(query, query.length));
+                    DatagramPacket response = new DatagramPacket(new byte[65535], 65535);
+                    socket.receive(response);
+                    answer = Arrays.copyOf(response.getData(), response.getLength());
+                    if (readU16BE(answer, 0) != readU16BE(query, 0)) throw new IOException();
+                }
             }
+            if (answer.length < 12 || answer.length > 65507 || (answer[2] & 128) == 0
+                    || !extractDnsQueryName(query).equals(extractDnsQueryName(answer))) throw new IOException();
+            answer[0] = query[0]; answer[1] = query[1];
+            return wrapDnsReply(readU32BE(fallback, 16), readU16BE(fallback, 22), answer);
+        } catch (Exception failure) {
+            byte[] error = Arrays.copyOfRange(fallback, 28, fallback.length);
+            error[2] &= ~4; error[3] = (byte)0x82;
+            return wrapDnsReply(readU32BE(fallback, 16), readU16BE(fallback, 22), error);
         }
     }
 
-    private void persistStatus(String status) {
-        getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                .edit()
-                .putString(KEY_STATUS, status)
-                .apply();
-    }
-
-    private void persistStats(
-            long currentUpBps,
-            long currentDownBps,
-            long totalUp,
-            long totalDown,
-            long uptimeSec,
-            int activeConns) {
-        String encoded = currentUpBps + "\t"
-                + currentDownBps + "\t"
-                + totalUp + "\t"
-                + totalDown + "\t"
-                + uptimeSec + "\t"
-                + activeConns;
-        getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                .edit()
-                .putString(KEY_STATS, encoded)
-                .apply();
-    }
-
-    private static String normalizeMode(String mode) {
-        if (mode == null) {
-            return "split";
+    // API 28 has no rawQuery. Preserve Private DNS for A/AAAA via the network resolver.
+    static byte[] addressReply(byte[] question, InetAddress[] addresses) throws IOException {
+        int type = readU16BE(question, question.length-4);
+        if (type != DNS_TYPE_A && type != DNS_TYPE_AAAA) throw new IOException();
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        DataOutputStream out = new DataOutputStream(bytes);
+        question[2] &= ~4;
+        question[3] = (byte)(addresses.length == 0 ? 0x83 : 0x80);
+        out.write(question);
+        int count = 0;
+        for (InetAddress address : addresses) {
+            byte[] raw = address.getAddress();
+            if (raw.length != (type == DNS_TYPE_A ? 4 : 16)) continue;
+            out.writeShort(0xc00c);
+            out.writeShort(type);
+            out.writeShort(DNS_CLASS_IN);
+            out.writeInt(30);
+            out.writeShort(raw.length);
+            out.write(raw);
+            if (++count == 32) break;
         }
-        String trimmed = mode.trim().toLowerCase(Locale.ROOT);
-        if ("direct".equals(trimmed) || "relay".equals(trimmed) || "split".equals(trimmed)) {
-            return trimmed;
-        }
-        return "split";
+        byte[] reply = bytes.toByteArray();
+        writeU16BE(reply,6,count);
+        return reply;
     }
 }

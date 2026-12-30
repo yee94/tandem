@@ -59,7 +59,7 @@ public final class TandemUpdaterBridge {
         if (channel != null && "beta".equalsIgnoreCase(channel.trim())) {
             return RELEASES_BASE + "/download/mobile-beta-latest/mobile-manifest.tsv";
         }
-        return RELEASES_BASE + "/latest/download/mobile-manifest.tsv";
+        return RELEASES_BASE + "/download/mobile-stable-latest/mobile-manifest.tsv";
     }
 
     public static boolean isValidHttpsUrl(String url) {
@@ -267,16 +267,6 @@ public final class TandemUpdaterBridge {
     public static Intent buildInstallPermissionIntent(Context context) {
         return new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:" + context.getPackageName()))
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-    }
-
-    /**
-     * Opens the verified APK via system installer or falls back to the HTTPS release URL.
-     */
-    public static void openFallbackDownload(Context context, String httpsUrl) {
-        if (context == null || !isValidHttpsUrl(httpsUrl)) return;
-        Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(httpsUrl));
-        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-        context.startActivity(intent);
     }
 
     private static String toLowerHex(byte[] bytes) {

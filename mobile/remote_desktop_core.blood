@@ -1118,16 +1118,16 @@ pub struct RdSession {
     pub open: bool = false
     pub phase: RdPhase = .Idle
     pub error_code: str = ""
-    pub peer_id: u64 = 0
+    pub peer_card: str = ""
+    pub deadline_ms: u64 = 0
     pub peer_name: str = ""
     pub peer_host: str = ""
-    pub peer_os: str = "macOS"
-    pub path: PathKind = .Lan
+    pub peer_os: str = ""
     pub codec: RdCodec = .H264
     pub virtual_display: bool = true
-    pub fps: u32 = 60
-    pub rtt_ms: u32 = 12
-    pub bitrate_kbps: u32 = 4200
+    pub fps: u32 = 0
+    pub rtt_ms: u32 = 0
+    pub bitrate_kbps: u32 = 0
     pub video_active: bool = false
     pub owner: str = ""
 
@@ -1156,14 +1156,11 @@ pub struct RdSession {
     pub decoder: RdDecoder = RdDecoder {}
     pub clock_ms: u64 = 0
 
-    // Live interactive feedback telemetry (also rendered on the canvas preview)
-    pub last_action: str = ""
+    // Local click feedback
     pub ripple_x: f32 = 0.5
     pub ripple_y: f32 = 0.5
     pub ripple_right: bool = false
     pub ripple_ticks: u32 = 0
-    pub scroll_offset_y: f32 = 0.0
-    pub packets_sent: u64 = 0
 }
 
 pub fn RdSession.host_is_windows(r: RdSession) -> bool {
@@ -1185,10 +1182,12 @@ pub fn RdSession.sync_viewport(mut r: RdSession, platform: vein.Platform, raw_w:
 
     r.device_kind = dev
     r.viewport = vp
-    r.gesture.view_w = vw
-    r.gesture.view_h = vh
-    r.gesture.remote_w = vp.width.to_f32()
-    r.gesture.remote_h = vp.height.to_f32()
+    r.gesture.view_w = raw_w
+    r.gesture.view_h = raw_h
+    if !r.video_active {
+        r.gesture.remote_w = vp.width.to_f32()
+        r.gesture.remote_h = vp.height.to_f32()
+    }
 
     if key == r.last_resize_key {
         return false

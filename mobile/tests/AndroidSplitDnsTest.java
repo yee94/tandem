@@ -155,6 +155,12 @@ public final class AndroidSplitDnsTest {
         List<RouteEntry> reparsed = SplitDnsEngine.parseRoutesTsv(serialized);
         assertEqualsInt(3, reparsed.size(), "Round-trip reparsed route count mismatch");
         assertEquals(serialized, SplitDnsEngine.serializeRoutesTsv(reparsed), "Round-trip TSV must be canonical");
+        String full = "macbook.tandem\t" + macIp + "\tmacbook\t80\tlan\tcard1\tmachine\n"
+                + "ai.tandem\t" + aiIp + "\tmacbook\t8080\tdirect\tcard1\talias";
+        engine.setRoutesTsv(full);
+        assertEquals(full, engine.serializeRoutes(), "native route table must retain all seven fields");
+        assertEquals("card1", engine.lookupRouteByDomain("ai.tandem").card, "peer card");
+        assertEquals("machine", engine.lookupRouteByDomain("macbook.tandem").kind, "machine route");
     }
 
     private static void testIPv4UdpDnsRoundTrip() {
@@ -220,6 +226,12 @@ public final class AndroidSplitDnsTest {
         byte[] refusedDns = extractDnsPayload(refusedReply);
         assertEqualsInt(SplitDnsEngine.RCODE_REFUSED, refusedDns[3] & 0x0F, "Out-of-zone domain must return REFUSED");
         assertEqualsInt(0, SplitDnsEngine.readU16BE(refusedDns, 6), "REFUSED must have 0 answers");
+        refusedDns[3] = (byte)0x80;
+        byte[] forwarded = SplitDnsEngine.wrapDnsReply(clientIp, clientPort, refusedDns);
+        verifyIPv4UdpHeaders(forwarded, dnsIp, clientIp, 53, clientPort);
+        assertTrue(Arrays.equals(refusedDns, extractDnsPayload(forwarded)), "forwarded DNS bytes");
+        refusedQuery[6] = 0x20;
+        assertTrue(engine.handleIPv4DnsPacket(refusedQuery) == null, "do not forward fragments");
 
         // 5. Non-DNS packet (wrong destination IP or wrong port) -> ignored (null)
         byte[] wrongDstIp = buildIPv4UdpPacket(clientIp, SplitDnsEngine.parseIpv4("8.8.8.8"), clientPort, 53,

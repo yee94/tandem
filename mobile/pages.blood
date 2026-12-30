@@ -30,6 +30,7 @@ priv fn page_heading(mut v: vein.View<Msg>, pal: Palette, title: str, right_key:
 
 priv fn path_badge_colors(path: PathKind, pal: Palette) -> (vein.Color, vein.Color) {
     match path {
+        .Unknown => (pal.idle_fill, pal.idle_fg)
         .Lan => (pal.ok_fill, pal.ok_fg)
         .Ipv6 => (pal.accent_soft, pal.accent)
         .Udp => (pal.accent_soft, pal.accent)
@@ -184,7 +185,7 @@ pub fn devices_page(s: State, pal: Palette, mut v: vein.View<Msg>) {
                     v.row("top", vein.Style { w: .Fill, justify: .Between, align: .Center }) { mut v =>
                         v.col("meta", vein.Style { w: .Fill, gap: 2.0 }) { mut v =>
                             v.text(p.name, vein.Style { font: vein.font(15.0, 700), fg: pal.text })
-                            v.text("${p.os} · ${p.fingerprint}", vein.Style { font: vein.Font { size: 11.0, weight: 500, mono: true }, fg: pal.muted })
+                            v.text(p.fingerprint, vein.Style { font: vein.Font { size: 11.0, weight: 500, mono: true }, fg: pal.muted })
                         }
                     }
                     v.row("btns", vein.Style { w: .Fill, gap: 8.0 }) { mut v =>
@@ -197,7 +198,7 @@ pub fn devices_page(s: State, pal: Palette, mut v: vein.View<Msg>) {
                             radius: 14.0
                         }) { mut v =>
                             smooth_card(mut v, 14.0)
-                            v.on_press(.ApprovePending(p.id))
+                            v.on_press(.ApprovePending(p.card.clone()))
                             v.access(tr(s.lang, "允许加入", "Approve"), vein.Access { role: .Button })
                             v.text(tr(s.lang, "允许", "Approve"), vein.Style { font: vein.font(13.0, 700), fg: pal.accent_fg })
                         }
@@ -210,7 +211,7 @@ pub fn devices_page(s: State, pal: Palette, mut v: vein.View<Msg>) {
                             radius: 14.0
                         }) { mut v =>
                             smooth_card(mut v, 14.0)
-                            v.on_press(.RejectPending(p.id))
+                            v.on_press(.RejectPending(p.card.clone()))
                             v.access(tr(s.lang, "拒绝加入", "Reject"), vein.Access { role: .Button })
                             v.text(tr(s.lang, "拒绝", "Reject"), vein.Style { font: vein.font(13.0, 700), fg: pal.danger_fg })
                         }
@@ -255,8 +256,8 @@ pub fn devices_page(s: State, pal: Palette, mut v: vein.View<Msg>) {
 
         for d in s.devices {
             let fqdn = qualified(d.host_label, s.zone)
-            let vip = domain_ip_str(fqdn)
-            let (badge_fill, badge_fg) = path_badge_colors(d.path, pal)
+            let vip = ""
+            for route in s.routes { if route.domain == fqdn { vip = route.virtual_ip.clone(); break } }
             let icon_name = if d.os == "macOS" { "laptopcomputer" } else if d.os == "iOS" || d.os == "iPadOS" { "iphone" } else { "server.rack" }
 
             v.row("dev-${d.id}", vein.Style {
@@ -283,30 +284,12 @@ pub fn devices_page(s: State, pal: Palette, mut v: vein.View<Msg>) {
                 v.col("meta", vein.Style { w: .Fill, gap: 3.0 }) { mut v =>
                     v.row("top", vein.Style { w: .Fill, justify: .Between, align: .Center }) { mut v =>
                         v.text(d.name, vein.Style { font: vein.font(15.0, 700), fg: pal.text, lines: 1 })
-                        v.text(
-                            if !d.online {
-                                tr(s.lang, "离线", "Offline")
-                            } else if d.latency_ms > 0 {
-                                "${d.latency_ms} ms"
-                            } else if !d.check_code.is_empty() {
-                                "#${d.check_code[0..6]}"
-                            } else {
-                                tr(s.lang, "已授权", "Trusted")
-                            }
-                            vein.Style { font: vein.Font { size: 12.0, weight: 600, mono: true }, fg: if d.online { pal.ok_fg } else { pal.tertiary } }
-                        )
+                        v.text(short_fp(card_pk(d.card)), vein.Style { font: vein.font(11.0, 500), fg: pal.muted })
                     }
                     v.text("$fqdn · $vip", vein.Style { font: vein.Font { size: 11.0, weight: 500, mono: true }, fg: pal.muted, lines: 1 })
                     v.row("tags", vein.Style { w: .Fill, justify: .Between, align: .Center }) { mut v =>
-                        v.row("pills", vein.Style { gap: 6.0, align: .Center }) { mut v =>
-                            v.row("path-pill", vein.Style { pad: vein.xy(8.0, 2.0), bg: badge_fill, radius: 8.0 }) { mut v =>
-                                v.text(d.path.label(s.lang), vein.Style { font: vein.font(11.0, 600), fg: badge_fg, lines: 1 })
-                            }
-                            v.row("state-pill", vein.Style { pad: vein.xy(8.0, 2.0), bg: if d.online { pal.ok_fill } else { pal.idle_fill }, radius: 8.0 }) { mut v =>
-                                v.text(if d.online { tr(s.lang, "已信任", "Trusted") } else { tr(s.lang, "离线", "Offline") }, vein.Style { font: vein.font(11.0, 600), fg: if d.online { pal.ok_fg } else { pal.idle_fg }, lines: 1 })
-                            }
-                        }
-                        if d.online {
+                        v.text(tr(s.lang, "已信任", "Trusted"), vein.Style { font: vein.font(11.0, 600), fg: pal.ok_fg })
+                        if !d.card.is_empty() {
                             v.row("dev-rd-${d.id}", vein.Style {
                                 pad: vein.xy(10.0, 5.0)
                                 gap: 5.0
@@ -315,7 +298,7 @@ pub fn devices_page(s: State, pal: Palette, mut v: vein.View<Msg>) {
                                 radius: 11.0
                             }) { mut v =>
                                 smooth_card(mut v, 11.0)
-                                v.on_press(.OpenRemoteDesktop(d.id))
+                                v.on_press(.OpenRemoteDesktop(d.card.clone()))
                                 v.states(vein.States { pressed: vein.Look { scale: 0.94, opacity: 0.86 }, fade: 0.1 })
                                 v.access(tr(s.lang, "远程桌面 ${d.name}", "Remote desktop ${d.name}"), vein.Access { role: .Button })
                                 v.icon("display", vein.Style { font: vein.font(11.5, 700), fg: pal.accent_fg })
@@ -478,7 +461,7 @@ pub fn domains_page(s: State, pal: Palette, mut v: vein.View<Msg>) {
                 smooth_card(mut v, 18.0)
                 v.col("meta", vein.Style { w: .Fill, gap: 2.0 }) { mut v =>
                     v.text(r.domain, vein.Style { font: vein.font(14.0, 700), fg: pal.text, lines: 1 })
-                    v.text("${r.virtual_ip} -> ${r.device_host}:${r.target_port}", vein.Style {
+                    v.text(if r.kind == "machine" { r.virtual_ip.clone() } else { "${r.virtual_ip} → ${r.device_host}:${r.target_port}" }, vein.Style {
                         font: vein.Font { size: 11.0, weight: 500, mono: true }
                         fg: pal.muted
                         lines: 1
@@ -556,7 +539,7 @@ priv fn dns_tester_card(s: State, pal: Palette, mut v: vein.View<Msg>) {
         }
         styled_field(
             mut v, pal, "dns-query-box", "dns-query-input"
-            "magnifyingglass", "", "", s.dns_query, "macbook.${s.zone}"
+            "magnifyingglass", "", "", s.dns_query, "${s.auth.hostname}.${s.zone}"
             20.0, .Fill, true, .Url, .Search
         ) { move t => .EditDnsQuery(move t) }
         v.col("dns-result", vein.Style {
@@ -786,7 +769,7 @@ pub fn tools_page(s: State, pal: Palette, mut v: vein.View<Msg>) {
             .Checking => tr(s.lang, "正在检查最新发行版…", "Checking for updates…")
             .UpToDate => tr(s.lang, "当前已是最新版本 (v${s.updater.current_version})", "Up to date (v${s.updater.current_version})")
             .Available => tr(s.lang, "发现新版本 v${s.updater.offer.version} (build ${s.updater.offer.build})", "Update available: v${s.updater.offer.version} (build ${s.updater.offer.build})")
-            .Downloading => tr(s.lang, "正在下载安装包 (${s.updater.progress_pct}%)…", "Downloading update (${s.updater.progress_pct}%)…")
+            .Downloading => tr(s.lang, "正在下载并校验安装包…", "Downloading and verifying the update…")
             .ReadyToInstall => tr(s.lang, "校验通过，准备安装", "Verified and ready to install")
             .Failed => if s.updater.error.len() > 0 { s.updater.error } else { tr(s.lang, "检查更新失败，请稍后重试", "Update check failed") }
             .Idle => tr(s.lang, "当前版本 v${s.updater.current_version}", "Current v${s.updater.current_version}")

@@ -25,7 +25,7 @@ This document defines the shared architecture, wire formats, deterministic algor
     Vein.answer("tunnel.open_web") { text in ... }
 }
 // Push events back to Blood `system.on_host`:
-Vein.tell("tunnel.state", "running\tsim")
+Vein.tell("tunnel.state", "running\tne")
 Vein.tell("tunnel.stats", "1200\t4800\t12000\t48000\t5\t2")
 Vein.tell("tunnel.log", "23:11:02\tmacbook.tandem\tlan\t198.18.42.19:80")
 ```
@@ -76,14 +76,15 @@ All three layers MUST implement the exact same deterministic virtual IP mapping 
 Shared settings keys (via Vein `system.set_shared` / App Group `UserDefaults(suiteName: "group.dev.yee94.tandem.mobile")` / Android SharedPreferences):
 - `tandem.zone`: root domain suffix, e.g. `"tandem"`
 - `tandem.mode`: routing mode, `"split"` | `"direct"` | `"relay"`
-- `tandem.routes`: newline-separated TSV records: `<domain>\t<virtual_ip>\t<device_host>\t<target_port>\t<route_kind>`
+- `tandem.routes`: newline-separated TSV records: `<domain>\t<virtual_ip>\t<device_host>\t<target_port>\t<path>\t<peer_card>\t<kind>`. Machine routes preserve the requested TCP port. Alias routes select a configured loopback port. The native adapter forwards raw IPv4 TCP over authenticated `host-v1` streams.
   - Example: `macbook.tandem\t198.18.42.19\tmacbook\t80\tlan`
 - `tandem.account`: current account display / relay endpoint summary (no private keys in plain text)
 - `tandem.status`: `"stopped"` | `"starting"` | `"running"` | `"error:<msg>"`
 - `tandem.stats`: tab-separated `"<up_bps>\t<down_bps>\t<up_total>\t<down_total>\t<uptime_sec>\t<active_conns>"`
 
 Swift `Vein.answer(name)` actions called by Blood via `system.ask_swift`:
-- `"tunnel.start"`: payload = `"<zone>\t<mode>"` -> starts `NETunnelProviderManager` (or simulator split-tunnel runtime when NetworkExtension is unavailable on simulator); replies `"ok:<backend>"` (e.g. `"ok:ne"` or `"ok:sim"`) or throws error.
+- `"transport.config"`: the first line contains expiry in Unix seconds, authority URL and verified inbox digest separated by tabs. The remaining private configuration follows `native/td_mobile.h` and stays in memory. An empty payload revokes all channels. The VPN can renew a 45-second lease using a fresh signed inbox challenge only while the verified directory remains unchanged.
+- `"tunnel.start"`: payload = `"<zone>\t<mode>"`. Return `"ok:ne"` or `"ok:android"` only after the system tunnel starts. Unsupported hosts return an error.
 - `"tunnel.stop"`: payload = `""` -> stops tunnel; replies `"ok"`.
 - `"tunnel.status"`: payload = `""` -> replies `"<status>\t<backend>\t<uptime_sec>\t<up_bps>\t<down_bps>\t<up_total>\t<down_total>"`.
 - `"tunnel.sync"`: payload = routes TSV -> persists to App Group and notifies extension; replies `"ok:<count>"`.
@@ -136,6 +137,7 @@ Swift -> Blood push events via `Vein.tell(name, text)` (received by `system.on_h
   - Must NOT touch `*.blood`, `mobile/vein.conf`, `mobile/swift/`, `mobile/extensions/`, or `mobile/ios.entitlements`.
 
 ## 6. Remote Desktop Contract (`screen-v1`, Yuri-Aligned)
+- `rd.open` ends with the verified peer card in column nine. Each `rd.event` starts with the session owner and a tab. Only a decoded `video` event for that owner enters the live state. Send cursor mode only after the host advertises support.
 - **Adaptive Virtual Display Viewport** (byte-identical across Blood `transport/screen.blood` & `mobile/remote_desktop_core.blood`, Swift `TandemRdWire`, Android `TandemRemoteDesktopBridge`):
   - Device classes: `0 = Desktop`, `1 = Tablet` (`min(w, h) >= 600`), `2 = Phone`.
   - Quality presets: `0 = Auto`, `1 = High`, `2 = Saver`.

@@ -4,7 +4,7 @@ cd "$(dirname "$0")/.."
 export PATH="$HOME/.blood/bin:$PATH"
 
 rev=3fee6eb22f62ae3824d7347c3058fb757c69441c
-src="build/vein-$rev"
+src="build/mobile-vein-$rev"
 app="tandem_mobile"
 
 tmp_root="${TMPDIR:-/tmp}/tandem-mobile-test-$$"
@@ -103,6 +103,10 @@ cat "$tmp_root/blood.out"
 
 # 3. iOS Swift Split-DNS + IPv4/UDP packet tests
 step "3/8 Compile & run iOS Swift Split-DNS tests"
+cc -std=gnu11 -Wall -Wextra -Werror mobile/native/td_tun.c mobile/tests/tun_http.c -o "$tmp_root/tun_http"
+"$tmp_root/tun_http"
+xcrun swiftc -swift-version 5 mobile/swift/remote_desktop.swift mobile/tests/rd_ios_test.swift -o "$tmp_root/rd_ios"
+"$tmp_root/rd_ios"
 [ -f mobile/tests/ios_tunnel_test.swift ] || fail "missing mobile/tests/ios_tunnel_test.swift"
 swift_test_bin="$tmp_root/ios_tunnel_test"
 if grep -q '@main' mobile/tests/ios_tunnel_test.swift; then
@@ -194,13 +198,11 @@ if [ -n "${JAVA_HOME:-}" ] && [ -x "${JAVA_HOME}/bin/javac" ] && [ -x "${JAVA_HO
             "$JAVA_HOME/bin/javac" --release 17 -Xlint:-options -encoding UTF-8 \
                 -classpath "$platform/android.jar" \
                 -d "$tmp_root/android_classes" \
-                mobile/android/java/dev/yee94/tandem/SplitDnsEngine.java \
-                mobile/android/java/dev/yee94/tandem/TandemVpnService.java \
-                mobile/android/java/dev/yee94/tandem/TandemAndroidBridge.java \
-                mobile/android/java/dev/yee94/tandem/TandemRemoteDesktopBridge.java \
-                mobile/android/java/dev/yee94/tandem/TandemUpdaterBridge.java \
+                mobile/android/java/dev/yee94/tandem/*.java \
                 mobile/tests/AndroidRemoteDesktopTest.java \
+                mobile/tests/AndroidHostTest.java \
                 mobile/tests/AndroidUpdaterTest.java
+            "$JAVA_HOME/bin/java" -cp "$tmp_root/android_classes:$platform/android.jar" dev.yee94.tandem.AndroidHostTest
             "$JAVA_HOME/bin/java" -cp "$tmp_root/android_classes:$platform/android.jar" AndroidRemoteDesktopTest
             "$JAVA_HOME/bin/java" -cp "$tmp_root/android_classes:$platform/android.jar" AndroidUpdaterTest
             echo "[PASS] Compiled & tested TandemVpnService, TandemAndroidBridge, TandemRemoteDesktopBridge & TandemUpdaterBridge against $(basename "$platform")/android.jar"
@@ -239,7 +241,8 @@ echo "[PASS] Virtual IPv4 parity verified across Blood, Swift, and Java"
 
 # 7. Build real iOS .app bundle + PlugIns/tunnel.appex and verify outputs
 step "7/8 Build iOS .app bundle + PlugIns/tunnel.appex and verify artifacts"
-app_bundle=$(sh scripts/mobile.sh build-ios | tail -1)
+app_bundle=$(sh scripts/mobile.sh build-ios)
+app_bundle=$(printf '%s\n' "$app_bundle" | tail -1)
 echo "Built iOS app bundle: $app_bundle"
 [ -d "$app_bundle" ] || fail "iOS .app bundle not found at $app_bundle"
 [ -x "$app_bundle/$app" ] || fail "iOS main binary missing or not executable: $app_bundle/$app"
@@ -253,6 +256,19 @@ ext_bundle="$app_bundle/PlugIns/tunnel.appex"
 plutil -lint -s "$ext_bundle/Info.plist"
 grep -q 'com.apple.networkextension.packet-tunnel' "$ext_bundle/Info.plist" || fail "extension Info.plist missing packet-tunnel point"
 grep -q 'tunnel.PacketTunnelProvider' "$ext_bundle/Info.plist" || fail "extension Info.plist missing tunnel.PacketTunnelProvider"
+
+verify_ios_native() {
+    binary=$1
+    map=$2
+    deps=$(xcrun otool -L "$binary")
+    if printf '%s\n' "$deps" | grep -qi libsodium; then fail "$binary uses dynamic libsodium"; fi
+    grep -q 'libsodium\.a(' "$map" || fail "$map missing static libsodium"
+    for symbol in td_connect sodium_init "$3"; do
+        grep -Eq "^0x.* _${symbol}$" "$map" || fail "$binary missing live symbol $symbol"
+    done
+}
+verify_ios_native "$app_bundle/$app" "${app_bundle%/*}/link.map" td_refresh
+verify_ios_native "$ext_bundle/tunnel" "${app_bundle%/*}/tunnel.appex/link.map" td_tun_new
 
 read_entitlements() {
     bin_path="$1"
@@ -313,13 +329,25 @@ if [ -n "${JAVA_HOME:-}" ] && [ -x "${JAVA_HOME}/bin/javac" ] \
 fi
 
 if [ "$android_ready" -eq 1 ]; then
-    apk_path=$(sh scripts/mobile.sh build-android | tail -1)
+    apk_path=$(sh scripts/mobile.sh build-android)
+    apk_path=$(printf '%s\n' "$apk_path" | tail -1)
     echo "Built Android APK: $apk_path"
     [ -f "$apk_path" ] || fail "Android APK not found at $apk_path"
     apk_listing=$(unzip -l "$apk_path")
     printf '%s' "$apk_listing" | grep -q 'classes.dex' || fail "APK missing classes.dex"
     printf '%s' "$apk_listing" | grep -q 'lib/arm64-v8a/libveinapp.so' || fail "APK missing libveinapp.so"
     printf '%s' "$apk_listing" | grep -q 'lib/arm64-v8a/libveinhost.so' || fail "APK missing libveinhost.so"
+    llvm="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/darwin-x86_64/bin"
+    unzip -p "$apk_path" lib/arm64-v8a/libveinapp.so > "$tmp_root/libveinapp.so"
+    deps=$("$llvm/llvm-readelf" -d "$tmp_root/libveinapp.so")
+    if printf '%s\n' "$deps" | grep -qi libsodium; then fail 'libveinapp.so uses dynamic libsodium'; fi
+    "$llvm/llvm-nm" -D --defined-only "$tmp_root/libveinapp.so" > "$tmp_root/exports"
+    for method in refresh screen create configure input output count destroy; do
+        grep -q " Java_dev_yee94_tandem_TandemAndroidBridge_${method}$" "$tmp_root/exports" || fail "missing JNI export $method"
+    done
+    for symbol in td_connect td_tun_new sodium_init; do
+        grep -Eq "[[:space:]]${symbol}$" "$src/build/td-android/link.map" || fail "libveinapp.so missing $symbol"
+    done
     manifest_tree=$("$tools/aapt2" dump xmltree "$apk_path" --file AndroidManifest.xml)
     printf '%s' "$manifest_tree" | grep -q 'dev.yee94.tandem.TandemVpnService' || fail "APK manifest missing TandemVpnService"
     printf '%s' "$manifest_tree" | grep -q 'android.permission.BIND_VPN_SERVICE' || fail "APK manifest missing BIND_VPN_SERVICE"

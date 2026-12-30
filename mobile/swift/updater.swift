@@ -81,7 +81,7 @@ private final class TandemMobileUpdater {
         guard NSWorkspace.shared.open(webURL) else { throw TandemUpdaterError.openFailed }
         return "opened:web"
         #else
-        return "opened:noop"
+        throw TandemUpdaterError.openFailed
         #endif
     }
 }

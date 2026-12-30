@@ -90,8 +90,7 @@ priv fn dashboard_header(s: State, pal: Palette, mut v: vein.View<Msg>) {
 /// Card 1 — 状态 (Exact FlClash structure: petal backdrop on right, 4-lobed badge, bold title,
 /// 2 clean pills, 88pt morphing scalloped blue toggle, and borderless bottom Uptime + Account row).
 priv fn status_hero_card(s: State, pal: Palette, card_w: f32, mut v: vein.View<Msg>) {
-    let online_count: u64 = 0
-    for d in s.devices { if d.online { online_count += 1 } }
+    let peer_count = s.devices.len()
 
     let (chip_label, chip_fill, chip_fg) = if s.starting {
         (tr(s.lang, "● 启动中", "● Starting"), pal.warn_fill, pal.warn_fg)
@@ -106,7 +105,7 @@ priv fn status_hero_card(s: State, pal: Palette, card_w: f32, mut v: vein.View<M
         .Direct => tr(s.lang, "直连", "Direct")
         .Relay => tr(s.lang, "中继", "Relay")
     }
-    let online_pill = if s.lang == .Zh { "${online_count} 台设备" } else { "${online_count} peers" }
+    let peer_pill = if s.lang == .Zh { "${peer_count} 台设备" } else { "${peer_count} peers" }
     let meta_account = if !s.auth.session.account.is_empty() { s.auth.session.account.clone() } else { ".${s.zone}" }
 
     v.stack("status-card", vein.Style {
@@ -167,8 +166,8 @@ priv fn status_hero_card(s: State, pal: Palette, card_w: f32, mut v: vein.View<M
                             v.row("mode-chip", vein.Style { pad: vein.xy(11.0, 4.0), bg: pal.track, radius: 13.0 }) { mut v =>
                                 v.text(mode_pill, vein.Style { font: vein.font(12.0, 600), fg: pal.text, lines: 1 })
                             }
-                            v.row("online-chip", vein.Style { pad: vein.xy(11.0, 4.0), bg: pal.ok_fill, radius: 13.0 }) { mut v =>
-                                v.text(online_pill, vein.Style { font: vein.font(12.0, 600), fg: pal.ok_fg, lines: 1 })
+                            v.row("peer-chip", vein.Style { pad: vein.xy(11.0, 4.0), bg: pal.ok_fill, radius: 13.0 }) { mut v =>
+                                v.text(peer_pill, vein.Style { font: vein.font(12.0, 600), fg: pal.ok_fg, lines: 1 })
                             }
                         }
                     }
@@ -397,7 +396,7 @@ priv fn quick_routes_card(s: State, pal: Palette, mut v: vein.View<Msg>) {
             v.row("quick-head-right", vein.Style { gap: 8.0, align: .Center }) { mut v =>
                 if s.devices.len() > 0 {
                     v.stack("quick-rd", vein.Style { w: .Fixed(30.0), h: .Fixed(30.0), align: .Center, justify: .Center }) { mut v =>
-                        v.on_press(.OpenRemoteDesktop(s.devices[0].id))
+                        v.on_press(.OpenRemoteDesktop(s.devices[0].card.clone()))
                         v.states(vein.States { pressed: vein.Look { opacity: 0.6 }, fade: 0.1 })
                         v.access(tr(s.lang, "打开远程桌面", "Open remote desktop"), vein.Access { role: .Button })
                         v.icon("display", vein.Style { font: vein.font(16.0, 500), fg: pal.text })
@@ -448,7 +447,7 @@ priv fn quick_routes_card(s: State, pal: Palette, mut v: vein.View<Msg>) {
                 smooth_card(mut v, 18.0)
                 v.col("info", vein.Style { w: .Fill, gap: 2.0 }) { mut v =>
                     v.text(r.domain, vein.Style { font: vein.font(14.5, 700), fg: pal.text, lines: 1 })
-                    v.text("${r.virtual_ip} · ${r.route_kind.label(s.lang)}", vein.Style {
+                    v.text(r.virtual_ip, vein.Style {
                         font: vein.Font { size: 11.5, weight: 500, mono: true }
                         fg: pal.muted
                         lines: 1

@@ -15,7 +15,7 @@ public final class AndroidUpdaterTest {
 
         check(TandemUpdaterBridge.manifestUrlForChannel("beta").endsWith("/download/mobile-beta-latest/mobile-manifest.tsv"),
                 "beta manifest url");
-        check(TandemUpdaterBridge.manifestUrlForChannel("stable").endsWith("/latest/download/mobile-manifest.tsv"),
+        check(TandemUpdaterBridge.manifestUrlForChannel("stable").endsWith("/download/mobile-stable-latest/mobile-manifest.tsv"),
                 "stable manifest url");
 
         check(TandemUpdaterBridge.isValidHttpsUrl("https://github.com/yee94/tandem/releases/download/v0.5.0/Tandem-0.5.0-android-arm64.apk"),

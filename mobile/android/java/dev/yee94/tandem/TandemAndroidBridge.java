@@ -3,184 +3,243 @@ package dev.yee94.tandem;
 import android.app.Activity;
 import android.content.Context;
 import android.content.Intent;
-import android.content.SharedPreferences;
+import android.content.pm.PackageInfo;
+import android.net.Uri;
 import android.net.VpnService;
-import java.util.List;
-import java.util.Locale;
+import java.io.File;
+import java.util.function.Function;
 
-/**
- * Static host bridge callable from Vein's Android Activity / JNI layer.
- *
- * Targets pure Android framework API 28+ with zero external dependencies.
- */
+/** Vein calls and lifecycle changes run on the main thread. No credentials in intents or preferences. */
 public final class TandemAndroidBridge {
-    private static final String DEFAULT_STATS = "0\t0\t0\t0\t0\t0";
-
     private TandemAndroidBridge() {}
+    static native void refresh(String config, long expires);
+    static native int renew(String config, String digest, byte[] packet, String reply);
+    static native int screen(String config, String peer, long expires);
+    static native long create();
+    static native void configure(long tun, String config, String routes, long expires);
+    static native void input(long tun, byte[] packet, int length);
+    static native int output(long tun, byte[] packet);
+    static native int count(long tun);
+    static native void destroy(long tun);
 
-    /**
-     * Checks whether the system VPN consent has already been granted.
-     * Returns null when ready to start immediately, or a consent Intent to pass to
-     * {@code activity.startActivityForResult(...)}.
-     */
-    public static Intent prepareVpn(Activity activity) {
-        if (activity == null) {
-            return null;
-        }
-        return VpnService.prepare(activity);
+    public interface Events { void emit(String name, String value); }
+    public interface Reply { void finish(boolean ok, String value); }
+    public interface Consent { void ask(Intent intent, Reply reply); }
+    private static Events listener;
+    public static Runnable listen(Events events) {
+        listener = events;
+        return () -> { if (listener == events) listener = null; };
+    }
+    static void emit(String name, String value) {
+        if (listener != null) listener.emit(name, value);
     }
 
-    /** Returns true if VPN consent is already granted for this context. */
-    public static boolean isVpnPrepared(Context context) {
-        return context != null && VpnService.prepare(context) == null;
-    }
-
-    /**
-     * Persists zone, routing mode, and routes TSV to SharedPreferences and starts
-     * {@link TandemVpnService} in foreground split-tunnel mode.
-     */
-    public static void startTunnel(Context context, String zone, String mode, String routesTsv) {
-        if (context == null) {
-            return;
-        }
-        String normZone = SplitDnsEngine.normalizeZone(zone);
-        String normMode = normalizeMode(mode);
-        String safeRoutes = routesTsv == null ? "" : routesTsv;
-
-        List<SplitDnsEngine.RouteEntry> parsed = SplitDnsEngine.parseRoutesTsv(safeRoutes);
-        String canonicalRoutes = SplitDnsEngine.serializeRoutesTsv(parsed);
-
-        SharedPreferences prefs = context.getApplicationContext()
-                .getSharedPreferences(TandemVpnService.PREFS_NAME, Context.MODE_PRIVATE);
-        prefs.edit()
-                .putString(TandemVpnService.KEY_ZONE, normZone)
-                .putString(TandemVpnService.KEY_MODE, normMode)
-                .putString(TandemVpnService.KEY_ROUTES, canonicalRoutes)
-                .putString(TandemVpnService.KEY_STATUS, "starting")
-                .apply();
-
-        Intent intent = new Intent(context.getApplicationContext(), TandemVpnService.class);
-        intent.setAction(TandemVpnService.ACTION_START);
-        intent.putExtra(TandemVpnService.EXTRA_ZONE, normZone);
-        intent.putExtra(TandemVpnService.EXTRA_MODE, normMode);
-        intent.putExtra(TandemVpnService.EXTRA_ROUTES, canonicalRoutes);
-        context.getApplicationContext().startForegroundService(intent);
-    }
-
-    /** Stops the running {@link TandemVpnService} split-tunnel cleanly. */
-    public static void stopTunnel(Context context) {
-        if (context == null) {
-            return;
-        }
-        Context app = context.getApplicationContext();
-        Intent intent = new Intent(app, TandemVpnService.class);
-        intent.setAction(TandemVpnService.ACTION_STOP);
-        try {
-            app.startService(intent);
-        } catch (IllegalStateException ignored) {
-            // Service not running and app is in background; update stored status directly.
-            app.getSharedPreferences(TandemVpnService.PREFS_NAME, Context.MODE_PRIVATE)
-                    .edit()
-                    .putString(TandemVpnService.KEY_STATUS, "stopped")
-                    .apply();
-        }
-    }
-
-    /**
-     * Persists updated root zone and routes TSV and pushes them to the active VPN service.
-     * Returns the number of valid routes synced.
-     */
-    public static int syncRoutes(Context context, String zone, String routesTsv) {
-        if (context == null) {
-            return 0;
-        }
-        String normZone = SplitDnsEngine.normalizeZone(zone);
-        String safeRoutes = routesTsv == null ? "" : routesTsv;
-        List<SplitDnsEngine.RouteEntry> parsed = SplitDnsEngine.parseRoutesTsv(safeRoutes);
-        String canonicalRoutes = SplitDnsEngine.serializeRoutesTsv(parsed);
-
-        Context app = context.getApplicationContext();
-        app.getSharedPreferences(TandemVpnService.PREFS_NAME, Context.MODE_PRIVATE)
-                .edit()
-                .putString(TandemVpnService.KEY_ZONE, normZone)
-                .putString(TandemVpnService.KEY_ROUTES, canonicalRoutes)
-                .apply();
-
-        if (TandemVpnService.isRunning()) {
-            Intent intent = new Intent(app, TandemVpnService.class);
-            intent.setAction(TandemVpnService.ACTION_SYNC_ROUTES);
-            intent.putExtra(TandemVpnService.EXTRA_ZONE, normZone);
-            intent.putExtra(TandemVpnService.EXTRA_ROUTES, canonicalRoutes);
+    static final class Lease {
+        final String config;
+        final long expires;
+        final String[] meta;
+        Lease(String config, long expires, String... meta) { this.config = config; this.expires = expires; this.meta = meta; }
+        boolean renewed() {
+            java.net.HttpURLConnection http = null;
             try {
-                app.startService(intent);
-            } catch (IllegalStateException ignored) {
-                // Stored in SharedPreferences; will be loaded on next start.
-            }
+                byte[] packet = new byte[2048];
+                int size = renew(config, meta[2], packet, null);
+                java.net.URL url = new java.net.URL(meta[1]);
+                if (size <= 0 || !url.getProtocol().equals("https") && !url.getHost().equals("127.0.0.1")) return false;
+                http = (java.net.HttpURLConnection) url.openConnection();
+                http.setInstanceFollowRedirects(false);
+                http.setConnectTimeout(4000);
+                http.setReadTimeout(5000);
+                http.setDoOutput(true);
+                http.setRequestProperty("Content-Type", "application/octet-stream");
+                http.setFixedLengthStreamingMode(size);
+                try (java.io.OutputStream out = http.getOutputStream()) { out.write(packet, 1024, size); }
+                if (http.getResponseCode() != 200) return false;
+                try (java.io.InputStream in = http.getInputStream()) {
+                    java.io.ByteArrayOutputStream body = new java.io.ByteArrayOutputStream();
+                    byte[] chunk = new byte[8192];
+                    for (int n; (n = in.read(chunk)) != -1;) {
+                        if (body.size() + n > 4194304) return false;
+                        body.write(chunk, 0, n);
+                    }
+                    return renew(config, meta[2], packet, body.toString("US-ASCII")) == 1;
+                }
+            } catch (java.io.IOException | RuntimeException e) { return false; }
+            finally { if (http != null) http.disconnect(); }
         }
-        return parsed.size();
+        boolean valid() { return config != null && expires > System.currentTimeMillis() / 1000; }
+    }
+    static volatile Lease lease = new Lease(null, 0);
+    static volatile String routes = "";
+    static String zone = SplitDnsEngine.DEFAULT_ZONE;
+    static boolean wanted;
+    private static Reply pending;
+    private static final class Expiry {
+        static final android.os.Handler main = new android.os.Handler(android.os.Looper.getMainLooper());
+        static Runnable task;
+        static boolean renewing;
+        static void watch(Context app) {
+            if (task != null) main.removeCallbacks(task);
+            task = () -> {
+                if (!lease.valid()) transport(app, "");
+                else {
+                    Lease prev = lease;
+                    if (wanted && !renewing && prev.meta.length == 3 && prev.expires - System.currentTimeMillis()/1000 <= 23) {
+                        renewing = true;
+                        new Thread(() -> {
+                            boolean ok = prev.renewed();
+                            main.post(() -> {
+                                renewing = false;
+                                if (ok && wanted && lease == prev && prev.valid()) {
+                                    lease = new Lease(prev.config, System.currentTimeMillis()/1000+45, prev.meta);
+                                    refresh(lease.config, lease.expires);
+                                }
+                            });
+                        }, "TandemRenew").start();
+                    }
+                    main.postDelayed(task, 1000);
+                }
+            };
+            if (lease.config != null) main.postDelayed(task, 1000);
+        }
+    }
+    private static String state = "stopped";
+    private static String counters = "0\t0\t0\t0\t0\t0";
+
+    static void stats(String value) {
+        counters = value;
+        emit("tunnel.stats", value);
+    }
+    static void state(String next) {
+        state = next;
+        if (!next.equals("starting")) {
+            wanted = next.equals("running");
+            Reply reply = pending;
+            pending = null;
+            if (!wanted) stats("0\t0\t0\t0\t0\t0");
+            if (reply != null) reply.finish(wanted, wanted ? "ok:android" : next);
+        }
+        emit("tunnel.state", next + "\tandroid");
+    }
+    private static void stop(Context app) {
+        state("stopped");
+        app.stopService(new Intent(app, TandemVpnService.class));
+    }
+    private static boolean transport(Context app, String payload) {
+        int i = payload.indexOf('\n');
+        long expiry = 0;
+        String[] meta = payload.substring(0, Math.max(0,i)).split("\t", -1);
+        if (i > 0) {
+            try { expiry = Long.parseLong(meta[0]); }
+            catch (NumberFormatException ignored) { }
+        }
+        String config = payload.substring(i + 1);
+        int line = config.indexOf('\n');
+        String[] header = config.substring(0, line < 0 ? config.length() : line).split("\t", -1);
+        if (expiry <= System.currentTimeMillis() / 1000 || config.indexOf('\0') >= 0
+                || header.length != 8 || java.util.Arrays.asList(header).contains("") || !header[6].matches("[a-fA-F0-9]{64}")) {
+            lease = new Lease(null, 0);
+            Expiry.watch(app.getApplicationContext());
+            routes = "";
+            refresh(null, 0);
+            TandemRemoteDesktopBridge.disconnect("unavailable");
+            stop(app);
+            return payload.isEmpty();
+        }
+        lease = new Lease(config, expiry, meta);
+        Expiry.watch(app.getApplicationContext());
+        refresh(config, expiry);
+        return true;
     }
 
-    /**
-     * Reads current tunnel status in exact mobile/CONTRACT.md Section 3 TSV format:
-     * {@code <status>\tandroid\t<uptime>\t<upBps>\t<downBps>\t<upTotal>\t<downTotal>}
-     */
-    public static String readStatus(Context context) {
-        if (context == null) {
-            return "stopped\tandroid\t0\t0\t0\t0\t0";
-        }
-        SharedPreferences prefs = context.getApplicationContext()
-                .getSharedPreferences(TandemVpnService.PREFS_NAME, Context.MODE_PRIVATE);
-        String status = prefs.getString(TandemVpnService.KEY_STATUS, "stopped");
-        if (status == null || status.isEmpty()) {
-            status = "stopped";
-        }
-        String stats = prefs.getString(TandemVpnService.KEY_STATS, DEFAULT_STATS);
-        String[] parts = (stats == null ? DEFAULT_STATS : stats).split("\t", -1);
-
-        long upBps = parseLongField(parts, 0);
-        long downBps = parseLongField(parts, 1);
-        long upTotal = parseLongField(parts, 2);
-        long downTotal = parseLongField(parts, 3);
-        long uptimeSec = parseLongField(parts, 4);
-
-        return status + "\tandroid\t" + uptimeSec + "\t" + upBps + "\t" + downBps + "\t" + upTotal + "\t" + downTotal;
+    private static void start(Activity activity, String text, Consent consent, Reply reply) {
+        if (!lease.valid() || routes.isEmpty() || pending != null) { reply.finish(false, "unavailable"); return; }
+        Context app = activity.getApplicationContext();
+        Intent prompt = VpnService.prepare(activity);
+        zone = SplitDnsEngine.normalizeZone(text.split("\t", 2)[0]);
+        pending = reply;
+        state("starting");
+        Reply granted = (ok, ignored) -> {
+            if (pending != reply) return;
+            try {
+                if (!ok || VpnService.prepare(app) != null) { state("error:vpn_permission_required"); return; }
+                if (!lease.valid()) { state("error:expired"); return; }
+                wanted = true;
+                app.startForegroundService(new Intent(app, TandemVpnService.class));
+            } catch (RuntimeException failure) { state("error:vpn_start"); }
+        };
+        if (prompt == null) granted.finish(true, "");
+        else consent.ask(prompt, granted);
     }
 
-    /** Reads raw tandem.stats TSV: {@code <up_bps>\t<down_bps>\t<up_total>\t<down_total>\t<uptime_sec>\t<active_conns>}. */
-    public static String readStats(Context context) {
-        if (context == null) {
-            return DEFAULT_STATS;
-        }
-        SharedPreferences prefs = context.getApplicationContext()
-                .getSharedPreferences(TandemVpnService.PREFS_NAME, Context.MODE_PRIVATE);
-        String stats = prefs.getString(TandemVpnService.KEY_STATS, DEFAULT_STATS);
-        return (stats == null || stats.isEmpty()) ? DEFAULT_STATS : stats;
-    }
-
-    /** Convenience helper returning deterministic virtual IPv4 string for a domain. */
-    public static String computeVirtualIp(String domain) {
-        return SplitDnsEngine.virtualIpStringForDomain(domain);
-    }
-
-    private static long parseLongField(String[] parts, int idx) {
-        if (idx >= parts.length) {
-            return 0L;
-        }
+    public static void call(Activity activity, String name, String text, Consent consent, Function<File, Uri> uriFor, Reply reply) {
         try {
-            return Long.parseLong(parts[idx].trim());
-        } catch (NumberFormatException e) {
-            return 0L;
+            switch (name) {
+                case "transport.config":
+                    boolean ok = transport(activity, text);
+                    reply.finish(ok, ok ? "ok" : "invalid_config"); return;
+                case "tunnel.sync":
+                    java.util.List<SplitDnsEngine.RouteEntry> parsed = SplitDnsEngine.parseRoutesTsv(text);
+                    int rows = 0;
+                    for (String row : text.split("\r?\n")) if (!row.isEmpty()) rows++;
+                    if (text.indexOf('\0') >= 0 || rows != parsed.size() || parsed.stream().anyMatch(route ->
+                            route.kind.isEmpty() || route.card.isEmpty() || route.deviceHost.isEmpty()
+                                    || (route.kind.equals("alias") && route.targetPort == 0))) {
+                        reply.finish(false, "invalid_routes"); return;
+                    }
+                    routes = SplitDnsEngine.serializeRoutesTsv(parsed);
+                    reply.finish(true, "ok:" + parsed.size()); return;
+                case "tunnel.start": start(activity, text, consent, reply); return;
+                case "tunnel.stop": stop(activity); break;
+                case "tunnel.status":
+                    String[] f = counters.split("\t");
+                    reply.finish(true, state + "\tandroid\t" + f[4] + "\t" + f[0] + "\t" + f[1] + "\t" + f[2] + "\t" + f[3]); return;
+                case "tunnel.open_web":
+                    Uri uri = Uri.parse(text);
+                    if (!("http".equals(uri.getScheme()) || "https".equals(uri.getScheme()))) throw new IllegalArgumentException();
+                    activity.startActivity(new Intent(Intent.ACTION_VIEW, uri)); break;
+                case "updater.info":
+                    PackageInfo info = activity.getPackageManager().getPackageInfo(activity.getPackageName(), 0);
+                    reply.finish(true, info.versionName + "\t" + info.getLongVersionCode()); return;
+                case "updater.apply": apply(activity, text, consent, uriFor, reply); return;
+                default:
+                    if (!name.startsWith("rd.")) { reply.finish(false, "unsupported"); return; }
+                    TandemRemoteDesktopBridge.call(activity, name, text);
+            }
+            reply.finish(true, "ok");
+        } catch (Exception | LinkageError failure) {
+            if (pending == reply) state("error:vpn_start");
+            else reply.finish(false, "unavailable");
         }
     }
 
-    private static String normalizeMode(String mode) {
-        if (mode == null) {
-            return "split";
-        }
-        String trimmed = mode.trim().toLowerCase(Locale.ROOT);
-        if ("direct".equals(trimmed) || "relay".equals(trimmed) || "split".equals(trimmed)) {
-            return trimmed;
-        }
-        return "split";
+    private static boolean updating;
+    private static void apply(Activity activity, String text, Consent consent, Function<File, Uri> uriFor, Reply reply) {
+        String[] parts = text.split("\t", -1);
+        if (updating || parts.length != 2 || !TandemUpdaterBridge.isValidHttpsUrl(parts[0])
+                || !TandemUpdaterBridge.isValidSha256(parts[1])) { reply.finish(false, "invalid_update"); return; }
+        updating = true;
+        Reply done = (ok, message) -> { updating = false; reply.finish(ok, message); };
+        new Thread(() -> {
+            try {
+                File apk = TandemUpdaterBridge.downloadAndVerifyApk(activity, parts[0], parts[1], null);
+                PackageInfo info = activity.getPackageManager().getPackageArchiveInfo(apk.getPath(), 0);
+                if (info == null || !activity.getPackageName().equals(info.packageName)) throw new IllegalArgumentException();
+                activity.runOnUiThread(() -> {
+                    Reply install = (ignored, result) -> {
+                        try {
+                            if (!TandemUpdaterBridge.canInstallPackages(activity)) { done.finish(false, "install_permission_required"); return; }
+                            Intent intent = new Intent(Intent.ACTION_INSTALL_PACKAGE, java.util.Objects.requireNonNull(uriFor.apply(apk)))
+                                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION).putExtra(Intent.EXTRA_RETURN_RESULT, true);
+                            consent.ask(intent, (ok, reason) -> done.finish(ok, ok ? "ok:android" : "install_failed"));
+                        } catch (RuntimeException e) { done.finish(false, "install_failed"); }
+                    };
+                    try {
+                        if (TandemUpdaterBridge.canInstallPackages(activity)) install.finish(true, "");
+                        else consent.ask(TandemUpdaterBridge.buildInstallPermissionIntent(activity).setFlags(0), install);
+                    } catch (RuntimeException e) { done.finish(false, "install_permission_required"); }
+                });
+            } catch (Exception e) { activity.runOnUiThread(() -> done.finish(false, "download_or_verify_failed")); }
+        }, "tandem-update").start();
     }
 }

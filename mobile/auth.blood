@@ -66,6 +66,7 @@ pub struct AuthState {
     pub rng: Drbg = Drbg {}
     pub boot_settings_done: bool = false
     pub boot_seed_done: bool = false
+    pub identity_failed: bool = false
     pub boot_domain_key_done: bool = false
     pub boot_about_done: bool = false
     pub last_issued_ns: i64 = 0
@@ -694,13 +695,17 @@ pub fn parse_domain_snapshot_text(text: str) -> Option<SyncedDomains> {
     let lines = text.lines()
     if lines.is_empty() || !lines[0].starts_with("@root\t") { return .None }
     let zone = valid_zone(lines[0][6..lines[0].len()])
-    if zone.is_empty() { return .None }
+    if zone.is_empty() || lines.len() > 257 { return .None }
+    let ids = Set.new<str>()
+    let names = Set.new<str>()
     let rows: Vec<str> = []
     for i in 1..lines.len() {
         let row = lines[i]
         if row.is_empty() { continue }
         let f = row.split("\t")
-        if f.len() < 5 { return .None }
+        if f.len() != 5 && f.len() != 8 { return .None }
+        if !valid_hex_lower(f[0], 32) || !valid_device_card(f[2]) || f[4].is_empty() || qualified(f[4], zone) != f[4] { return .None }
+        if !ids.insert(f[0].clone()) || !names.insert(f[4].clone()) { return .None }
         rows.push(row.clone())
     }
     .Some(SyncedDomains { zone, rows: move rows, revision: 0 })
@@ -767,13 +772,10 @@ pub fn aliases_from_domain_rows(rows: Vec<str>, zone: str) -> Vec<AliasEntry> {
         let target_card = f[2].clone()
         let target_url = f[3].clone()
         let fqdn = f[4].clone()
+        if !fqdn.ends_with(".$zone") { continue }
         let label = fqdn.clone()
-        let suffix = ".$zone"
-        if label.ends_with(suffix) && label.len() > suffix.len() {
-            label = label[..label.len() - suffix.len()].clone()
-        }
         let host = std.text.lower(card_host(target_card))
-        let port = extract_url_port(target_url)
+        let port = if f.len() == 5 || (f.len() == 8 && f[5].is_empty() && f[6].is_empty() && f[7] == "keep") { extract_url_port(target_url) } else { 0u16 }
         out.push(AliasEntry {
             id: next_id
             record_id: rec_id
@@ -790,14 +792,15 @@ pub fn aliases_from_domain_rows(rows: Vec<str>, zone: str) -> Vec<AliasEntry> {
 }
 
 pub fn extract_url_port(url: str) -> u16 {
-    let parts = url.split("/")
-    if parts.len() < 3 { return 80 }
-    let hp = parts[2].split(":")
-    if hp.len() >= 2 {
-        let p = std.num.parse_u64(hp[hp.len() - 1]) ?? 0
-        if p > 0 && p <= 65535 { return p.to_u16() }
-    }
-    if url.starts_with("https://") { 443 } else { 80 }
+    // host-v1 forwards a loopback port. Never silently discard a remote URL or rewrite rule.
+    let numeric = std.num.parse_u64(url) ?? 0
+    if numeric > 0 && numeric <= 65535 { return numeric.to_u16() }
+    let .Ok(parsed) = try std.url.parse_view(url) else { return 0 }
+    if parsed.host != "127.0.0.1" && std.text.lower(parsed.host) != "localhost" { return 0 }
+    if !parsed.userinfo.is_empty() || parsed.query.is_some() || parsed.fragment.is_some() || parsed.path != "/" { return 0 }
+    if parsed.scheme == "https" { return parsed.port ?? 443 }
+    if parsed.scheme == "http" { return parsed.port ?? 80 }
+    0
 }
 
 pub fn rebase_domain_rows(rows: Vec<str>, old_zone: str, new_zone: str) -> Option<Vec<str>> {
@@ -831,10 +834,8 @@ pub fn devices_from_cards(ready_cards: Vec<str>, mine: str) -> Vec<DeviceEntry> 
             host_label: host_low
             card: card.clone()
             check_code: code
-            path: .Relay
-            online: true
-            latency_ms: 0
-            os: guess_os_from_host(host)
+            path: .Unknown
+            os: ""
         })
         id += 1
     }
@@ -846,28 +847,17 @@ pub fn pending_from_cards(pending_cards: Vec<str>, mine: str) -> Vec<PendingDevi
     let id: u64 = 1
     for card in pending_cards {
         let host = card_host(card)
-        let code = pair_check_code(mine, card)
-        let fp = if !code.is_empty() { "PAIR:$code" } else { short_fp(card_pk(card)) }
+        let fp = short_fp(card_pk(card))
         out.push(PendingDevice {
             id
             name: host
             card: card.clone()
             fingerprint: fp
-            os: guess_os_from_host(host)
+            os: ""
         })
         id += 1
     }
     move out
-}
-
-priv fn guess_os_from_host(host: str) -> str {
-    let low = std.text.lower(host)
-    if low.contains("mac") || low.contains("imac") { "macOS" }
-    else if low.contains("iphone") { "iOS" }
-    else if low.contains("ipad") { "iPadOS" }
-    else if low.contains("win") || low.contains("pc") || low.contains("desktop") { "Windows" }
-    else if low.contains("android") || low.contains("pixel") || low.contains("xiaomi") { "Android" }
-    else { "Device" }
 }
 
 pub fn next_issued_ns(mut a: AuthState, now_ms: u64) -> i64 {

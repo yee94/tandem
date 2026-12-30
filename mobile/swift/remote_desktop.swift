@@ -2,6 +2,9 @@ import Foundation
 import SwiftUI
 import AVFoundation
 import CoreMedia
+import VideoToolbox
+import ImageIO
+import Darwin
 #if os(iOS)
 import UIKit
 #elseif os(macOS)
@@ -92,7 +95,7 @@ enum TandemRdWire {
         return TandemRdViewport(width: w, height: h, scale: factor, pixelsW: pw, pixelsH: ph)
     }
 
-    private static func appendU32LE(_ data: inout Data, _ v: UInt32) {
+    static func appendU32LE(_ data: inout Data, _ v: UInt32) {
         var le = v.littleEndian
         withUnsafeBytes(of: &le) { data.append(contentsOf: $0) }
     }
@@ -135,124 +138,469 @@ enum TandemRdWire {
     }
 }
 
-// MARK: - Host Session Coordinator
+@_silgen_name("td_connect")
+private func rdConnect(_ config: UnsafePointer<CChar>, _ card: UnsafePointer<CChar>, _ port: Int32, _ expires: Int64) -> Int32
+@_silgen_name("td_refresh")
+private func rdRefresh(_ config: UnsafePointer<CChar>?, _ expires: Int64)
 
-@MainActor
-final class TandemRemoteDesktopHost {
+@MainActor func configureDesktop(_ config: String, expires: Int64) {
+    TandemRemoteDesktopHost.shared.configure(config, expires: expires)
+}
+
+private enum RdFailure: String, Error {
+    case disconnected, protocolError, decode, timeout, unavailable
+}
+
+private enum RdFrame: @unchecked Sendable {
+    case jpeg(CGImage)
+    case h264(CMSampleBuffer)
+
+    var description: String {
+        switch self {
+        case .jpeg(let image): return "video\t\(image.width)\t\(image.height)\tjpeg"
+        case .h264(let sample):
+            let size = CMVideoFormatDescriptionGetDimensions(CMSampleBufferGetFormatDescription(sample)!)
+            return "video\t\(size.width)\t\(size.height)\th264"
+        }
+    }
+}
+
+// Confined to the socket reader. Decode synchronously so a slow display cannot
+// queue an unbounded number of pixel buffers or lose reference frames.
+private final class RdDecoder {
+    private var session: VTDecompressionSession?
+    private var format: CMVideoFormatDescription?
+    private var sequence: UInt32 = 0
+    private var waiting = false
+
+    deinit { if let session { VTDecompressionSessionInvalidate(session) } }
+
+    func decode(_ b: Data, requestKey: () -> Void) throws -> RdFrame? {
+        if b.first == 1 {
+            guard (5...524289).contains(b.count), b[1] == 255, b[2] == 216,
+                  let source = CGImageSourceCreateWithData(b.dropFirst() as CFData, nil),
+                  CGImageSourceGetStatus(source) == .statusComplete,
+                  let meta = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+                  let w = meta[kCGImagePropertyPixelWidth] as? Int, (1...4096).contains(w),
+                  let h = meta[kCGImagePropertyPixelHeight] as? Int, (1...4096).contains(h),
+                  let image = CGImageSourceCreateImageAtIndex(source, 0, [kCGImageSourceShouldCacheImmediately: true] as CFDictionary)
+            else { throw RdFailure.decode }
+            return .jpeg(image)
+        }
+        guard b.count >= 22, b.starts(with: [2,84,82,1,1]), b[5] < 8,
+              b[17...].starts(with: [0,0,0,1]) else { throw RdFailure.protocolError }
+        let w = Int32(b[7]) * 256 + Int32(b[8]), h = Int32(b[9]) * 256 + Int32(b[10])
+        guard (1...4096).contains(w), (1...4096).contains(h) else { throw RdFailure.protocolError }
+        let seq = b[11...14].reduce(UInt32(0)) { ($0 << 8) | UInt32($1) }
+        guard seq > sequence else { return nil }
+        if b[5] & 1 == 0 && (waiting || sequence == 0 || seq != sequence + 1) {
+            if !waiting { waiting = true; requestKey() }
+            return nil
+        }
+        sequence = seq
+        waiting = false
+
+        var sps: Data?, pps: Data?, avcc = Data()
+        try b.withUnsafeBytes { (raw: UnsafeRawBufferPointer) in
+            var start = 21
+            while start < raw.count {
+                var end = start
+                while end + 2 < raw.count && !(raw[end] == 0 && raw[end+1] == 0 && raw[end+2] == 1) { end += 1 }
+                let next = end + 3
+                if end + 2 >= raw.count { end = raw.count }
+                else if end > start && raw[end-1] == 0 { end -= 1 }
+                guard end > start else { throw RdFailure.protocolError }
+                switch raw[start] & 31 {
+                case 7: sps = b.subdata(in: start..<end)
+                case 8: pps = b.subdata(in: start..<end)
+                default:
+                    withUnsafeBytes(of: UInt32(end-start).bigEndian) { avcc.append(contentsOf: $0) }
+                    avcc.append(contentsOf: raw[start..<end])
+                }
+                start = next
+            }
+        }
+        if let sps, let pps { try configure(sps, pps, w, h) }
+        guard let session, let format, !avcc.isEmpty else { throw RdFailure.decode }
+        var block: CMBlockBuffer?, sample: CMSampleBuffer?, size = avcc.count
+        var timing = CMSampleTimingInfo(duration: .invalid, presentationTimeStamp: CMClockGetTime(CMClockGetHostTimeClock()), decodeTimeStamp: .invalid)
+        guard CMBlockBufferCreateWithMemoryBlock(allocator: nil, memoryBlock: nil, blockLength: size, blockAllocator: nil, customBlockSource: nil, offsetToData: 0, dataLength: size, flags: 0, blockBufferOut: &block) == noErr,
+              let block, avcc.withUnsafeBytes({ CMBlockBufferReplaceDataBytes(with: $0.baseAddress!, blockBuffer: block, offsetIntoDestination: 0, dataLength: size) }) == noErr,
+              CMSampleBufferCreateReady(allocator: nil, dataBuffer: block, formatDescription: format, sampleCount: 1, sampleTimingEntryCount: 1, sampleTimingArray: &timing, sampleSizeEntryCount: 1, sampleSizeArray: &size, sampleBufferOut: &sample) == noErr,
+              let sample else { throw RdFailure.decode }
+        final class Output: @unchecked Sendable { var image: CVImageBuffer? }
+        let output = Output()
+        let result = VTDecompressionSessionDecodeFrame(session, sampleBuffer: sample, flags: [], infoFlagsOut: nil) { status, _, image, _, _ in
+            if status == noErr { output.image = image }
+        }
+        var desc: CMVideoFormatDescription?, decoded: CMSampleBuffer?
+        guard result == noErr, let image = output.image,
+              CMVideoFormatDescriptionCreateForImageBuffer(allocator: nil, imageBuffer: image, formatDescriptionOut: &desc) == noErr, let desc,
+              CMSampleBufferCreateReadyWithImageBuffer(allocator: nil, imageBuffer: image, formatDescription: desc, sampleTiming: &timing, sampleBufferOut: &decoded) == noErr,
+              let decoded else { throw RdFailure.decode }
+        if let attachments = CMSampleBufferGetSampleAttachmentsArray(decoded, createIfNecessary: true) {
+            let dict = unsafeBitCast(CFArrayGetValueAtIndex(attachments, 0), to: CFMutableDictionary.self)
+            CFDictionarySetValue(dict, Unmanaged.passUnretained(kCMSampleAttachmentKey_DisplayImmediately).toOpaque(),
+                                 Unmanaged.passUnretained(kCFBooleanTrue).toOpaque())
+        }
+        return .h264(decoded)
+    }
+
+    private func configure(_ sps: Data, _ pps: Data, _ w: Int32, _ h: Int32) throws {
+        var desc: CMVideoFormatDescription?
+        let status = sps.withUnsafeBytes { a in pps.withUnsafeBytes { b in
+            CMVideoFormatDescriptionCreateFromH264ParameterSets(allocator: nil, parameterSetCount: 2,
+                parameterSetPointers: [a.bindMemory(to: UInt8.self).baseAddress!, b.bindMemory(to: UInt8.self).baseAddress!],
+                parameterSetSizes: [a.count,b.count], nalUnitHeaderLength: 4, formatDescriptionOut: &desc)
+        }}
+        guard status == noErr, let desc else { throw RdFailure.decode }
+        let dimensions = CMVideoFormatDescriptionGetDimensions(desc)
+        guard dimensions.width == w, dimensions.height == h else { throw RdFailure.decode }
+        if let format, CMFormatDescriptionEqual(format, otherFormatDescription: desc) { return }
+        if let session { VTDecompressionSessionInvalidate(session) }
+        format = desc
+        guard VTDecompressionSessionCreate(allocator: nil, formatDescription: desc, decoderSpecification: nil,
+            imageBufferAttributes: [kCVPixelBufferIOSurfacePropertiesKey: [:]] as CFDictionary,
+            outputCallback: nil, decompressionSessionOut: &session) == noErr else { throw RdFailure.decode }
+    }
+}
+
+private final class RdConnection: @unchecked Sendable {
+    let owner: String
+    private let fd: Int32
+    private let writer = DispatchQueue(label: "tandem.rd.write")
+
+    init(owner: String, fd: Int32) throws {
+        self.owner = owner
+        self.fd = fd
+        var yes: Int32 = 1, timeout = timeval(tv_sec: 2, tv_usec: 0)
+        guard setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &yes, socklen_t(MemoryLayout.size(ofValue: yes))) == 0,
+              setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, socklen_t(MemoryLayout.size(ofValue: timeout))) == 0
+        else { throw RdFailure.unavailable }
+    }
+
+    // The reader and queued writes retain this object until shutdown wakes recv.
+    deinit { Darwin.close(fd) }
+
+    func send(_ packet: Data, closing: Bool = false) {
+        writer.async { [self] in
+            var bytes = Data()
+            TandemRdWire.appendU32LE(&bytes, UInt32(packet.count))
+            bytes.append(packet)
+            bytes.withUnsafeBytes { raw in
+                var offset = 0
+                while offset < raw.count {
+                    let n = Darwin.send(fd, raw.baseAddress! + offset, raw.count - offset, 0)
+                    if n < 0 && errno == EINTR { continue }
+                    guard n > 0 else { shutdown(fd, SHUT_RDWR); return }
+                    offset += n
+                }
+            }
+            if closing { shutdown(fd, SHUT_RDWR) }
+        }
+    }
+
+    private func read(_ size: Int) throws -> Data {
+        var bytes = Data(count: size)
+        try bytes.withUnsafeMutableBytes { raw in
+            var offset = 0
+            while offset < size {
+                let n = recv(fd, raw.baseAddress! + offset, size - offset, 0)
+                if n < 0 && errno == EINTR { continue }
+                guard n > 0 else { throw RdFailure.disconnected }
+                offset += n
+            }
+        }
+        return bytes
+    }
+
+    func start() {
+        DispatchQueue.global(qos: .userInitiated).async { [self] in
+            let decoder = RdDecoder()
+            do {
+                while true {
+                    try autoreleasepool {
+                        let length = try read(4).reversed().reduce(0) { ($0 << 8) | Int($1) }
+                        guard (1...1048577).contains(length) else { throw RdFailure.protocolError }
+                        let packet = try read(length)
+                        if packet[0] == 21 {
+                            DispatchQueue.main.sync { TandemRemoteDesktopHost.shared.receiveBoard(self, packet) }
+                        } else if let frame = try decoder.decode(packet, requestKey: { send(Data([17])) }) {
+                            DispatchQueue.main.sync { TandemRemoteDesktopHost.shared.present(self, frame) }
+                            if case .jpeg = frame { send(Data([16])) }
+                        }
+                    }
+                }
+            } catch {
+                let reason = error as? RdFailure ?? .disconnected
+                DispatchQueue.main.async { TandemRemoteDesktopHost.shared.fail(self, reason) }
+            }
+        }
+    }
+}
+
+@MainActor final class TandemRemoteDesktopHost {
     static let shared = TandemRemoteDesktopHost()
+    private var config = ""
+    private var expires: Int64 = 0
+    private var current: RdConnection?
+    private weak var layer: AVSampleBufferDisplayLayer?
+    private var surfaceOwner = ""
+    private var latest: RdFrame?
+    private var serial: UInt32 = 0
+    private var boardDeadline: TimeInterval = 0
+    private var revision = 0
+    private var incoming = Data()
+    private var boardHeader = Data()
 
-    private var activeOwner: String = ""
-    private var activeHost: String = ""
-    private var cursorMode: UInt8 = 1 // 1 = local (Trackpad default), 0 = host
-    private var lastWirePacket: Data = Data()
-    private var sentCount: UInt64 = 0
+    func configure(_ value: String, expires: Int64) {
+        self.expires = expires
+        if value.isEmpty || value.utf8.contains(0) || expires <= Int64(Date().timeIntervalSince1970) {
+            config = ""
+            rdRefresh(nil, 0)
+            if let current { fail(current, .unavailable) }
+        } else {
+            config = value
+            value.withCString { rdRefresh($0, expires) }
+        }
+    }
+
+    private func event(_ owner: String, _ body: String) {
+        Vein.tell("rd.event", "\(owner)\t\(body)")
+    }
+
+    private func resizePacket(_ args: ArraySlice<String>) -> Data? {
+        let c = Array(args)
+        guard c.count == 5, let dev = UInt8(c[0]), let w = UInt32(c[1]), let h = UInt32(c[2]),
+              let scale = UInt8(c[3]), let quality = UInt8(c[4]) else { return nil }
+        return TandemRdWire.encodeResize(device: dev, scale: scale, quality: quality, width: w, height: h)
+    }
 
     func open(payload: String) -> String {
-        let cols = payload.split(separator: "\t", omittingEmptySubsequences: false).map(String.init)
-        activeOwner = cols.first ?? "rd-local"
-        activeHost = cols.count > 1 ? cols[1] : "macbook.tandem"
-        let dev = UInt8(cols.count > 2 ? (UInt8(cols[2]) ?? 2) : 2)
-        let w = UInt32(cols.count > 3 ? (UInt32(cols[3]) ?? 800) : 800)
-        let h = UInt32(cols.count > 4 ? (UInt32(cols[4]) ?? 1280) : 1280)
-        let scale = UInt8(cols.count > 5 ? (UInt8(cols[5]) ?? 2) : 2)
-        let quality = UInt8(cols.count > 6 ? (UInt8(cols[6]) ?? 0) : 0)
-        cursorMode = UInt8(cols.count > 7 ? (UInt8(cols[7]) ?? 1) : 1)
+        let c = payload.components(separatedBy: "\t")
+        let owner = c[0]
+        guard !owner.isEmpty else { return "ignored" }
+        if let current { _ = close(owner: current.owner) }
+        guard c.count == 9, let resize = resizePacket(c[2...6]), !c[8].isEmpty, !c[8].utf8.contains(0),
+              !config.isEmpty, expires > Int64(Date().timeIntervalSince1970) else {
+            event(owner, "state\tclosed\tunavailable")
+            return "error"
+        }
+        let fd = config.withCString { cfg in c[8].withCString { rdConnect(cfg, $0, 0, expires) } }
+        guard fd >= 0, let connection = try? RdConnection(owner: owner, fd: fd) else {
+            event(owner, "state\tclosed\tunavailable")
+            return "error"
+        }
+        current = connection
+        connection.send(resize)
+        connection.send(TandemRdWire.encodeCursorMode(localCursor: c[7] == "1"))
+        connection.start()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 20) { [weak connection] in
+            if let connection, self.latest == nil { self.fail(connection, .timeout) }
+        }
+        return "ok:\(owner)"
+    }
 
-        lastWirePacket = TandemRdWire.encodeResize(device: dev, scale: scale, quality: quality, width: w, height: h)
-        sentCount += 1
-        Vein.tell("rd.event", "state\tlive")
-        return "ok:\(activeOwner)"
+    fileprivate func fail(_ connection: RdConnection, _ reason: RdFailure) {
+        guard current === connection else { return }
+        _ = close(owner: connection.owner)
+        event(connection.owner, "state\tclosed\t\(reason.rawValue)")
     }
 
     func close(owner: String) -> String {
-        if owner == activeOwner || owner.isEmpty {
-            lastWirePacket = Data([15]) // release all pressed keys/buttons
-            activeOwner = ""
-            activeHost = ""
+        guard let current, current.owner == owner else { return "ignored" }
+        self.current = nil
+        current.send(Data([15]), closing: true)
+        latest = nil
+        clearLayer()
+        incoming = Data()
+        boardDeadline = 0
+        return "ok"
+    }
+
+    private func clearLayer() {
+        layer?.sampleBufferRenderer.flush(removingDisplayedImage: true)
+        jpegLayer.removeFromSuperlayer()
+        jpegLayer.contents = nil
+    }
+
+    func attach(_ display: AVSampleBufferDisplayLayer, _ config: String) {
+        let owner = String(config.prefix { $0 != "\t" })
+        guard display !== layer || surfaceOwner != owner else { return }
+        clearLayer()
+        layer = display
+        surfaceOwner = owner
+        if let latest, current?.owner == owner { show(latest) }
+    }
+
+    fileprivate func present(_ connection: RdConnection, _ frame: RdFrame) {
+        guard current === connection else { return }
+        let changed = latest?.description != frame.description
+        latest = frame
+        if surfaceOwner == connection.owner {
+            if changed { clearLayer() }
+            show(frame)
         }
+        if changed { event(connection.owner, frame.description) }
+    }
+
+    private let jpegLayer = CALayer()
+
+    private func show(_ frame: RdFrame) {
+        guard let layer else { return }
+        switch frame {
+        case .jpeg(let image):
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            if jpegLayer.superlayer !== layer {
+                jpegLayer.contentsGravity = .resizeAspect
+                jpegLayer.frame = layer.bounds
+                layer.addSublayer(jpegLayer)
+            }
+            jpegLayer.contents = image
+            CATransaction.commit()
+        case .h264(let sample):
+            let renderer = layer.sampleBufferRenderer
+            if renderer.status == .failed { renderer.flush() }
+            if renderer.isReadyForMoreMediaData { renderer.enqueue(sample) }
+        }
+    }
+
+    func layout(_ display: AVSampleBufferDisplayLayer) {
+        if jpegLayer.superlayer === display { jpegLayer.frame = display.bounds }
+    }
+
+    private func send(_ owner: String, _ packet: Data) -> String {
+        guard let current, current.owner == owner else { return "ignored" }
+        current.send(packet)
         return "ok"
     }
 
     func resize(payload: String) -> String {
-        let cols = payload.split(separator: "\t", omittingEmptySubsequences: false).map(String.init)
-        guard cols.count >= 6 else { return "ignored" }
-        let dev = UInt8(cols[1]) ?? 2
-        let w = UInt32(cols[2]) ?? 800
-        let h = UInt32(cols[3]) ?? 1280
-        let scale = UInt8(cols[4]) ?? 2
-        let quality = UInt8(cols[5]) ?? 0
-        lastWirePacket = TandemRdWire.encodeResize(device: dev, scale: scale, quality: quality, width: w, height: h)
-        sentCount += 1
-        return "ok:\(w)x\(h)"
+        let c = payload.components(separatedBy: "\t")
+        guard let packet = resizePacket(c.dropFirst()) else { return "ignored" }
+        return send(c[0], packet)
     }
 
     func setCursorMode(payload: String) -> String {
-        let cols = payload.split(separator: "\t", omittingEmptySubsequences: false).map(String.init)
-        let mode = UInt8(cols.count > 1 ? (UInt8(cols[1]) ?? 0) : 0)
-        cursorMode = mode != 0 ? 1 : 0
-        lastWirePacket = TandemRdWire.encodeCursorMode(localCursor: cursorMode == 1)
-        sentCount += 1
-        return "ok:\(cursorMode)"
+        let c = payload.components(separatedBy: "\t")
+        guard c.count == 2 else { return "ignored" }
+        return send(c[0], TandemRdWire.encodeCursorMode(localCursor: c[1] == "1"))
     }
+
+    func forceKeyframe(owner: String) -> String { send(owner, Data([17])) }
+    func wake(owner: String) -> String { send(owner, Data([19])) }
 
     func sendInput(payload: String) -> String {
-        let cols = payload.split(separator: "\t", omittingEmptySubsequences: false).map(String.init)
-        guard cols.count >= 2 else { return "ignored" }
-        let action = cols[1]
-        switch action {
-        case "move" where cols.count >= 4:
-            lastWirePacket = TandemRdWire.encodePointer(action: 0, button: 0, mods: 0, nx: UInt32(cols[2]) ?? 0, ny: UInt32(cols[3]) ?? 0)
-        case "down" where cols.count >= 5:
-            lastWirePacket = TandemRdWire.encodePointer(action: 1, button: UInt8(cols[4]) ?? 0, mods: 0, nx: UInt32(cols[2]) ?? 0, ny: UInt32(cols[3]) ?? 0)
-        case "up" where cols.count >= 5:
-            lastWirePacket = TandemRdWire.encodePointer(action: 2, button: UInt8(cols[4]) ?? 0, mods: 0, nx: UInt32(cols[2]) ?? 0, ny: UInt32(cols[3]) ?? 0)
-        case "click" where cols.count >= 4:
-            let nx = UInt32(cols[2]) ?? 0
-            let ny = UInt32(cols[3]) ?? 0
-            lastWirePacket = TandemRdWire.encodePointer(action: 2, button: 0, mods: 0, nx: nx, ny: ny)
-        case "right" where cols.count >= 4:
-            let nx = UInt32(cols[2]) ?? 0
-            let ny = UInt32(cols[3]) ?? 0
-            lastWirePacket = TandemRdWire.encodePointer(action: 2, button: 2, mods: 0, nx: nx, ny: ny)
-        case "scroll" where cols.count >= 6:
-            lastWirePacket = TandemRdWire.encodeScroll(mods: 0, dx: Int32(cols[2]) ?? 0, dy: Int32(cols[3]) ?? 0, nx: UInt32(cols[4]) ?? 0, ny: UInt32(cols[5]) ?? 0)
-        case "release":
-            lastWirePacket = Data([15])
-        case "zoomed" where cols.count >= 3:
-            lastWirePacket = Data([18, cols[2] == "1" ? 1 : 0])
-        default:
-            break
+        let parts = payload.split(separator: "\t", maxSplits: 2, omittingEmptySubsequences: false)
+        guard parts.count >= 2, let current, parts[0] == current.owner else { return "ignored" }
+        let value = parts.count == 3 ? String(parts[2]) : ""
+        let args = value.components(separatedBy: "\t")
+        switch parts[1] {
+        case "move", "down", "up", "click", "right":
+            guard args.count >= 2, let x = UInt32(args[0]), let y = UInt32(args[1]) else { return "ignored" }
+            let button: UInt8 = parts[1] == "right" ? 2 : (args.count > 2 ? UInt8(args[2]) ?? 0 : 0)
+            func pointer(_ action: UInt8) {
+                current.send(TandemRdWire.encodePointer(action: action, button: button, mods: 0, nx: x, ny: y))
+            }
+            switch parts[1] {
+            case "move": pointer(0)
+            case "down": pointer(1)
+            case "up": pointer(2)
+            default: pointer(1); pointer(2)
+            }
+        case "scroll":
+            guard args.count == 4, let dx = Int32(args[0]), let dy = Int32(args[1]),
+                  let x = UInt32(args[2]), let y = UInt32(args[3]) else { return "ignored" }
+            current.send(TandemRdWire.encodeScroll(mods: 0, dx: dx, dy: dy, nx: x, ny: y))
+        case "key":
+            guard args.count == 2, let code = UInt8(args[0]), code < 128, let mods = UInt8(args[1]), mods < 32 else { return "ignored" }
+            current.send(Data([12,1,code,mods,0]))
+            current.send(Data([12,0,code,mods,0]))
+        case "text":
+            guard !value.isEmpty, value.utf8.count <= 65536 else { return "ignored" }
+            var packet = Data([14]), units = 0
+            for scalar in value.unicodeScalars {
+                if units + scalar.utf16.count > 1024 {
+                    current.send(packet)
+                    packet = Data([14])
+                    units = 0
+                }
+                packet.append(contentsOf: scalar.utf8)
+                units += scalar.utf16.count
+            }
+            current.send(packet)
+        case "release": current.send(Data([15]))
+        case "zoomed": current.send(Data([18, value == "1" ? 1 : 0]))
+        default: return "ignored"
         }
-        sentCount += 1
-        return "ok"
-    }
-
-    func forceKeyframe(owner: String) -> String {
-        lastWirePacket = Data([17])
-        sentCount += 1
-        return "ok"
-    }
-
-    func wake(owner: String) -> String {
-        lastWirePacket = Data([19])
-        sentCount += 1
         return "ok"
     }
 
     func clipboard(payload: String) -> String {
-        let cols = payload.split(separator: "\t", omittingEmptySubsequences: false).map(String.init)
-        let action = cols.count > 1 ? cols[1] : "copy"
-        if action == "paste" {
+        let c = payload.components(separatedBy: "\t")
+        guard c.count == 3, let current, c[0] == current.owner else { return "ignored" }
+        serial &+= 1
+        incoming = Data()
+        boardDeadline = 0
+        #if os(iOS)
+        let board = UIPasteboard.general
+        #else
+        let board = NSPasteboard.general
+        #endif
+        if c[1] == "copy" {
+            revision = board.changeCount
+            boardDeadline = ProcessInfo.processInfo.systemUptime + 10
+            var request = Data([20,8,8])
+            TandemRdWire.appendU32LE(&request, serial)
+            current.send(request)
+            current.send(Data([12,0,8,8,0]))
+        } else if c[1] == "paste" {
             #if os(iOS)
-            let text = UIPasteboard.general.string ?? ""
-            #elseif os(macOS)
-            let text = NSPasteboard.general.string(forType: .string) ?? ""
+            let png = board.data(forPasteboardType: "public.png"), text = board.string
             #else
-            let text = ""
+            let png = board.data(forType: .png), text = board.string(forType: .string)
             #endif
-            return "ok:paste:\(text.utf8.count)"
-        }
-        return "ok:copy"
+            guard let bytes = png ?? text?.data(using: .utf8), !bytes.isEmpty,
+                  bytes.count <= (png == nil ? 65536 : 8388608) else { return "ignored" }
+            for offset in stride(from: 0, to: bytes.count, by: 49152) {
+                var packet = Data([21, png == nil ? 0 : 1, 8])
+                for n in [serial, UInt32(bytes.count), UInt32(offset)] { TandemRdWire.appendU32LE(&packet, n) }
+                packet.append(bytes[offset..<min(offset + 49152, bytes.count)])
+                current.send(packet)
+            }
+        } else { return "ignored" }
+        return "ok"
+    }
+
+    fileprivate func receiveBoard(_ connection: RdConnection, _ b: Data) {
+        guard current === connection, (16...49167).contains(b.count), b[1] <= 1, b[2] == 0,
+              ProcessInfo.processInfo.systemUptime < boardDeadline else { return }
+        func number(_ index: Int) -> Int { b[index..<index+4].reversed().reduce(0) { $0 << 8 | Int($1) } }
+        let total = number(7), offset = number(11)
+        guard number(3) == Int(serial), total <= (b[1] == 0 ? 65536 : 8388608), offset + b.count - 15 <= total else { return }
+        if offset == 0 { incoming = Data(); boardHeader = b.prefix(11) }
+        guard incoming.count == offset, boardHeader == b.prefix(11) else { return }
+        incoming.append(b.dropFirst(15))
+        guard incoming.count == total else { return }
+        boardDeadline = 0
+        defer { incoming = Data() }
+        if b[1] == 1 {
+            guard incoming.count >= 33, incoming.starts(with: [137,80,78,71,13,10,26,10,0,0,0,13,73,72,68,82]) else { return }
+            let w = incoming[16...19].reduce(0) { $0 << 8 | Int($1) }
+            let h = incoming[20...23].reduce(0) { $0 << 8 | Int($1) }
+            guard (1...16384).contains(w), (1...16384).contains(h), w*h <= 32000000 else { return }
+        } else if String(data: incoming, encoding: .utf8) == nil { return }
+        #if os(iOS)
+        let board = UIPasteboard.general
+        guard board.changeCount == revision else { return }
+        board.setData(incoming, forPasteboardType: b[1] == 1 ? "public.png" : "public.utf8-plain-text")
+        #else
+        let board = NSPasteboard.general
+        guard board.changeCount == revision else { return }
+        board.clearContents()
+        board.setData(incoming, forType: b[1] == 1 ? .png : .string)
+        #endif
     }
 }
 
@@ -279,6 +627,7 @@ private final class TandemRdNativeSurfaceView: UIView {
     override func layoutSubviews() {
         super.layoutSubviews()
         displayLayer.frame = bounds
+        TandemRemoteDesktopHost.shared.layout(displayLayer)
     }
 
     private func twoFingerMetrics(_ event: UIEvent?) -> (CGPoint, CGFloat)? {
@@ -330,11 +679,13 @@ private struct TandemRdSurfaceRepresentable: UIViewRepresentable {
     func makeUIView(context: Context) -> TandemRdNativeSurfaceView {
         let view = TandemRdNativeSurfaceView(frame: .zero)
         view.onTwoFingerEvent = say
+        TandemRemoteDesktopHost.shared.attach(view.displayLayer, config)
         return view
     }
 
     func updateUIView(_ uiView: TandemRdNativeSurfaceView, context: Context) {
         uiView.onTwoFingerEvent = say
+        TandemRemoteDesktopHost.shared.attach(uiView.displayLayer, config)
     }
 }
 #elseif os(macOS)
@@ -355,6 +706,7 @@ private final class TandemRdNativeSurfaceView: NSView {
     override func layout() {
         super.layout()
         displayLayer.frame = bounds
+        TandemRemoteDesktopHost.shared.layout(displayLayer)
     }
 }
 
@@ -363,9 +715,13 @@ private struct TandemRdSurfaceRepresentable: NSViewRepresentable {
     let say: (String) -> Void
 
     func makeNSView(context: Context) -> TandemRdNativeSurfaceView {
-        TandemRdNativeSurfaceView(frame: .zero)
+        let view = TandemRdNativeSurfaceView(frame: .zero)
+        TandemRemoteDesktopHost.shared.attach(view.displayLayer, config)
+        return view
     }
 
-    func updateNSView(_ nsView: TandemRdNativeSurfaceView, context: Context) {}
+    func updateNSView(_ nsView: TandemRdNativeSurfaceView, context: Context) {
+        TandemRemoteDesktopHost.shared.attach(nsView.displayLayer, config)
+    }
 }
 #endif

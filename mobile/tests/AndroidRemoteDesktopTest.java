@@ -54,6 +54,21 @@ public final class AndroidRemoteDesktopTest {
         check(cmLocal.length == 2 && cmLocal[0] == 23 && cmLocal[1] == 1, "cursorMode local mismatch");
         check(cmHost.length == 2 && cmHost[0] == 23 && cmHost[1] == 0, "cursorMode host mismatch");
 
+        byte[][] click = TandemRemoteDesktopBridge.encodeInput("right\t65535\t17");
+        check(click.length == 2 && click[0][1] == 1 && click[1][1] == 2 && click[0][2] == 2,
+                "right click must send down and up");
+        byte[][] key = TandemRemoteDesktopBridge.encodeInput("key\t36\t8");
+        check(java.util.Arrays.equals(key[0], new byte[]{12,1,36,8,0}) && key[1][1] == 0, "key combo");
+        String value = "a".repeat(1023) + "🚀\ttext\n";
+        byte[][] chunks = TandemRemoteDesktopBridge.encodeInput("text\t" + value);
+        StringBuilder roundTrip = new StringBuilder();
+        for (byte[] part : chunks) {
+            check(part[0] == 14 && part.length <= 4097, "text packet bounds");
+            roundTrip.append(new String(part, 1, part.length-1, java.nio.charset.StandardCharsets.UTF_8));
+        }
+        check(value.contentEquals(roundTrip), "UTF-8 and embedded tabs must survive chunk boundary");
+        check(java.util.Arrays.equals(resize, TandemRemoteDesktopBridge.encodeInput("resize\t2\t800\t1280\t2\t0")[0]), "resize TSV");
+
         System.out.println("RD_PARITY desktop=" + desk.width + "x" + desk.height + "@" + desk.scale);
         System.out.println("RD_PARITY phone_portrait=" + phonePortrait.width + "x" + phonePortrait.height + "@" + phonePortrait.scale);
         System.out.println("RD_PARITY phone_landscape=" + phoneLandscape.width + "x" + phoneLandscape.height + "@" + phoneLandscape.scale);

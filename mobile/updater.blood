@@ -31,7 +31,7 @@ pub fn parse_update_channel(s: str) -> UpdateChannel {
 /// Public HTTPS manifest URL for the selected channel (no GitHub CLI or token required).
 pub fn update_manifest_url(ch: UpdateChannel) -> str {
     match ch {
-        .Stable => "$UPDATE_RELEASES_BASE/latest/download/mobile-manifest.tsv"
+        .Stable => "$UPDATE_RELEASES_BASE/download/mobile-stable-latest/mobile-manifest.tsv"
         .Beta => "$UPDATE_RELEASES_BASE/download/mobile-beta-latest/mobile-manifest.tsv"
     }
 }

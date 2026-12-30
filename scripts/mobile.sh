@@ -4,7 +4,7 @@ cd "$(dirname "$0")/.."
 export PATH="$HOME/.blood/bin:$PATH"
 
 rev=3fee6eb22f62ae3824d7347c3058fb757c69441c
-src="build/vein-$rev"
+src="build/mobile-vein-$rev"
 app="tandem_mobile"
 
 die() {
@@ -175,6 +175,26 @@ do_sync() {
         perl -pi -e 's#platform=\$\(ls -d "\$sdk"/platforms/android-\* 2>/dev/null \| sort -t- -k2 -n \| tail -1\)#platform=\${ANDROID_PLATFORM:-}; if [ -z "\$platform" ]; then for _api in 36 35 34 33; do [ -f "\$sdk/platforms/android-\$_api/android.jar" ] && platform="\$sdk/platforms/android-\$_api" && break; done; fi; [ -n "\$platform" ] || platform=\$(ls -d "\$sdk"/platforms/android-[0-9][0-9] 2>/dev/null | sort -t- -k2 -n | tail -1)#' "$src/tools/android/vein.sh"
     fi
 
+    if [ -f mobile/android/install.sh ]; then
+        sh mobile/android/install.sh "$src" >&2
+    fi
+
+    # Vein links the app and extension separately. Keep both link maps for tests
+    # since release binaries have their local symbols stripped.
+    if ! grep -q TANDEM_NATIVE "$src/bin/vein"; then
+        perl -pi -e '
+            s/fresh "\$exe" /fresh "\$exe" "\$TANDEM_NATIVE" / if /\$\{swift%/;
+            s/\$swift -lobjc/\$swift "\$TANDEM_NATIVE"\/*.o "\$TANDEM_NATIVE"\/libsodium.a -lobjc/;
+            s/ -o "\$exe.new"/ -Wl,-map,"\$out\/link.map" -o "\$exe.new"/ if /-fapplication-extension /;
+        ' "$src/bin/vein"
+    fi
+    if ! grep -q 'clang-jni' "$src/tools/android/vein.sh"; then
+        perl -pi -e '
+            s/fresh "\$out\/blood" /fresh "\$out\/blood" "\$TANDEM_NATIVE" / if /libveinapp.so/;
+            s#"\$llvm/clang"#"\$ROOT/\$TANDEM_NATIVE/clang-jni"# if /clang_with .* -lveinhost/;
+        ' "$src/tools/android/vein.sh"
+    fi
+
     # Optional release version/build overrides from CI (MOBILE_VERSION / MOBILE_BUILD)
     if [ -n "${MOBILE_VERSION:-}" ]; then
         conf_ver="$MOBILE_VERSION"
@@ -188,6 +208,16 @@ do_sync() {
         perl -pi -e "s/^BUILD=.*/BUILD=${MOBILE_BUILD}/" "$src/apps/$app/vein.conf"
         perl -pi -e "s/^pub const APP_BUILD: u32 = .*/pub const APP_BUILD: u32 = ${MOBILE_BUILD}/" "$src/apps/$app/updater.blood"
     fi
+}
+
+prepare_native() {
+    case "$1" in
+        --ios) native_sdk=iphonesimulator ;;
+        --device) native_sdk=iphoneos ;;
+        --android) native_sdk=android ;;
+    esac
+    export TANDEM_NATIVE="build/td-$native_sdk/link"
+    sh scripts/mobile-native.sh "$native_sdk" "$src/build/td-$native_sdk"
 }
 
 [ $# -gt 0 ] || usage 2
@@ -222,12 +252,15 @@ case "$cmd" in
             esac
         done
         do_sync
+        prepare_native "$target_flag"
         # shellcheck disable=SC2086
         (cd "$src" && bin/vein build "$app" "$target_flag" $extra_flags)
         ;;
     package-ios)
         MOBILE_IOS_MARKETING_VERSION=1 do_sync
-        ipa=$(cd "$src" && bin/vein package "$app" --ios | tail -1)
+        prepare_native --device
+        ipa=$(cd "$src" && bin/vein package "$app" --ios)
+        ipa=$(printf '%s\n' "$ipa" | tail -1)
         bundle="$src/build/${app}-device/Tandem.app"
         sign_id=$(sed -n '2p' "$src/build/${app}-device/signing" 2>/dev/null || true)
         [ -n "$sign_id" ] || die "missing distribution signing identity after vein package"
@@ -259,6 +292,7 @@ case "$cmd" in
             esac
         done
         do_sync
+        prepare_native "$target_flag"
         # shellcheck disable=SC2086
         (cd "$src" && bin/vein run "$app" "$target_flag" $extra_flags)
         ;;
@@ -273,6 +307,7 @@ case "$cmd" in
         ensure_vein
         require_android_env
         do_sync
+        prepare_native --android
         # shellcheck disable=SC2086
         (cd "$src" && bin/vein build "$app" --android $extra_flags)
         ;;
@@ -280,7 +315,9 @@ case "$cmd" in
         ensure_vein
         require_android_env
         do_sync
-        built_apk=$(cd "$src" && bin/vein build "$app" --android | tail -1)
+        prepare_native --android
+        built_apk=$(cd "$src" && bin/vein build "$app" --android)
+        built_apk=$(printf '%s\n' "$built_apk" | tail -1)
         [ -f "$built_apk" ] || die "missing built APK at $built_apk"
         tools=$(pick_android_build_tools "${ANDROID_HOME}")
         ver="${MOBILE_VERSION:-$(awk -F= '/^VERSION=/{print $2}' "$src/apps/$app/vein.conf")}"
@@ -315,6 +352,7 @@ case "$cmd" in
         ensure_vein
         require_android_env
         do_sync
+        prepare_native --android
         (cd "$src" && bin/vein run "$app" --android)
         ;;
     doctor)

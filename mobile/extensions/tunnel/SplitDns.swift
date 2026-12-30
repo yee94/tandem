@@ -6,6 +6,8 @@ public struct TunnelRoute: Equatable, Sendable {
     public let virtualIP: UInt32
     public let deviceHost: String
     public let targetPort: UInt16
+    public let path: String
+    public let card: String
     public let routeKind: String
 
     public init(
@@ -13,12 +15,16 @@ public struct TunnelRoute: Equatable, Sendable {
         virtualIP: UInt32,
         deviceHost: String,
         targetPort: UInt16,
+        path: String,
+        card: String,
         routeKind: String
     ) {
         self.domain = SplitDnsEngine.normalizeDomain(domain)
         self.virtualIP = virtualIP
         self.deviceHost = deviceHost
         self.targetPort = targetPort
+        self.path = path
+        self.card = card
         self.routeKind = routeKind
     }
 
@@ -149,6 +155,8 @@ public struct SplitDnsEngine: Sendable {
                 virtualIP: assignedIP,
                 deviceHost: route.deviceHost,
                 targetPort: route.targetPort,
+                path: route.path,
+                card: route.card,
                 routeKind: route.routeKind
             )
             deduped.append(resolved)
@@ -271,53 +279,18 @@ public struct SplitDnsEngine: Sendable {
 
     // MARK: - Route Table Parsing & Lookup
 
-    /// Parses TSV lines: `domain\tvirtual_ip\tdevice_host\ttarget_port\troute_kind`
+    /// Parses the seven route columns defined in td_mobile.h.
     public static func parseRoutesTSV(_ tsv: String) -> [TunnelRoute] {
-        var routes: [TunnelRoute] = []
-        var usedSlots: Set<UInt32> = []
-        var seenDomains: Set<String> = []
-
-        for rawLine in tsv.split(whereSeparator: { $0 == "\n" || $0 == "\r" }) {
-            let line = rawLine.trimmingCharacters(in: .whitespaces)
-            if line.isEmpty || line.hasPrefix("#") { continue }
+        tsv.split(whereSeparator: \.isNewline).compactMap { line in
             let cols = line.split(separator: "\t", omittingEmptySubsequences: false).map(String.init)
-            guard cols.count >= 5 else { continue }
-
-            let domain = normalizeDomain(cols[0])
-            guard !domain.isEmpty, !seenDomains.contains(domain) else { continue }
-            seenDomains.insert(domain)
-
-            let parsedIP = parseIPv4(cols[1])
-            let virtualIP: UInt32
-            if let ip = parsedIP, isAllocatableVirtualIP(ip) {
-                let slot = ip &- virtualNetwork
-                if !usedSlots.contains(slot) {
-                    usedSlots.insert(slot)
-                    virtualIP = ip
-                } else {
-                    let probed = probeSlot(startingAt: baseSlot(for: domain), usedSlots: &usedSlots)
-                    virtualIP = virtualNetwork &+ probed
-                }
-            } else {
-                let probed = probeSlot(startingAt: baseSlot(for: domain), usedSlots: &usedSlots)
-                virtualIP = virtualNetwork &+ probed
-            }
-
-            let deviceHost = cols[2].trimmingCharacters(in: .whitespaces)
-            let targetPort = UInt16(cols[3].trimmingCharacters(in: .whitespaces)) ?? 80
-            let routeKind = cols[4].trimmingCharacters(in: .whitespaces)
-
-            routes.append(
-                TunnelRoute(
-                    domain: domain,
-                    virtualIP: virtualIP,
-                    deviceHost: deviceHost,
-                    targetPort: targetPort,
-                    routeKind: routeKind.isEmpty ? "lan" : routeKind
-                )
-            )
+            guard cols.count == 7, !cols[0].isEmpty, !cols[2].isEmpty,
+                  let ip = parseIPv4(cols[1]), isAllocatableVirtualIP(ip), formatIPv4(ip) == cols[1],
+                  let port = UInt16(cols[3]), String(port) == cols[3], !cols[5].isEmpty,
+                  port > 0 || cols[6] == "machine",
+                  cols[6] == "machine" || cols[6] == "alias" else { return nil }
+            return TunnelRoute(domain: cols[0], virtualIP: ip, deviceHost: cols[2], targetPort: port,
+                               path: cols[4], card: cols[5], routeKind: cols[6])
         }
-        return routes
     }
 
     public func isInRootZone(_ domain: String) -> Bool {
@@ -665,5 +638,33 @@ public struct SplitDnsEngine: Sendable {
         out[offset + 1] = UInt8((value >> 16) & 0xFF)
         out[offset + 2] = UInt8((value >> 8) & 0xFF)
         out[offset + 3] = UInt8(value & 0xFF)
+    }
+}
+
+struct TunnelSnapshot: Decodable {
+    let renewal: String?
+    let config: String
+    let expires: String
+    let routes: String
+    let zone: String?
+
+    func validated(now: Int64, currentZone: String? = nil) -> (deadline: Int64, dns: SplitDnsEngine, table: String)? {
+        let lines = config.split(separator: "\n", omittingEmptySubsequences: false)
+        let header = lines.first?.split(separator: "\t", omittingEmptySubsequences: false) ?? []
+        guard let zone = zone ?? currentZone, let deadline = Int64(expires), deadline > now,
+              !config.utf8.contains(0), !routes.utf8.contains(0),
+              header.count == 8, header.allSatisfy({ !$0.isEmpty }),
+              header[6].utf8.count == 64, header[6].allSatisfy(\.isHexDigit),
+              !zone.isEmpty, zone == SplitDnsEngine.normalizeZone(zone) else { return nil }
+        let entries = SplitDnsEngine.parseRoutesTSV(routes)
+        let rows = routes.split(whereSeparator: \.isNewline)
+        guard entries.count == rows.count,
+              Set(entries.map(\.virtualIP)).count == entries.count else { return nil }
+        // The verified inbox and the route table may arrive in separate messages.
+        let peers = Set(lines.dropFirst().map(String.init))
+        let allowed = zip(entries, rows).filter { peers.contains($0.0.card) }
+        let dns = SplitDnsEngine(rootZone: zone, routes: allowed.map { $0.0 })
+        guard dns.routes.count == allowed.count else { return nil }
+        return (deadline, dns, allowed.map { String($0.1) }.joined(separator: "\n"))
     }
 }
