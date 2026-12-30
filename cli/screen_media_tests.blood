@@ -40,10 +40,18 @@ test "LAN media uses a fresh challenge, expires without echoes and leaves TCP ac
             assert std.sys.Net.send_to(a,dest,tx.wire[0..n])? == n
             let m = pack(mut tx,transport.DATA,1,0,[17])?
             assert std.sys.Net.send_to(a,dest,tx.wire[0..m])? == m
-            wait_socket(sock,.Readable,std.perf.now_ns()+HELLO_LIMIT)?
             let viewer = ScreenSession { started: true, viewer: true, caps: 1 }
-            let ack = receive_media_batch(mut viewer,mut rx,a,udp,mut wire)?
-            assert ack == .Some(source) && rx.window.take().is_some() && rx.window.expected == 1
+            let until = std.perf.now_ns()+HELLO_LIMIT
+            let acknowledged = false
+            while !acknowledged || rx.measure.down == 0 {
+                wait_socket(sock,.Readable,until)?
+                let ack = receive_media_batch(mut viewer,mut rx,a,udp,mut wire)?
+                if ack.is_some() {
+                    assert ack == .Some(source) && !acknowledged
+                    acknowledged = true
+                }
+            }
+            assert rx.window.take().is_some() && rx.window.expected == 1
             assert rx.measure.down == transport.UDP_BODY
         }
         let later = tx.media_path.seen+3_000_000_000
