@@ -4,6 +4,7 @@ pub extern service Screen {
     fn open(role: u32, host: [u8]) -> i32 = "td_screen_open"
     fn pump() -> i32 = "td_screen_pump"
     fn take(mut bytes: [u8]) -> u64 = "td_screen_take"
+    fn take_input(mut bytes: [u8]) -> u64 = "td_screen_take_input"
     fn apply(bytes: [u8]) -> i32 = "td_screen_apply"
     fn resize(w: u32,h: u32,scale: u32,pw: u32,ph: u32,quality: u8) -> i32 = "td_screen_resize"
     fn close() = "td_screen_close"
@@ -24,7 +25,7 @@ priv fn screen_role(mode: str) -> u32 {
 priv fn select_screen(mut s: PeerSession, hello: Vec<str>) fails { std.sys.IoError } {
     if hello.is_empty() || hello[0].len() != 64 { fail refused() }
     if hello.len() == 1 { return }
-    if !std.os.macos() || !s.auto || s.sending || s.service != "host-v1" || s.screen != 0 || hello.len() != 2 || hello[1] != "screen-v1" { fail refused() }
+    if (!std.os.macos() && !std.os.windows()) || !s.auto || s.sending || s.service != "host-v1" || s.screen != 0 || hello.len() != 2 || hello[1] != "screen-v1" { fail refused() }
     s.screen = screen_role("curtain")
 }
 
@@ -35,6 +36,21 @@ priv struct ScreenSession {
     inbox: transport.ScreenInbox = transport.ScreenInbox {}
     decoder: transport.Decoder = transport.Decoder {}
     request_key: bool = false
+    offered: u8 = 0
+    caps: u8 = 0
+    confirmed: bool = false
+    jpeg: bool = false
+    media: transport.MediaQueue = transport.MediaQueue {}
+    input: InputLane = InputLane {}
+    priority: Vec<u8> = Vec.filled<u8>(12,0)
+    shard: u64 = 0
+    level: u8 = 1
+    frame_level: u8 = 1
+    report: u64 = 0
+    last_request: u64 = 0
+    last_feedback: u64 = 0
+    unconfirmed: u64 = 0
+    resume_udp: u64 = 0
     text: Vec<std.bytes.Bytes> = []
     text_index: u64 = 0
     out: Vec<u8> = []
@@ -72,17 +88,17 @@ priv fn receive_screen_record(mut r: ScreenReader, mut l: Link, fd: std.os.Fd, u
 
 priv fn screen_start(role: u32, host: str) -> ScreenSession needs { Screen } fails { std.sys.IoError } {
     if role == 0 { return ScreenSession {} }
-    if !std.os.macos() { fail refused() }
+    if !std.os.macos() && !std.os.windows() { fail refused() }
     if Screen.open(role,host) != 1 { fail refused() }
     ScreenSession { viewer: role == 4, out: Vec.filled<u8>(transport.SCREEN_MAX,0) }
 }
 
 priv fn screen_close(role: u32) needs { Screen } {
-    if std.os.macos() && role != 0 { Screen.close() }
+    if (std.os.macos() || std.os.windows()) && role != 0 { Screen.close() }
 }
 
 priv fn screen_receive(mut s: ScreenSession, packet: [u8]) needs { Screen } fails { std.sys.IoError } {
-    if !std.os.macos() || !s.inbox.append(packet) { fail refused() }
+    if (!std.os.macos() && !std.os.windows()) || !s.inbox.append(packet) { fail refused() }
     if s.inbox.bytes.len() != s.inbox.size { return }
     let b = s.inbox.bytes.view_of()
     if !transport.screen_valid(s.viewer,b) { fail refused() }
@@ -92,12 +108,15 @@ priv fn screen_receive(mut s: ScreenSession, packet: [u8]) needs { Screen } fail
     } else {
         if !s.started { fail refused() }
         if b[0] == 2 {
-            let seq = b[11].to_u64()*16777216+b[12].to_u64()*65536+b[13].to_u64()*256+b[14].to_u64()
+            let seq = transport.video_sequence(b)
+            if b[16] == 0xa1 || b[16] == 0xa3 { s.offered = b[16] & 3 }
             match s.decoder.receive(seq,(b[5]&1) != 0) {
                 .RequestKey => { s.request_key = true }
                 .Skip => {}
                 .Show => {
                     if Screen.apply(b) != 1 { fail refused() }
+                    s.jpeg = false
+                    if (b[5]&1) != 0 { s.media.lost = false }
                     s.received_frame = true
                 }
             }
@@ -108,8 +127,14 @@ priv fn screen_receive(mut s: ScreenSession, packet: [u8]) needs { Screen } fail
                 if Screen.apply(chunk) != 1 { fail refused() }
             }
         } else {
+            if b[0] == 25 && s.caps != 3 { fail refused() }
+            if b[0] == 1 && b.len >= 27 && std.bytes.eq(b[19..27],[255,239,0,6,84,68,77,3]) { s.offered = 3 }
             if Screen.apply(b) != 1 { fail refused() }
-            if b[0] == 1 { s.received_frame = true }
+            if b[0] == 1 {
+                if !s.jpeg { s.media = transport.MediaQueue {} }
+                s.jpeg = true
+                s.received_frame = true
+            }
         }
     }
     s.started = true
@@ -118,10 +143,30 @@ priv fn screen_receive(mut s: ScreenSession, packet: [u8]) needs { Screen } fail
 }
 
 priv fn screen_tick(mut s: ScreenSession, mut l: Link, fd: std.os.Fd, udp: Option<std.os.Fd>, lan: Vec<std.os.Fd>) -> bool needs { Screen, std.sys.Net, std.sys.Poll, std.sys.Stdio, Sodium } fails { std.sys.IoError } {
-    if !std.os.macos() { fail refused() }
+    if !std.os.macos() && !std.os.windows() { fail refused() }
     if Screen.pump() != 1 { return false }
+    if s.viewer && (!l.lan_active || s.input.sender.lan_changed(l.ipv6,l.lan_remote)) && !s.input.sender.lan_history.is_empty() {
+        flush_lan_inputs(mut s.input,mut l,fd)?
+    }
+    if !s.viewer && s.confirmed && (s.input.receiver.gap_since != 0 || s.input.receiver.pending_move.is_some()) {
+        for event in s.input.receiver.expire(std.perf.now_ns()) {
+            if Screen.apply(event) != 1 { fail refused() }
+        }
+    }
+    if s.viewer && s.received_frame { screen_playout(mut s,mut l,fd)? }
+    if s.viewer && s.confirmed && s.offset < s.size && s.out[0] == 21 {
+        for _ in 0..32u64 {
+            let n = Screen.take_input(mut s.priority)
+            if n == 0 { break }
+            if n > s.priority.len() { fail refused() }
+            send_input(mut s.input,mut l,fd,udp,lan,s.priority[0..n])?
+        }
+    }
+    if !s.viewer && s.caps != 0 && !s.confirmed {
+        control(mut l,fd,transport.SCREEN_CAPS,[s.caps])?
+        s.confirmed = true
+    }
     for _ in 0..64u64 {
-        if l.window.pending.len() >= l.window.limit { break }
         if s.offset == s.size {
             s.offset = 0
             if s.request_key { s.request_key = false; s.out[0] = 17; s.size = 1 }
@@ -145,7 +190,23 @@ priv fn screen_tick(mut s: ScreenSession, mut l: Link, fd: std.os.Fd, udp: Optio
             if s.size == 0 { break }
             if s.size > transport.SCREEN_MAX || !transport.screen_valid(!s.viewer,s.out[0..s.size]) { fail refused() }
             if s.viewer && s.out[0] == 10 { s.started = true }
+            if !s.viewer && s.caps == 0 { screen_offer(mut s) }
+            if s.viewer && s.confirmed && transport.input_supported(s.out[0..s.size]) {
+                send_input(mut s.input,mut l,fd,udp,lan,s.out[0..s.size])?
+                s.offset = s.size
+                continue
+            }
         }
+        if !s.viewer && s.caps != 0 && s.out[0] == 2 && s.offset == 0 && std.perf.now_ns() >= s.resume_udp {
+            let target = if l.lan_active { l.media_path.peer } else { l.direct }
+            if target is .Some(addr) && udp is .Some(sock) {
+                if send_video_shard(mut s,mut l,sock,addr)? { continue }
+            }
+        }
+        // A path change or a local send failure can interrupt a frame.
+        // Restart it intact on the reliable path, never midway through.
+        s.shard = 0
+        if l.window.pending.len() >= l.window.limit { break }
         let cap = if l.direct.is_some() { transport.UDP_BODY } else { transport.TCP_BODY }
         let end = if s.size-s.offset > cap { s.offset+cap } else { s.size }
         emit(mut l,fd,udp,lan,transport.DATA,s.size.to_u32(),s.out[s.offset..end])?

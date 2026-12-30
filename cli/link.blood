@@ -18,30 +18,45 @@ priv fn link_dial(root: str, mut server: std.sys.SocketAddr) -> std.os.Fd from {
     fail refused()
 }
 
+priv fn link_desktop_screen(direct_desktop: bool, rdp: bool, op: str, macos: bool, windows: bool) -> u32 {
+    if direct_desktop && (macos || (windows && !rdp)) { return screen_role("view") }
+    screen_role(op)
+}
+
+priv fn link_screen_allowed(screen: u32, count: u64, port: str, macos: bool, windows: bool) -> bool {
+    if screen == 0 { return true }
+    // Explicit curtain, blackout and extend require a macOS virtual display.
+    // Windows hosts only share a physical screen after local consent.
+    (macos || (windows && screen == 4)) && count == 4 && port == "5900"
+}
+
 priv fn link_command(raw: Vec<str>) -> u8 needs { std.tasks.Tasks, Interfaces, Screen, Windows, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Unix, std.sys.Dns, Sodium } fails { std.sys.IoError } {
     let t = cli_strings()
     let args = Vec.new<str>()
     let attached = false
     let udp_enabled = false
+    let rdp = false
     for arg in raw {
         if arg == "--udp" { udp_enabled = true }
         else if arg == "--attached" { attached = true }
+        else if arg == "--rdp" { rdp = true }
         else if arg.starts_with("--") { return error(t.link_unknown_option) }
         else { args.push(arg.clone()) }
     }
-    if args.len()==3 && args[1]=="serve" && !attached { return serve_links(endpoint(args[2])?)? }
-    if args.len()==2 && args[1]=="up" { return host_devices(attached,udp_enabled)? }
+    if args.len()==3 && args[1]=="serve" && !attached && !rdp { return serve_links(endpoint(args[2])?)? }
+    if args.len()==2 && args[1]=="up" && !rdp { return host_devices(attached,udp_enabled)? }
     let catalog = args.len()==3 && args[1]=="services"
     let presence = args.len()==3 && args[1]=="presence"
     let direct_desktop = args.len()==3 && args[1]=="desktop"
-    if direct_desktop { args.push(if std.os.windows() { "3389" } else { "5900" }) }
+    if rdp && (!std.os.windows() || !direct_desktop) { fail refused() }
+    if direct_desktop { args.push(if std.os.windows() && rdp { "3389" } else { "5900" }) }
     if catalog || presence || (args.len()==3 && args[1]=="host") { args.push("") }
     let count = args.len()
     if count < 4 || count > 5 { fail refused() }
-    let screen = if direct_desktop && std.os.macos() { screen_role("view") } else { screen_role(args[1]) }
+    let screen = link_desktop_screen(direct_desktop, rdp, args[1], std.os.macos(), std.os.windows())
     let machine = catalog || presence || direct_desktop || args[1] == "host" || args[1] == "access" || args[1] == "socks"
     if screen != 0 {
-        if !std.os.macos() || count != 4 || args[3] != "5900" { fail refused() }
+        if !link_screen_allowed(screen, count, args[3], std.os.macos(), std.os.windows()) { fail refused() }
     } else if !machine && !(args[1]=="share" || args[1]=="connect" || args[1]=="desktop") { fail refused() }
     let sk = Vec.filled<u8>(64, 0)
     defer Sodium.clear(mut sk)

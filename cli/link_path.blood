@@ -16,6 +16,7 @@ priv struct Link {
     services: Vec<Transfer> = []
     ipv6: bool = false
     dual: bool = false
+    wan_offered: bool = false
     challenge: Vec<u8> = Vec.filled<u8>(16, 0)
     direct: Option<std.sys.SocketAddr> = .None
     seen: u64 = 0
@@ -23,6 +24,9 @@ priv struct Link {
     cooldown: u64 = 0
     measure: Transfer = Transfer { route: "relay" }
     started: u64 = 0
+    realtime_size: u64 = 0
+    realtime_seq: u64 = 0
+    media_path: MediaPath = MediaPath {}
 }
 
 priv fn observe(udp: std.os.Fd, server: std.sys.SocketAddr) -> Option<std.sys.SocketAddr> needs { Sodium, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
@@ -66,6 +70,7 @@ priv fn control(mut l: Link, fd: std.os.Fd, kind: u8, data: [u8]) needs { Sodium
 priv fn fallback(mut l: Link, fd: std.os.Fd) needs { std.sys.Net, std.sys.Poll, std.sys.Stdio } fails { std.sys.IoError } {
     if l.direct.is_some() || l.lan_active { std.sys.Stdio.write_out("relay\n")? }
     l.lan_active = false
+    l.media_path = MediaPath {}
     l.direct = .None
     l.cooldown = std.perf.now_ns()+3000000000
     let until = std.perf.now_ns()+HELLO_LIMIT
@@ -116,6 +121,18 @@ priv fn ingest(mut l: Link, udp: Option<std.os.Fd>, packet: [u8], source: Option
     if !transport.valid(l.plain[0..n]) { fail refused() }
     let kind = l.plain[4]
     let now = std.perf.now_ns()
+    if kind >= transport.MEDIA {
+        if source is .Some(addr) {
+            if l.lan_active {
+                if kind != transport.MEDIA || !l.media_path.candidates.contains(addr) { return }
+            } else if source != l.direct { return }
+        }
+        if kind == transport.MEDIA && source.is_none() { return }
+        if source.is_some() && kind != transport.MEDIA && kind != transport.INPUT { return }
+        l.realtime_size = n
+        l.realtime_seq = seq
+        return
+    }
     if kind == transport.LAN && source.is_none() && (!l.lan_active || l.ipv6) {
         if (n-9)%transport.ADDRESS != 0 || n > 329 { fail refused() }
         l.lan_candidates.clear()
@@ -142,6 +159,11 @@ priv fn ingest(mut l: Link, udp: Option<std.os.Fd>, packet: [u8], source: Option
         nonce.push_bytes(l.plain[9..n])
         let size = pack(mut l, transport.ECHO, 0, 0, nonce)?
         let _ = std.sys.Net.send_to(sock, addr, l.wire[0..size]) ?? 0
+    } else if kind == transport.ECHO && source is .Some(addr) && l.lan_active {
+        if l.media_path.tick != 0 && l.media_path.candidates.contains(addr) && std.bytes.eq(l.media_path.challenge,l.plain[9..n]) {
+            l.media_path.peer = .Some(addr)
+            l.media_path.seen = now
+        }
     } else if kind == transport.ECHO && source is .Some(addr) && !l.lan_active {
         if l.tick != 0 && now >= l.cooldown && l.candidates.contains(addr) && std.bytes.eq(l.challenge, l.plain[9..n]) {
             if l.direct.is_none() { l.direct = .Some(addr); std.sys.Stdio.write_out("udp\n")? }
