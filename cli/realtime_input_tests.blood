@@ -1,0 +1,266 @@
+namespace tandem
+
+priv fn input_test_move(x: u32, y: u32) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.with_capacity(12)
+    b.push_bytes([11, 0, 0, 0])
+    b.push_u32_le(x)
+    b.push_u32_le(y)
+    move b
+}
+
+priv fn input_test_button(action: u8, button: u8, x: u32, y: u32) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.with_capacity(12)
+    b.push_bytes([11, action, button, 0])
+    b.push_u32_le(x)
+    b.push_u32_le(y)
+    move b
+}
+
+priv fn input_test_key(down: u8, code: u8) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.with_capacity(5)
+    b.push_bytes([12, down, code, 0, 0])
+    move b
+}
+
+priv fn input_test_scroll(dx: u8, dy: u8) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.with_capacity(12)
+    b.push_bytes([13, 0, dx, dy])
+    b.push_u32_le(320)
+    b.push_u32_le(240)
+    move b
+}
+
+priv fn read_input_stream_frame(fd: std.os.Fd, key: [u8]) -> (u64, Vec<u8>) needs { Sodium, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    let raw = std.bytes.Bytes.with_capacity(WIRE)
+    let until = std.perf.now_ns() + HELLO_LIMIT
+    read_exact(fd, mut raw, record.HEADER, until)?
+    let seq = std.bytes.load_u64_le(raw, 8)
+    let size = frame_size(raw, seq)?
+    read_exact(fd, mut raw, size, until)?
+    let plain = Vec.filled<u8>(PAYLOAD, 0)
+    let n = decrypt_frame(mut plain, key, seq, raw)?
+    if !transport.valid(plain[0..n]) || plain[4] != transport.INPUT { fail refused() }
+    let payload = Vec.new<u8>()
+    payload.push_bytes(plain[9..n])
+    (seq, move payload)
+}
+
+priv fn read_input_dgram_frame(sock: std.os.Fd, key: [u8]) -> (u64, Vec<u8>) needs { Sodium, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    wait_socket(sock, .Readable, std.perf.now_ns() + HELLO_LIMIT)?
+    let raw = std.bytes.Bytes.with_capacity(1200)
+    let _ = std.sys.Net.recv_from(sock, mut raw, 1200)?
+    if raw.len() < 65 { fail refused() }
+    let seq = std.bytes.load_u64_le(raw, 8)
+    let plain = Vec.filled<u8>(PAYLOAD, 0)
+    let n = decrypt_frame(mut plain, key, seq, raw)?
+    if !transport.valid(plain[0..n]) || plain[4] != transport.INPUT { fail refused() }
+    let payload = Vec.new<u8>()
+    payload.push_bytes(plain[9..n])
+    (seq, move payload)
+}
+
+priv fn stream_is_empty(fd: std.os.Fd) -> bool needs { std.sys.Net } {
+    let probe = std.bytes.Bytes.with_capacity(1)
+    let res: std.Result<u64, std.sys.IoError> = try std.sys.Net.recv_upto(fd, mut probe, 1)
+    match res {
+        .Err(std.sys.IoError { kind: .WouldBlock, .. }) => true
+        _ => false
+    }
+}
+
+test "UDP input lane sends moves over UDP only, duplicates reliable inputs to relay, and ignores DATA window congestion" {
+    if std.os.windows() { return }
+    provide { std.sys.Host, Sodium } {
+        assert Sodium.init() >= 0
+        let (relay_tx, relay_rx) = std.sys.Unix.pair()?
+        defer std.sys.Net.close_quiet(move relay_tx)
+        defer std.sys.Net.close_quiet(move relay_rx)
+        std.sys.Net.set_nonblocking(relay_tx, true)?
+        std.sys.Net.set_nonblocking(relay_rx, true)?
+
+        let lo: std.sys.SocketAddr = .V4 { ip: std.sys.Ipv4Addr { addr: 0x7f000001 }, port: 0 }
+        let udp: Option<std.os.Fd> = .Some(udp_socket(lo)?)
+        defer { if move udp is .Some(sock) { std.sys.Net.close_quiet(move sock) } }
+        let udp_rx_fd = udp_socket(lo)?
+        defer std.sys.Net.close_quiet(move udp_rx_fd)
+        let udp_rx_addr: std.sys.SocketAddr = .V4 { ip: std.sys.Ipv4Addr { addr: 0x7f000001 }, port: std.sys.Net.local_port(udp_rx_fd)? }
+
+        let key = Vec.filled<u8>(32, 41)
+        let l = Link { tx: key.clone(), rx: key.clone(), direct: .Some(udp_rx_addr) }
+        // Saturate the reliable DATA window to verify input scheduling stays independent.
+        l.window.next = l.window.limit
+        for seq in 0u64..l.window.limit {
+            l.window.pending.push(transport.Flight { seq, sent: 1, wire: transport.encode(transport.DATA, 1, "x") })
+        }
+        let lan = Vec.new_linear<std.os.Fd>()
+        defer Vec.drain_with<std.os.Fd>(move lan, |move f: std.os.Fd| { std.sys.Net.close_quiet(move f) })
+        let tx_lane = InputLane {}
+        let rx_lane = InputLane {}
+
+        // 1. Pointer moves travel over UDP only and never hit relay TCP.
+        send_input(mut tx_lane, mut l, relay_tx, udp, lan, input_test_move(10, 20))?
+        send_input(mut tx_lane, mut l, relay_tx, udp, lan, input_test_move(30, 40))?
+        assert l.window.next == l.window.limit && l.window.pending.len() == l.window.limit
+        let (ms1, mp1) = read_input_dgram_frame(udp_rx_fd, key)?
+        let (ms2, mp2) = read_input_dgram_frame(udp_rx_fd, key)?
+        assert stream_is_empty(relay_rx)
+
+        // Deliver newer move first; older move is discarded.
+        let .Some(mv_new) = rx_lane.receiver.push(ms2, mp2, 100) else { assert false; return }
+        let .Some(mv_old) = rx_lane.receiver.push(ms1, mp1, 101) else { assert false; return }
+        assert mv_new.len() == 1 && std.bytes.load_u32_le(mv_new[0], 4) == 30
+        assert mv_old.is_empty()
+
+        // 2. Reliable inputs (down, key down, scroll, key up, mouse up, release) get both UDP and relay TCP copies.
+        send_input(mut tx_lane, mut l, relay_tx, udp, lan, input_test_button(1, 0, 30, 40))?
+        send_input(mut tx_lane, mut l, relay_tx, udp, lan, input_test_key(1, 12))?
+        send_input(mut tx_lane, mut l, relay_tx, udp, lan, input_test_scroll(0, 250))?
+        send_input(mut tx_lane, mut l, relay_tx, udp, lan, input_test_key(0, 12))?
+        send_input(mut tx_lane, mut l, relay_tx, udp, lan, input_test_button(2, 0, 30, 40))?
+        send_input(mut tx_lane, mut l, relay_tx, udp, lan, [15])?
+
+        let (u1s, u1p) = read_input_dgram_frame(udp_rx_fd, key)?
+        let (u2s, u2p) = read_input_dgram_frame(udp_rx_fd, key)?
+        let (u3s, u3p) = read_input_dgram_frame(udp_rx_fd, key)?
+        let (u4s, u4p) = read_input_dgram_frame(udp_rx_fd, key)?
+        let (u5s, u5p) = read_input_dgram_frame(udp_rx_fd, key)?
+        let (u6s, u6p) = read_input_dgram_frame(udp_rx_fd, key)?
+
+        let (t1s, t1p) = read_input_stream_frame(relay_rx, key)?
+        let (t2s, t2p) = read_input_stream_frame(relay_rx, key)?
+        let (t3s, t3p) = read_input_stream_frame(relay_rx, key)?
+        let (t4s, t4p) = read_input_stream_frame(relay_rx, key)?
+        let (t5s, t5p) = read_input_stream_frame(relay_rx, key)?
+        let (t6s, t6p) = read_input_stream_frame(relay_rx, key)?
+
+        assert u1s == t1s && std.bytes.eq(u1p, t1p)
+        assert u6s == t6s && std.bytes.eq(u6p, t6p)
+
+        // Simulate UDP dropping u2 (key down) while u1, u3, u4, u5, u6 arrive via UDP first.
+        let .Some(d1) = rx_lane.receiver.push(u1s, u1p, 200) else { assert false; return }
+        assert d1.len() == 1 && d1[0][0] == 11 && d1[0][1] == 1
+        let .Some(d3) = rx_lane.receiver.push(u3s, u3p, 201) else { assert false; return }
+        let .Some(d4) = rx_lane.receiver.push(u4s, u4p, 202) else { assert false; return }
+        let .Some(d5) = rx_lane.receiver.push(u5s, u5p, 203) else { assert false; return }
+        let .Some(d6) = rx_lane.receiver.push(u6s, u6p, 204) else { assert false; return }
+        assert d3.is_empty() && d4.is_empty() && d5.is_empty() && d6.is_empty()
+
+        // Relay backup delivers t1 (duplicate) and t2 (fills gap and releases 2..6 in order).
+        let .Some(rt1) = rx_lane.receiver.push(t1s, t1p, 210) else { assert false; return }
+        assert rt1.is_empty()
+        let .Some(rt2) = rx_lane.receiver.push(t2s, t2p, 211) else { assert false; return }
+        assert rt2.len() == 5
+        assert rt2[0][0] == 12 && rt2[0][1] == 1
+        assert rt2[1][0] == 13
+        assert rt2[2][0] == 12 && rt2[2][1] == 0
+        assert rt2[3][0] == 11 && rt2[3][1] == 2
+        assert rt2[4][0] == 15
+
+        // Remaining relay copies deduplicate cleanly.
+        for pair in [(t3s, move t3p), (t4s, move t4p), (t5s, move t5p), (t6s, move t6p)] {
+            let .Some(dup) = rx_lane.receiver.push(pair.0, pair.1, 220) else { assert false; return }
+            assert dup.is_empty()
+        }
+        assert l.window.next == l.window.limit && l.window.pending.len() == l.window.limit
+    }
+}
+
+test "LAN path uses LAN TCP, replays reliable history on path switch, and falls back to relay on LAN write failure" {
+    if std.os.windows() { return }
+    provide { std.sys.Host, Sodium } {
+        assert Sodium.init() >= 0
+        let (relay_tx, relay_rx) = std.sys.Unix.pair()?
+        defer std.sys.Net.close_quiet(move relay_tx)
+        defer std.sys.Net.close_quiet(move relay_rx)
+        std.sys.Net.set_nonblocking(relay_tx, true)?
+        std.sys.Net.set_nonblocking(relay_rx, true)?
+
+        let lan = Vec.new_linear<std.os.Fd>()
+        defer Vec.drain_with<std.os.Fd>(move lan, |move f: std.os.Fd| { std.sys.Net.close_quiet(move f) })
+        let udp: Option<std.os.Fd> = .None
+        defer { if move udp is .Some(sock) { std.sys.Net.close_quiet(move sock) } }
+
+        let (lan1_tx, lan1_rx) = std.sys.Unix.pair()?
+        defer std.sys.Net.close_quiet(move lan1_rx)
+        lan.push_linear(move lan1_tx)
+        std.sys.Net.set_nonblocking(lan.view_linear()[0], true)?
+        std.sys.Net.set_nonblocking(lan1_rx, true)?
+
+        let key = Vec.filled<u8>(32, 53)
+        let l = Link { tx: key.clone(), rx: key.clone(), lan_active: true, ipv6: true, lan_remote: "[fd00::1]:9000" }
+        let tx_lane = InputLane {}
+        let rx_lane = InputLane {}
+
+        // 1. Active LAN sends both moves and keys directly over LAN TCP without touching relay.
+        send_input(mut tx_lane, mut l, relay_tx, udp, lan, input_test_move(100, 100))?
+        send_input(mut tx_lane, mut l, relay_tx, udp, lan, input_test_key(1, 5))?
+        assert stream_is_empty(relay_rx)
+        let (ls1, lp1) = read_input_stream_frame(lan1_rx, key)?
+        let (ls2, lp2) = read_input_stream_frame(lan1_rx, key)?
+        let .Some(r1) = rx_lane.receiver.push(ls1, lp1, 100) else { assert false; return }
+        let .Some(r2) = rx_lane.receiver.push(ls2, lp2, 101) else { assert false; return }
+        assert r1.len() == 1 && r2.len() == 1 && r2[0][0] == 12 && r2[0][1] == 1
+
+        // 2. IPv6 -> IPv4 LAN swap replays buffered LAN reliable input over relay, then writes new event to LAN2.
+        let (lan2_tx, lan2_rx) = std.sys.Unix.pair()?
+        defer std.sys.Net.close_quiet(move lan2_rx)
+        close_at(mut lan, 0)
+        lan.push_linear(move lan2_tx)
+        std.sys.Net.set_nonblocking(lan.view_linear()[0], true)?
+        std.sys.Net.set_nonblocking(lan2_rx, true)?
+        l.ipv6 = false
+        l.lan_remote = "192.168.1.9:9000"
+        send_input(mut tx_lane, mut l, relay_tx, udp, lan, input_test_key(0, 5))?
+        let (rs_replay, rp_replay) = read_input_stream_frame(relay_rx, key)?
+        assert rs_replay == ls2 && std.bytes.eq(rp_replay, lp2)
+        // Duplicate replay from relay is dropped cleanly by receiver.
+        let .Some(r_dup) = rx_lane.receiver.push(rs_replay, rp_replay, 102) else { assert false; return }
+        assert r_dup.is_empty()
+        let (ls3, _lp3) = read_input_stream_frame(lan2_rx, key)?
+        assert ls3 == 2
+
+        // 3. Switch away from LAN (to relay): buffered LAN2 release replays onto relay even if LAN2 dropped it!
+        // Notice we intentionally did NOT feed ls3 from lan2_rx to rx_lane to simulate a lost LAN packet.
+        l.lan_active = false
+        send_input(mut tx_lane, mut l, relay_tx, udp, lan, [15])?
+        let (rs_miss, rp_miss) = read_input_stream_frame(relay_rx, key)?
+        let (rs_rel, rp_rel) = read_input_stream_frame(relay_rx, key)?
+        assert rs_miss == 2 && rs_rel == 3
+        let .Some(r3) = rx_lane.receiver.push(rs_miss, rp_miss, 105) else { assert false; return }
+        let .Some(r4) = rx_lane.receiver.push(rs_rel, rp_rel, 106) else { assert false; return }
+        assert r3.len() == 1 && r3[0][0] == 12 && r3[0][1] == 0
+        assert r4.len() == 1 && r4[0][0] == 15
+
+        // 4. Broken LAN socket falls back immediately to relay TCP without error.
+        let (dead_tx, dead_rx) = std.sys.Unix.pair()?
+        std.sys.Net.close_quiet(move dead_rx)
+        close_at(mut lan, 0)
+        lan.push_linear(move dead_tx)
+        std.sys.Net.set_nonblocking(lan.view_linear()[0], true)?
+        l.lan_active = true
+        l.lan_remote = "192.168.1.10:9000"
+        send_input(mut tx_lane, mut l, relay_tx, udp, lan, input_test_button(2, 0, 50, 50))?
+        let (rs_fb, rp_fb) = read_input_stream_frame(relay_rx, key)?
+        let .Some(r5) = rx_lane.receiver.push(rs_fb, rp_fb, 110) else { assert false; return }
+        assert r5.len() == 1 && r5[0][0] == 11 && r5[0][1] == 2
+    }
+}
+
+test "receive_input rejects malformed frames and accepts ordered buffering without touching closed Screen" {
+    provide { Screen } {
+        let s = transport.InputSender {}
+        let lane = InputLane {}
+        assert (try receive_input(mut lane, 0, [transport.INPUT_TAG_RELIABLE, 1, 0, 0, 0, 0, 0, 0, 0, 15])).is_err()
+        assert (try receive_input(mut lane, 1, [0x99, 1, 0, 0, 0, 0, 0, 0, 0, 15])).is_err()
+        assert (try receive_input(mut lane, 1, [transport.INPUT_TAG_RELIABLE, 1, 0, 0, 0, 0, 0, 0, 0, 17])).is_err()
+
+        let .Some(_first) = s.prepare(input_test_key(1, 10)) else { assert false; return }
+        let .Some(second) = s.prepare(input_test_key(0, 10)) else { assert false; return }
+        // Out-of-order reliable packet buffers cleanly without invoking Screen.apply.
+        receive_input(mut lane, second.seq, second.payload)?
+        assert lane.receiver.pending.len() == 1
+        // Duplicate of buffered packet also succeeds silently.
+        receive_input(mut lane, second.seq, second.payload)?
+        assert lane.receiver.pending.len() == 1
+    }
+}

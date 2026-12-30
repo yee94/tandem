@@ -12,7 +12,7 @@ static BOOL streaming;
 static NSMutableArray<NSData *> *queue;
 static NSMutableArray<NSData *> *video;
 static double pendingSince;
-static BOOL waitingKey, extended;
+static BOOL waitingKey, extended, jpegDirtyEnabled;
 static NSWindow *window;
 static TandemRdSurfaceView *surface;
 static NSView *bar;
@@ -71,6 +71,9 @@ static void frame(uint8_t type, const uint8_t *data, size_t len) {
             [(__bridge TandemRemoteDesktopSession *)capture setVideoPending:NO delay:0.1];
             return;
         }
+        if (type == 1) {
+            [video removeAllObjects];
+        }
         NSMutableData *item = [NSMutableData dataWithBytes:&type length:1];
         if (type == 1 && len+sizeof jpegExtension <= TANDEM_RD_MAX_JPEG_BYTES) {
             [item appendBytes:data length:2]; [item appendBytes:jpegExtension length:sizeof jpegExtension];
@@ -92,6 +95,20 @@ static void frame(uint8_t type, const uint8_t *data, size_t len) {
 }
 static void onVideo(void *ctx, const uint8_t *data, size_t len) { frame(2,data,len); }
 static void onJPEG(void *ctx, const uint8_t *data, size_t len) { frame(1,data,len); }
+static void onJPEGRect(void *ctx, uint16_t x, uint16_t y, uint16_t w, uint16_t h, const uint8_t *data, size_t len) {
+    if (!data || len < 4 || len > TANDEM_RD_MAX_JPEG_BYTES || !w || !h || (uint32_t)x+w > 4096 || (uint32_t)y+h > 4096) return;
+    @synchronized (queue) {
+        uint8_t header[9] = {25};
+        OSWriteLittleInt16(header,1,x);
+        OSWriteLittleInt16(header,3,y);
+        OSWriteLittleInt16(header,5,w);
+        OSWriteLittleInt16(header,7,h);
+        NSMutableData *item = [NSMutableData dataWithCapacity:9+len];
+        [item appendBytes:header length:9];
+        [item appendBytes:data length:len];
+        [video addObject:item];
+    }
+}
 static void onEnd(void *ctx, const char *code) { ended = true; }
 static void onReady(void *ctx, uint32_t w, uint32_t h, uint32_t lw, uint32_t lh, double scale, uint8_t codec, uint8_t virt) {
     if (!virt) ended = true;
@@ -416,6 +433,7 @@ int32_t td_screen_open(uint32_t mode, const uint8_t *name, size_t len) {
         NSString *host = [[NSString alloc] initWithBytes:name length:len encoding:NSUTF8StringEncoding];
         queue = [NSMutableArray array];
         video = [NSMutableArray array];
+        jpegDirtyEnabled = NO;
         board = NSPasteboard.generalPasteboard;
         role = mode;
         strings = tandem_rd_strings(tandem_rd_resolve_locale());
@@ -450,6 +468,10 @@ int32_t td_screen_resize(uint32_t w,uint32_t h,uint32_t scale,uint32_t pw,uint32
     if (!role || role == 4 || ended) return 0;
     if (!capture) {
         capture = tandem_rd_session_start(0,role,1,0,preset,w,h,scale==2,pw,ph,onReady,onJPEG,onVideo,onEnd,&role);
+        if (capture) {
+            tandem_rd_session_set_rect_cb(capture,onJPEGRect);
+            if (jpegDirtyEnabled) tandem_rd_session_set_jpeg_dirty(capture,1);
+        }
     } else {
         tandem_rd_session_set_quality(capture,preset,pw,ph);
         tandem_rd_session_resize(capture,w,h,scale==2,pw,ph);
@@ -458,7 +480,7 @@ int32_t td_screen_resize(uint32_t w,uint32_t h,uint32_t scale,uint32_t pw,uint32
 }
 
 static void noteFrame(const uint8_t *b,size_t n) {
-    if (!extended && (b[0]==2 ? b[6]==1 : n>=3+sizeof jpegExtension && !memcmp(b+3,jpegExtension,sizeof jpegExtension))) {
+    if (!extended && (b[0]==2 ? b[6]==1 : b[0]==25 ? YES : n>=3+sizeof jpegExtension && !memcmp(b+3,jpegExtension,sizeof jpegExtension))) {
         extended = YES;
         const TandemRdStrings *s = td_strings();
         clipboardButton.toolTip=td_ns(s->clipboard_sync_tip);
@@ -510,6 +532,23 @@ int32_t td_screen_pump(void) {
     }
 }
 
+// Bypass queued clipboard chunks only. Keep text and resize events ordered.
+uint64_t td_screen_take_input(uint8_t *out,size_t cap) {
+    if (role != 4 || !out || cap < 12) return 0;
+    @synchronized (queue) {
+        for (NSUInteger i=0; i<queue.count; ++i) {
+            NSData *item = queue[i];
+            const uint8_t *p = item.bytes;
+            if (p[0] == 21) continue;
+            if (item.length > cap || (p[0]!=11 && p[0]!=12 && p[0]!=13 && p[0]!=15)) break;
+            memcpy(out,p,item.length);
+            [queue removeObjectAtIndex:i];
+            return item.length;
+        }
+    }
+    return 0;
+}
+
 uint64_t td_screen_take(uint8_t *out,size_t cap) {
     @autoreleasepool {
         @synchronized (queue) {
@@ -519,7 +558,7 @@ uint64_t td_screen_take(uint8_t *out,size_t cap) {
             [source removeObjectAtIndex:0];
             memcpy(out,item.bytes,item.length);
             if (out[0]==2 && !video.count) [(__bridge TandemRemoteDesktopSession *)capture setVideoPending:NO delay:CACurrentMediaTime()-pendingSince];
-            if (out[0] == 1) jpegSent = CACurrentMediaTime();
+            if (out[0] == 1 || out[0] == 25) jpegSent = CACurrentMediaTime();
             return item.length;
         }
     }
@@ -535,12 +574,26 @@ int32_t td_screen_apply(const uint8_t *b,size_t n) {
         }
         if (role == 4) {
             if (b[0] == 1) {
-                NSData *data = [NSData dataWithBytes:b+1 length:n-1];
-                NSBitmapImageRep *image = [NSBitmapImageRep imageRepWithData:data];
-                if (!image || !image.bitmapData) return 0;
-                picture = image.size;
+                CGSize sz = CGSizeZero;
+                if (![surface pushJpegFullBytes:b+1 length:n-1 outSize:&sz]) return 0;
+                picture = sz;
                 noteFrame(b,n);
-                [surface pushJpegData:data];
+                dispatch_async(dispatch_get_main_queue(), ^{ enqueue((uint8_t[]){16},1); });
+                return 1;
+            }
+            if (b[0] == 25) {
+                if (n < 13 || n > 9+TANDEM_RD_MAX_JPEG_BYTES) return 0;
+                uint16_t rx = OSReadLittleInt16(b,1);
+                uint16_t ry = OSReadLittleInt16(b,3);
+                uint16_t rw = OSReadLittleInt16(b,5);
+                uint16_t rh = OSReadLittleInt16(b,7);
+                int status = [surface pushJpegRectBytes:b+9 length:n-9 x:rx y:ry w:rw h:rh];
+                if (status == 0) return 0;
+                if (status < 0) {
+                    enqueue((uint8_t[]){17},1);
+                    return 1;
+                }
+                noteFrame(b,n);
                 dispatch_async(dispatch_get_main_queue(), ^{ enqueue((uint8_t[]){16},1); });
                 return 1;
             }
@@ -549,6 +602,12 @@ int32_t td_screen_apply(const uint8_t *b,size_t n) {
             if (!picture.width || !picture.height) return 0;
             noteFrame(b,n);
             [surface pushH264AnnexB:[NSData dataWithBytes:b+17 length:n-17] width:picture.width height:picture.height isKeyframe:b[5]&1];
+            return 1;
+        }
+        if (b[0] == 24) {
+            if (n != 1 || !role) return 0;
+            jpegDirtyEnabled = YES;
+            if (capture) tandem_rd_session_set_jpeg_dirty(capture,1);
             return 1;
         }
         if (!capture) return 0;
@@ -592,5 +651,6 @@ void td_screen_close(void) {
         [surface setSurfaceActive:NO]; [surface flushSurface]; [window close];
         [queue removeAllObjects];
         [video removeAllObjects];
+        jpegDirtyEnabled = NO;
     }
 }

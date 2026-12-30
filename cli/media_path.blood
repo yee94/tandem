@@ -1,0 +1,58 @@
+namespace tandem
+
+// LAN TCP remains the authenticated control path. Keep media probes separate
+// from the WAN candidate state so a failed probe never changes the link route.
+priv struct MediaPath {
+    candidates: Vec<std.sys.SocketAddr> = []
+    peer: Option<std.sys.SocketAddr> = .None
+    tick: u64 = 0
+    seen: u64 = 0
+    advertised: u64 = 0
+    challenge: Vec<u8> = Vec.filled<u8>(16,0)
+}
+
+priv fn learn_media(mut l: Link) {
+    let i = transport.HEADER
+    while i+transport.ADDRESS <= l.realtime_size {
+        if transport.candidate(l.plain[i..i+transport.ADDRESS],l.dual) is .Some(addr) {
+            let _ = transport.pin_endpoint(mut l.media_path.candidates,addr)
+        }
+        i += transport.ADDRESS
+    }
+}
+
+priv fn probe_media(mut l: Link, fd: std.os.Fd, sock: std.os.Fd, now: u64) needs { Interfaces, Sodium, std.sys.Poll, std.sys.Net } fails { std.sys.IoError } {
+    if now < l.media_path.tick+1_000_000_000 && l.media_path.tick != 0 { return }
+    l.media_path.tick = now
+    if now >= l.media_path.seen+2_500_000_000 { l.media_path.peer = .None }
+    if l.media_path.advertised == 0 || now >= l.media_path.advertised+5_000_000_000 {
+        l.media_path.advertised = now
+        let port = std.sys.Net.local_port(sock) ?? 0
+        if port < 1024 { return }
+        let addresses = std.bytes.Bytes.with_capacity(320)
+        if l.ipv6 && l.dual {
+            let bytes = Vec.filled<u8>(256,0)
+            let size = Interfaces.ipv6(mut bytes)
+            let i = 0u64
+            while i+16 <= size && i+16 <= bytes.len() {
+                let ip = std.sys.Ipv6Addr { hi: std.bytes.load_u64_be(bytes,i), lo: std.bytes.load_u64_be(bytes,i+8) }
+                if transport.routed_v6(ip) { transport.put_address(mut addresses,.V6 { ip,port }) }
+                i += 16
+            }
+        } else if !l.ipv6 {
+            for ip in std.sys.Net.local_addrs() ?? [] {
+                if transport.direct_ipv4(ip) && addresses.len() < 320 { transport.put_address(mut addresses,.V4 { ip,port }) }
+            }
+        }
+        if addresses.len() != 0 { control(mut l,fd,transport.MEDIA_ADDR,addresses)? }
+    }
+    let nonce = Vec.filled<u8>(16,0)
+    Sodium.random(mut nonce)
+    let n = pack(mut l,transport.PROBE,0,0,nonce)?
+    l.media_path.challenge = move nonce
+    for addr in l.media_path.candidates {
+        if l.media_path.peer.is_none() || l.media_path.peer == .Some(addr) {
+            let _ = std.sys.Net.send_to(sock,addr,l.wire[0..n]) ?? 0
+        }
+    }
+}

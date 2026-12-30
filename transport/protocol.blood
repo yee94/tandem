@@ -16,6 +16,11 @@ pub const LAN_HELLO: u8 = 11
 pub const LAN_REPLY: u8 = 12
 pub const LAN_CONFIRM: u8 = 13
 pub const PORTS: u8 = 14
+pub const MEDIA: u8 = 16
+pub const FEEDBACK: u8 = 17
+pub const INPUT: u8 = 18
+pub const SCREEN_CAPS: u8 = 19
+pub const MEDIA_ADDR: u8 = 20
 pub const HEADER: u64 = 9
 pub const UDP_BODY: u64 = 1200 - 56 - HEADER
 pub const TCP_BODY: u64 = 65536 - 56 - HEADER
@@ -41,6 +46,11 @@ pub fn valid(b: [u8]) -> bool {
     if kind == OPEN && n == 2 { return id != 0 && (b[9] != 0 || b[10] != 0) }
     if kind >= OPEN && kind <= RESET { return id != 0 && n == 0 }
     if id != 0 { return false }
+    if kind == MEDIA { return n > 9 && n <= UDP_BODY }
+    if kind == FEEDBACK { return n == 2 && b[9] <= 3 && b[10] <= 1 }
+    if kind == INPUT { return n > 0 && n <= 64 }
+    if kind == SCREEN_CAPS { return n == 1 && (b[9] == 1 || b[9] == 3) }
+    if kind == MEDIA_ADDR { return n > 0 && n <= 16*ADDRESS && n%ADDRESS == 0 }
     if kind == PLATFORM { return n == 0 || (n == 1 && b[9] >= 1 && b[9] <= 3) }
     if kind == PORTS { return n <= 6143 }
     if kind == PROBE || kind == ECHO { return n == 16 }

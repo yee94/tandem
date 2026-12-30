@@ -30,11 +30,13 @@ TANDEM_WEB_TEST=1 python3 relay/access.py
 
 修改设备目录、RPC 或域名访问流程时，同步检查 [Tandem Skill](skills/tandem/SKILL.md)、`desktop/agent.blood` 的复制提示、`cli/rpc.blood` 的 `rpc.info` 和两份 README。账号协议变更还需覆盖 `web/trial/directory.test.js` 和 `relay/test.sh`。
 
-## 内置远程桌面（macOS）
+## 内置远程桌面（macOS、Windows）
 
 两台 Mac 登录同一账号并运行 Tandem 后，在设备列表点击目标设备的「连接桌面」。被控端自动使用隐私遮罩，无需手动开启共享。首次使用需要在被控端允许屏幕录制和辅助功能。本机可以点击遮罩上的断开按钮或连续按两次 Esc 收回控制权。虚拟屏或遮罩创建失败时终止连接。
 
-`tandem link desktop HOST.tandem` 通过设备访问服务连接。两端签名验证 `screen-v1` 并核验桌面权限后才启动内置桌面，不连接 VNC 或开启本地端口。Windows 使用设备通道访问 RDP。`tandem desktop CARD` 保留旧版系统客户端登录流程。
+`tandem link desktop HOST.tandem` 通过设备访问服务连接。两端签名验证 `screen-v1` 并核验桌面权限后才启动内置桌面。Windows 被控端共享真实屏幕，必须由本机用户明确同意。点击共享条上的停止按钮或按 `Ctrl+Alt+Esc` 可结束共享。Windows 上的 `tandem link desktop HOST.tandem --rdp` 可通过设备通道使用系统 RDP。`tandem desktop CARD` 保留旧版系统客户端登录流程。
+
+双方启用 `--udp` 后，桌面会话可通过 UDP 发送 H.264，路径不可用时继续使用可靠通道。详见 [实时传输协议](transport/README.md#桌面实时传输)。`blood test --release cli transport` 使用本机套接字验证加密分片、丢包恢复、输入排序和路径切换。Windows 实机验收需要分别覆盖同意与拒绝共享、DXGI 硬编解码、软件回退、分辨率切换、跨端剪贴板和松键后断开。
 
 `transport/screen*.blood` 实现消息校验、屏幕尺寸、旋转、键盘输入与视频序号管理。`cli/screen.blood` 连接 TDP2 与原生接口。`cli/native/capture.m` 和 `screen.m` 依赖 macOS 的显示、采集、输入、编解码和窗口 API，其中虚拟显示器及物理屏停用使用动态查找的非公开接口。手机和平板目前只有共用的 Blood 逻辑，没有独立客户端。
 

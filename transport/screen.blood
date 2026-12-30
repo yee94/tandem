@@ -68,6 +68,15 @@ pub fn screen_valid(viewer: bool, b: [u8]) -> bool {
         return total <= 8388608 && (b[1] == 1 || total <= 65536) && offset+b.len-15 <= total
     }
     if viewer {
+        if b[0] == 25 {
+            if b.len < 13 || b.len > 524297 || b[9] != 255 || b[10] != 216 { return false }
+            for i in [1u64,3u64] {
+                let origin = b[i].to_u32()+256*b[i+1].to_u32()
+                let size = b[i+4].to_u32()+256*b[i+5].to_u32()
+                if size == 0 || origin+size > 4096 { return false }
+            }
+            return true
+        }
         if b[0] == 1 { return b.len > 4 && b.len <= 524289 && b[1] == 255 && b[2] == 216 }
         if b[0] == 2 {
             if b.len < 22 || !std.bytes.eq(b[1..5],"TR\x01\x01") || b[5] >= 8 || !std.bytes.eq(b[17..21],"\x00\x00\x00\x01") { return false }

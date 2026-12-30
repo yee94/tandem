@@ -1,0 +1,175 @@
+namespace transport
+
+// One authenticated TDP2 record per datagram. The record sequence is the
+// original H.264 sequence. The shard index is inside the authenticated body.
+pub const SHARD: u64 = UDP_BODY - 9
+
+pub fn video_sequence(b: [u8]) -> u64 {
+    b[11].to_u64()*16777216+b[12].to_u64()*65536+b[13].to_u64()*256+b[14].to_u64()
+}
+
+pub fn shard_count(size: u64) -> u64 { (size+SHARD-1)/SHARD }
+
+// Stripe consecutive losses across independent XOR groups. One erasure in
+// each group can be reconstructed without waiting for a round trip.
+pub fn parity_count(count: u64, level: u8) -> u64 {
+    if level == 0 { return 0 }
+    let span = if level == 1 { 16u64 } else if level == 2 { 8u64 } else { 4u64 }
+    (count+span-1)/span
+}
+
+priv fn xor_shard(mut target: [u8], data: [u8], index: u64) {
+    let start = index*SHARD
+    let n = std.num.min<u64>(data.len-start,SHARD)
+    for j in 0..n { target[j] = target[j] ^ data[start+j] }
+}
+
+pub fn video_shard(data: [u8], index: u64, level: u8) -> std.bytes.Bytes {
+    let result = std.bytes.Bytes.with_capacity(UDP_BODY)
+    let count = shard_count(data.len)
+    let groups = parity_count(count,level)
+    if index >= count+groups || data.len > SCREEN_MAX || level > 3 { return move result }
+    result.push_u32_le(data.len.to_u32())
+    result.push_u32_le(index.to_u32())
+    result.push_byte(level)
+    if index < count {
+        result.push_bytes(data[index*SHARD..std.num.min<u64>(data.len,(index+1)*SHARD)])
+    } else {
+        let parity = Vec.filled<u8>(SHARD,0)
+        let i = index-count
+        while i < count { xor_shard(mut parity,data,i); i += groups }
+        result.push_bytes(parity)
+    }
+    move result
+}
+
+priv struct Picture {
+    seq: u64
+    at: u64
+    level: u8
+    data: Vec<u8>
+    parity: Vec<u8>
+    seen: Vec<u8>
+    missing: u64
+    repairs: u64 = 0
+}
+
+priv fn Picture.insert(mut p: Picture, index: u64, bytes: [u8]) {
+    if p.seen[index] != 0 || p.missing == 0 { return }
+    p.seen[index] = 1
+    let count = shard_count(p.data.len())
+    let groups = p.seen.len()-count
+    if index < count {
+        for i in 0..bytes.len { p.data[index*SHARD+i] = bytes[i] }
+        p.missing -= 1
+    } else {
+        for i in 0..SHARD { p.parity[(index-count)*SHARD+i] = bytes[i] }
+    }
+    if groups == 0 || p.missing == 0 { return }
+    let group = if index < count { index%groups } else { index-count }
+    if p.seen[count+group] == 0 { return }
+    let gap = count
+    let i = group
+    while i < count {
+        if p.seen[i] == 0 {
+            if gap != count { return }
+            gap = i
+        }
+        i += groups
+    }
+    if gap == count { return }
+    let recovered = Vec.new<u8>()
+    recovered.push_bytes(p.parity[group*SHARD..(group+1)*SHARD])
+    i = group
+    while i < count {
+        if i != gap { xor_shard(mut recovered,p.data,i) }
+        i += groups
+    }
+    for j in 0..std.num.min<u64>(SHARD,p.data.len()-gap*SHARD) { p.data[gap*SHARD+j] = recovered[j] }
+    p.seen[gap] = 1
+    p.missing -= 1
+    p.repairs += 1
+}
+
+pub struct MediaQueue {
+    frames: Vec<Picture> = []
+    pub level: u8 = 1
+    pub feedback: bool = false
+    pub lost: bool = false
+    clean: u64 = 0
+    floor: u64 = 0
+}
+
+priv fn MediaQueue.sample(mut q: MediaQueue, repaired: bool, lost: bool) {
+    let before = q.level
+    if lost || repaired {
+        q.clean = 0
+        if q.level < 3 { q.level += 1 }
+        if lost { q.lost = true }
+    } else {
+        q.clean += 1
+        if q.clean >= 120 && q.level > 0 { q.level -= 1; q.clean = 0 }
+    }
+    if before != q.level || lost { q.feedback = true }
+}
+
+pub fn MediaQueue.push(mut q: MediaQueue, seq: u64, b: [u8], now: u64) {
+    if seq <= q.floor || seq > 4294967295 || b.len <= 9 || b.len > UDP_BODY { return }
+    let size = std.bytes.load_u32_le(b,0).to_u64()
+    let index = std.bytes.load_u32_le(b,4).to_u64()
+    if size < 22 || size > SCREEN_MAX || b[8] > 3 { return }
+    let count = shard_count(size)
+    let groups = parity_count(count,b[8])
+    if index >= count+groups { return }
+    let length = if index == count-1 { size-index*SHARD } else { SHARD }
+    if b.len != length+9 { return }
+    for i in 0..q.frames.len() {
+        if q.frames[i].seq == seq {
+            if q.frames[i].data.len() == size && q.frames[i].level == b[8] { q.frames[i].insert(index,b[9..b.len]) }
+            return
+        }
+    }
+    if q.frames.len() >= 4 {
+        let oldest = q.frames[0].seq
+        for frame in q.frames { oldest = std.num.min<u64>(oldest,frame.seq) }
+        if seq < oldest { return }
+        q.floor = oldest
+        q.frames.retain { f => f.seq > oldest }
+        q.sample(false,true)
+    }
+    let frame = Picture { seq, at: now, level: b[8], data: Vec.filled<u8>(size,0), parity: Vec.filled<u8>(groups*SHARD,0), seen: Vec.filled<u8>(count+groups,0), missing: count }
+    frame.insert(index,b[9..b.len])
+    q.frames.push(move frame)
+}
+
+// A keyframe can supersede any backlog. Give reordered deltas a short grace
+// period, then signal loss even when the last frame on a static screen stalls.
+pub fn MediaQueue.take(mut q: MediaQueue, displayed: u64, now: u64) -> Option<Vec<u8>> {
+    q.floor = std.num.max<u64>(q.floor,displayed)
+    let floor = q.floor
+    q.frames.retain { f => f.seq > floor }
+    let selected = q.frames.len()
+    let newest = floor
+    let expired = floor
+    for i in 0..q.frames.len() {
+        let seq = q.frames[i].seq
+        if q.frames[i].missing == 0 && seq > newest && (seq == displayed+1 || (q.frames[i].data[5]&1) != 0) {
+            newest = seq
+            selected = i
+        }
+        if now >= q.frames[i].at+80_000_000 { expired = std.num.max<u64>(expired,seq) }
+    }
+    if selected < q.frames.len() {
+        let .Ok(frame) = try q.frames.swap_remove(selected) else { return .None }
+        q.floor = frame.seq
+        if frame.data[0] == 2 && screen_valid(true,frame.data) && video_sequence(frame.data) == frame.seq {
+            q.sample(frame.repairs != 0,false)
+            return .Some(move frame.data)
+        }
+        q.sample(false,true)
+    } else if expired > floor {
+        q.floor = expired
+        q.sample(false,true)
+    }
+    .None
+}

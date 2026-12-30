@@ -1,0 +1,172 @@
+namespace tandem
+
+test "LAN media uses a fresh challenge, expires without echoes and leaves TCP active" {
+    provide { std.sys.Host, Sodium, Interfaces, Screen } {
+        assert Sodium.init() >= 0
+        let ip = std.sys.Ipv4Addr { addr: 0x7f000001 }
+        let bind: std.sys.SocketAddr = .V4 { ip, port: 0 }
+        let a = udp_socket(bind)?
+        defer std.sys.Net.close_quiet(move a)
+        let b = udp_socket(bind)?
+        let dest: std.sys.SocketAddr = .V4 { ip, port: std.sys.Net.local_port(b) ?? 0 }
+        let udp: Option<std.os.Fd> = .Some(move b)
+        defer { if move udp is .Some(sock) { std.sys.Net.close_quiet(move sock) } }
+        let tx = Link { tx: Vec.filled<u8>(32,5), rx: Vec.filled<u8>(32,7), lan_active: true }
+        let rx = Link { tx: Vec.filled<u8>(32,7), rx: Vec.filled<u8>(32,5), lan_active: true }
+        let now = std.perf.now_ns()
+        tx.media_path.advertised = now
+        tx.media_path.candidates.push(dest)
+        probe_media(mut tx,a,a,now)?
+        assert tx.media_path.peer.is_none()
+        let wire = std.bytes.Bytes.with_capacity(1200)
+        if udp is .Some(sock) {
+            wait_socket(sock,.Readable,now+HELLO_LIMIT)?
+            let from = std.sys.Net.recv_from(sock,mut wire,1200)?
+            ingest(mut rx,udp,wire,.Some(from.addr))?
+        }
+        wire.clear()
+        wait_socket(a,.Readable,now+HELLO_LIMIT)?
+        let reply = std.sys.Net.recv_from(a,mut wire,1200)?
+        let echo = Vec.new<u8>()
+        echo.push_bytes(wire)
+        ingest(mut tx,udp,wire,.Some(reply.addr))?
+        assert tx.media_path.peer == .Some(dest) && tx.direct.is_none()
+        // An ordinary DATA packet behind a media burst must still be ACKed.
+        if udp is .Some(sock) {
+            let source: std.sys.SocketAddr = .V4 { ip, port: std.sys.Net.local_port(a)? }
+            rx.media_path.candidates.push(source)
+            let picture = Vec.filled<u8>(2000,0)
+            let n = pack(mut tx,transport.MEDIA,0,1,transport.video_shard(picture,0,1))?
+            assert std.sys.Net.send_to(a,dest,tx.wire[0..n])? == n
+            let m = pack(mut tx,transport.DATA,1,0,[17])?
+            assert std.sys.Net.send_to(a,dest,tx.wire[0..m])? == m
+            let viewer = ScreenSession { started: true, viewer: true, caps: 1 }
+            let until = std.perf.now_ns()+HELLO_LIMIT
+            let acknowledged = false
+            while !acknowledged || rx.measure.down == 0 {
+                wait_socket(sock,.Readable,until)?
+                let ack = receive_media_batch(mut viewer,mut rx,a,udp,mut wire)?
+                if ack.is_some() {
+                    assert ack == .Some(source) && !acknowledged
+                    acknowledged = true
+                }
+            }
+            assert rx.window.take().is_some() && rx.window.expected == 1
+            assert rx.measure.down == transport.UDP_BODY
+        }
+        let later = tx.media_path.seen+3_000_000_000
+        tx.media_path.advertised = later
+        probe_media(mut tx,a,a,later)?
+        ingest(mut tx,udp,echo,.Some(reply.addr))?
+        assert tx.media_path.peer.is_none() && tx.lan_active
+    }
+}
+
+test "real UDP media survives one dropped encrypted shard without consuming a DATA sequence" {
+    provide { std.sys.Host, Sodium, Screen } {
+        assert Sodium.init() >= 0
+        let ip = std.sys.Ipv4Addr { addr: 0x7f000001 }
+        let bind: std.sys.SocketAddr = .V4 { ip, port: 0 }
+        let a = udp_socket(bind)?
+        defer std.sys.Net.close_quiet(move a)
+        let b = udp_socket(bind)?
+        defer std.sys.Net.close_quiet(move b)
+        let src: std.sys.SocketAddr = .V4 { ip, port: std.sys.Net.local_port(a)? }
+        let dst: std.sys.SocketAddr = .V4 { ip, port: std.sys.Net.local_port(b)? }
+        let tx = Link { tx: Vec.filled<u8>(32,5), rx: Vec.filled<u8>(32,7), direct: .Some(dst) }
+        let rx = Link { tx: Vec.filled<u8>(32,7), rx: Vec.filled<u8>(32,5), direct: .Some(src) }
+        let sender = ScreenSession { started: true, size: 2500, out: Vec.filled<u8>(2500,13) }
+        let header: Vec<u8> = [2,84,82,1,1,1,1,5,0,2,208,0,0,0,8,1,0,0,0,0,1,103]
+        for i in 0..header.len() { sender.out[i] = header[i] }
+        screen_offer(mut sender)
+        assert sender.offered != 0 && sender.out[15] == 1 && sender.out[16] == (0xa0 | sender.offered)
+        let viewer = ScreenSession { started: true, viewer: true, caps: 1 }
+        let packet = std.bytes.Bytes.with_capacity(1200)
+        let none: Option<std.os.Fd> = .None
+        defer { if move none is .Some(old) { std.sys.Net.close_quiet(move old) } }
+        for i in 0..4u64 {
+            assert send_video_shard(mut sender,mut tx,a,dst)?
+            wait_socket(b,.Readable,std.perf.now_ns()+HELLO_LIMIT)?
+            packet.clear()
+            let info = std.sys.Net.recv_from(b,mut packet,1200)?
+            assert info.addr == src
+            if i == 1 { continue }
+            rx.realtime_size = 0
+            ingest(mut rx,none,packet,.Some(dst))?
+            assert rx.realtime_size == 0
+            ingest(mut rx,none,packet,.Some(src))?
+            assert rx.realtime_size > 9 && rx.realtime_seq == 8
+            screen_realtime(mut viewer,rx.realtime_seq,rx.plain[0..rx.realtime_size])?
+        }
+        let .Some(frame) = viewer.media.take(0,std.perf.now_ns()) else { assert false; return }
+        assert std.bytes.eq(frame,sender.out) && viewer.media.level == 2
+        assert sender.offset == sender.size && tx.window.next == 0 && rx.window.expected == 0
+        assert tx.window.pending.is_empty() && rx.window.held.is_empty()
+        sender.offset = 0
+        sender.unconfirmed = 1
+        assert !send_video_shard(mut sender,mut tx,a,dst)? && sender.resume_udp > 0
+    }
+}
+
+test "JPEG capability marker preserves the original compatibility marker and entropy stream" {
+    if !std.os.macos() { return }
+    let s = ScreenSession { size: 23, out: Vec.filled<u8>(31,0) }
+    let original: Vec<u8> = [1,255,216,255,239,0,6,84,68,82,1,255,239,0,6,84,68,67,1,15,16,255,217]
+    for i in 0..original.len() { s.out[i] = original[i] }
+    screen_offer(mut s)
+    assert s.size == 31 && s.offered == 3
+    assert std.bytes.eq(s.out[0..19],original[0..19]) && std.bytes.eq(s.out[27..31],original[19..23])
+    assert transport.screen_valid(true,s.out)
+}
+
+test "screen extensions require an offer and accepted capabilities cannot be upgraded by replay" {
+    provide { Screen } {
+        let host = ScreenSession { started: true }
+        let answer = transport.encode(transport.SCREEN_CAPS,0,[1])
+        screen_realtime(mut host,0,answer)?
+        assert host.caps == 0
+        host.offered = 1
+        screen_realtime(mut host,0,answer)?
+        assert host.caps == 1
+        screen_realtime(mut host,0,transport.encode(transport.SCREEN_CAPS,0,[3]))?
+        assert host.caps == 1
+        screen_realtime(mut host,2,transport.encode(transport.FEEDBACK,0,[3,0]))?
+        screen_realtime(mut host,1,transport.encode(transport.FEEDBACK,0,[0,0]))?
+        assert host.level == 3
+    }
+}
+
+test "legacy viewer path stays silent and negotiated recovery requests are rate limited" {
+    if std.os.windows() { return }
+    provide { std.sys.Host, Sodium, Screen } {
+        assert Sodium.init() >= 0
+        let (a,b) = std.sys.Unix.pair()?
+        defer std.sys.Net.close_quiet(move a)
+        defer std.sys.Net.close_quiet(move b)
+        std.sys.Net.set_nonblocking(b,true)?
+        let viewer = ScreenSession { viewer: true, started: true, received_frame: true }
+        let link = Link { tx: Vec.filled<u8>(32,1), rx: Vec.filled<u8>(32,2) }
+        let host = Link { tx: Vec.filled<u8>(32,2), rx: Vec.filled<u8>(32,1) }
+        let reader = ScreenReader {}
+        let none: Option<std.os.Fd> = .None
+        defer { if move none is .Some(old) { std.sys.Net.close_quiet(move old) } }
+        screen_playout(mut viewer,mut link,a)?
+        assert stream_is_empty(b) && viewer.caps == 0
+        viewer.offered = 1
+        screen_playout(mut viewer,mut link,a)?
+        assert receive_screen_record(mut reader,mut host,b,none)?
+        assert host.plain[4] == transport.SCREEN_CAPS && host.plain[9] == 1 && !viewer.confirmed
+        screen_realtime(mut viewer,0,host.plain[0..host.realtime_size])?
+        assert viewer.confirmed
+        viewer.media.lost = true
+        screen_playout(mut viewer,mut link,a)?
+        assert receive_screen_record(mut reader,mut host,b,none)?
+        assert host.plain[4] == transport.FEEDBACK && host.plain[10] == 1 && host.realtime_seq == 1
+        screen_playout(mut viewer,mut link,a)?
+        assert stream_is_empty(b)
+        viewer.last_request = 0
+        screen_playout(mut viewer,mut link,a)?
+        assert receive_screen_record(mut reader,mut host,b,none)?
+        assert host.realtime_seq == 2 && link.window.next == 0
+    }
+}
