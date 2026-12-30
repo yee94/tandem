@@ -182,6 +182,84 @@ void tandem_controls_sync(int32_t next, int32_t state, float x, float y, float w
 static NSMutableDictionary<NSNumber *,TandemControl *> *widgets;
 static NSMutableArray<NSArray *> *actions;
 
+// Keep AppKit's sheet asynchronous so discovery and existing connections keep running.
+static NSAlert *renameSheet;
+static NSTextField *renameInput;
+static NSInteger renameResponse;
+
+int32_t tandem_rename_sheet(const uint8_t *bytes, uint64_t len, uint8_t *out, uint64_t capacity) {
+    @autoreleasepool {
+        if (!renameSheet) {
+            if (!len || !pageControls.window || pageControls.window.attachedSheet) return 0;
+            NSString *spec = [[NSString alloc] initWithBytes:bytes length:len encoding:NSUTF8StringEncoding];
+            NSArray<NSString *> *parts = [spec componentsSeparatedByString:@"\t"];
+#if !__has_feature(objc_arc)
+            [spec release];
+#endif
+            if (parts.count < 6) return -1;
+            renameSheet = [NSAlert new];
+            renameSheet.alertStyle = NSAlertStyleInformational;
+            renameSheet.messageText = parts[0];
+            renameSheet.informativeText = parts[1];
+            [renameSheet addButtonWithTitle:parts[2]];
+            [renameSheet addButtonWithTitle:parts[3]].keyEquivalent = @"\033";
+            renameInput = [NSTextField textFieldWithString:parts[4]];
+            renameInput.usesSingleLineMode = YES;
+            renameInput.cell.scrollable = YES;
+            renameInput.accessibilityLabel = parts[0];
+            NSTextField *zone = [NSTextField labelWithString:parts[5]];
+            zone.textColor = NSColor.secondaryLabelColor;
+            zone.lineBreakMode = NSLineBreakByTruncatingMiddle;
+            zone.toolTip = parts[5];
+            [zone.widthAnchor constraintLessThanOrEqualToConstant:160].active = YES;
+            [renameInput.widthAnchor constraintEqualToConstant:220].active = YES;
+            NSStackView *row = [NSStackView stackViewWithViews:@[renameInput, zone]];
+            row.orientation = NSUserInterfaceLayoutOrientationHorizontal;
+            row.alignment = NSLayoutAttributeFirstBaseline;
+            row.spacing = 6;
+            [row setFrameSize:row.fittingSize];
+            renameSheet.accessoryView = row;
+            renameSheet.window.initialFirstResponder = renameInput;
+            [renameSheet beginSheetModalForWindow:pageControls.window completionHandler:^(NSModalResponse response) {
+                renameResponse = response == NSAlertFirstButtonReturn ? 1 : -1;
+                [NSApp postEvent:[NSEvent otherEventWithType:NSEventTypeApplicationDefined location:NSZeroPoint modifierFlags:0 timestamp:0 windowNumber:0 context:nil subtype:0 data1:0 data2:0] atStart:NO];
+            }];
+            [renameInput selectText:nil];
+            return 0;
+        }
+        if (!len && !renameResponse) [pageControls.window endSheet:renameSheet.window returnCode:NSModalResponseCancel];
+        if (!renameResponse) return 0;
+        NSData *data = [renameInput.stringValue dataUsingEncoding:NSUTF8StringEncoding];
+        int32_t result = -1;
+        if (renameResponse > 0 && len) {
+            if (data.length <= capacity) [data getBytes:out length:data.length];
+            result = data.length <= capacity ? (int32_t)data.length + 1 : 1;
+        }
+        renameResponse = 0;
+        renameInput = nil;
+#if !__has_feature(objc_arc)
+        [renameSheet release];
+#endif
+        renameSheet = nil;
+        return result;
+    }
+}
+
+static NSImage *actionIcon(NSString *symbol) {
+    static NSImage *pencil, *trash;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        NSBundle *bundle = NSBundle.mainBundle;
+        pencil = [[NSImage alloc] initWithContentsOfFile:[bundle pathForResource:@"pencil" ofType:@"svg" inDirectory:@"svg"]];
+        trash = [[NSImage alloc] initWithContentsOfFile:[bundle pathForResource:@"trash-2" ofType:@"svg" inDirectory:@"svg"]];
+        pencil.template = YES;
+        trash.template = YES;
+    });
+    if ([symbol isEqual:@"pencil"]) return pencil;
+    if ([symbol isEqual:@"trash"]) return trash;
+    return nil;
+}
+
 @implementation TandemControl
 #if !__has_feature(objc_arc)
 - (void)dealloc {
@@ -208,6 +286,19 @@ static NSMutableArray<NSArray *> *actions;
     self.spec = spec;
     NSArray *parts = [spec componentsSeparatedByString:@"\n"];
     NSString *kind = parts[0], *symbol = parts[1], *label = parts[2];
+    if ([kind isEqual:@"spinner"]) {
+        NSProgressIndicator *spinner = [[NSProgressIndicator alloc] initWithFrame:self.bounds];
+        spinner.style = NSProgressIndicatorStyleSpinning;
+        spinner.controlSize = NSControlSizeSmall;
+        spinner.indeterminate = YES;
+        spinner.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+        [self addSubview:spinner];
+        [spinner startAnimation:nil];
+#if !__has_feature(objc_arc)
+        [spinner release];
+#endif
+        return;
+    }
     BOOL toggle = [kind isEqual:@"switch"], check = [kind isEqual:@"check"];
     BOOL search = [kind isEqual:@"search"], secure = [kind isEqual:@"secure"];
     BOOL field = search || secure || [kind isEqual:@"field"];
@@ -291,13 +382,17 @@ static NSMutableArray<NSArray *> *actions;
     } else {
         NSButton *button = (id)self.control;
         BOOL icon = [kind isEqual:@"icon"];
-        NSImage *image = symbol.length ? [NSImage imageWithSystemSymbolName:symbol accessibilityDescription:nil] : nil;
+        NSImage *lucide = icon ? actionIcon(symbol) : nil;
+        NSImage *image = lucide ?: (symbol.length ? [NSImage imageWithSystemSymbolName:symbol accessibilityDescription:nil] : nil);
         button.title = icon ? @"" : label;
         button.image = image;
         button.imagePosition = icon ? NSImageOnly : button.image ? NSImageLeading : NSNoImage;
-        button.bordered = !icon && ![kind isEqual:@"link"];
+        BOOL edit = icon && [symbol isEqual:@"pencil"];
+        button.bordered = edit || (!icon && ![kind isEqual:@"link"]);
+        button.showsBorderOnlyWhileMouseInside = edit;
         if (icon) {
-            button.symbolConfiguration = [NSImageSymbolConfiguration configurationWithPointSize:[symbol isEqual:@"xmark"] ? 12 : 15 weight:NSFontWeightRegular];
+            if (edit) button.bezelStyle = NSBezelStyleAccessoryBarAction;
+            button.symbolConfiguration = lucide ? nil : [NSImageSymbolConfiguration configurationWithPointSize:[symbol isEqual:@"xmark"] ? 12 : 15 weight:NSFontWeightRegular];
             button.contentTintColor = NSColor.secondaryLabelColor;
         } else if (@available(macOS 26, *)) {
             button.bezelStyle = NSBezelStyleGlass;
@@ -342,6 +437,7 @@ void tandem_widget(uint64_t key, const uint8_t *bytes, uint64_t len, const uint8
     [spec release];
 #endif
     NSControl *c = w.control;
+    if (!c) return;
     c.enabled = flags & 1;
     if ([c isKindOfClass:NSTextField.class]) {
         NSString *text = [[NSString alloc] initWithBytes:valueBytes length:valueLen encoding:NSUTF8StringEncoding];

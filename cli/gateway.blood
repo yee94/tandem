@@ -5,8 +5,8 @@ priv struct ServiceRoute { card: str, port: u64 }
 priv fn system_names(config: DomainConfig, mine: str, cards: Vec<str>) -> str {
     if mine.is_empty() { return "" }
     let names = Vec.new<str>()
-    names.push(machine_domain(mine,config.zone))
-    for peer in cards { names.push(machine_domain(peer,config.zone)) }
+    names.push(device_domain(config,mine))
+    for peer in cards { names.push(device_domain(config,peer)) }
     for row in config.rows {
         let fields = row.split("\t")
         if !fields[4].ends_with(".${config.zone}") || names.contains(fields[4]) || (fields[2] != mine && !cards.contains(fields[2])) { continue }
@@ -15,12 +15,19 @@ priv fn system_names(config: DomainConfig, mine: str, cards: Vec<str>) -> str {
     std.text.join(names,"\n")
 }
 
+priv fn lookup_device(config: DomainConfig, mine: str, cards: Vec<str>, domain: str) -> Option<str> {
+    let matched = if device_domain(config, mine) == domain { mine.clone() } else { "" }
+    for peer in cards {
+        if device_domain(config, peer) != domain { continue }
+        if !matched.is_empty() { return .None }
+        matched = peer.clone()
+    }
+    if matched.is_empty() { .None } else { .Some(matched) }
+}
+
 priv fn lookup_route(config: DomainConfig, mine: str, cards: Vec<str>, domain: str, port: u64) -> Option<ServiceRoute> {
     if mine.is_empty() || port == 0 || port > 65535 || !domain.ends_with(".${config.zone}") { return .None }
-    if machine_domain(mine, config.zone) == domain { return .Some(ServiceRoute { card: mine.clone(), port }) }
-    for peer in cards {
-        if machine_domain(peer, config.zone) == domain { return .Some(ServiceRoute { card: peer.clone(), port }) }
-    }
+    if lookup_device(config, mine, cards, domain) is .Some(card) { return .Some(ServiceRoute { card: card.clone(), port }) }
     for row in config.rows {
         let fields = row.split("\t")
         if fields[4] != domain || (fields[2] != mine && !cards.contains(fields[2])) { continue }

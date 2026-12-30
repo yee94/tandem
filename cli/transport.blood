@@ -74,8 +74,14 @@ priv fn session_for(root: str, target: str, sending: bool, mut sk: [u8]) -> Peer
     let pk = Vec.filled<u8>(32, 0)
     if Sodium.derive(mut pk, mut sk, seed) != 0 { fail refused() }
     let mine = local_card(pk)?
-    let zone = if valid_card(target) { (domain_config(root) ?? DomainConfig {}).zone } else { sync_domains(root,mine,sk)?.zone }
-    let peer = if valid_card(target) { target.clone() } else { resolve_machine(authorize(root, mine, sk, "discover", "-")?, target, zone)? }
+    let config = if valid_card(target) { domain_config(root) ?? DomainConfig {} } else { sync_domains(root,mine,sk)? }
+    let zone = config.zone.clone()
+    let peer = if valid_card(target) { target.clone() } else {
+        let cards = account_cards(authorize(root, mine, sk, "discover", "-")?)?
+        let domain = std.text.lower(target)
+        let .Some(card) = lookup_device(config, mine, cards, domain) else { fail refused() }
+        card.clone()
+    }
     if check_code(mine, peer).is_none() { fail refused() }
     PeerSession { root: root.clone(), mine, peer: peer.clone(), pin: server.pin, account: server.expected, issuer: server.issuer, anchor:server.anchor, sending, zone }
 }

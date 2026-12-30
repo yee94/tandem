@@ -1,0 +1,20 @@
+namespace tandem
+
+// Account labels change DNS and display names, never the signed device card.
+priv fn device_domain(config: DomainConfig, card: str) -> str {
+    let label = routes.device_label(config.names, card, card[69..card.len()].clone())
+    "${std.text.lower(label)}.${config.zone}"
+}
+
+priv fn rename_device(mut config: DomainConfig, mine: str, cards: Vec<str>, card: str, label: str) -> bool {
+    if !routes.valid_device_name(label) || !cards.contains(card) || mine == card { return false }
+    let domain = "${std.text.lower(label)}.${config.zone}"
+    if machine_domain(mine, config.zone) == domain || device_domain(config, mine) == domain { return false }
+    for other in cards {
+        if other != card && (machine_domain(other, config.zone) == domain || device_domain(config, other) == domain) { return false }
+    }
+    for row in config.rows { if row.split("\t")[4] == domain { return false } }
+    config.names = config.names.filter { item => item.card != card && (item.card == mine || cards.contains(item.card)) }
+    if label != card[69..card.len()] { config.names.push(routes.DeviceName { card: card.clone(), label: label.clone() }) }
+    true
+}

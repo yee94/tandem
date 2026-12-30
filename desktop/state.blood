@@ -68,6 +68,7 @@ pub enum ActiveModal {
     ClearTraffic
     IdentityDetail
     ConfirmRevoke { pub card: PairCard }
+    RenameDevice { pub card: PairCard }
     ConfirmLogout
 }
 
@@ -106,6 +107,9 @@ pub enum Msg {
     ConnectDevice(PairCard)
     RevokeDevice(PairCard)
     ConfirmRevokeSubmit
+    RenameDevice(PairCard)
+    DeviceNameChanged(ui.FieldChange)
+    SaveDeviceName
     CopyAgent
     CheckUpdate
     RequestPermission(u32)
@@ -267,6 +271,27 @@ pub fn reduce(mut s: AppState, move msg: Msg, mut _cmds: ui.Cmds<Msg>) {
         }
         .CancelAdmission => { if s.awaiting { s.pending = .Logout } }
         .DevicesPage(page) => { s.device_page = page }
+        .RenameDevice(card) => {
+            if s.account.is_none() || !has_account_device(s.peers, card.raw) { return }
+            s.domains.device_input.set(device_name(s.domains, card))
+            s.domains.device_error = ""
+            s.modal = .RenameDevice { card: move card }
+        }
+        .DeviceNameChanged(c) => {
+            if s.modal is .RenameDevice { .. } {
+                let _ = s.domains.device_input.apply_change(c)
+                s.domains.device_error = ""
+            }
+        }
+        .SaveDeviceName => {
+            if s.modal is .RenameDevice { card } && s.pending is .None && s.account.is_some() {
+                let label = s.domains.device_input.value.trim()
+                let issue = device_name_issue(s, card)
+                if !issue.is_empty() { s.domains.device_error = move issue; return }
+                if label == device_name(s.domains, card) { return }
+                s.pending = .Domains { args: ["domain", "rename", card.raw.clone(), label.clone(), s.domains.zone.clone()] }
+            }
+        }
         .CheckDevice(card) => { s.pending = .CheckPeer { card: card.raw, host: card.host } }
         .ConnectDevice(card) => {
             if has_account_device(s.peers, card.raw) && s.account.is_some() {

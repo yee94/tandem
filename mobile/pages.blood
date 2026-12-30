@@ -122,10 +122,11 @@ pub fn devices_page(s: State, pal: Palette, mut v: vein.View<Msg>) {
             }
 
         }
-        let my_fqdn = qualified(s.auth.hostname, s.zone)
+        let my_name = local_device_name(s)
+        let my_fqdn = qualified(my_name, s.zone)
         v.row("this-dev-body", vein.Style { w: .Fill, justify: .Between, align: .Center, gap: 8.0 }) { mut v =>
             v.col("meta", vein.Style { w: .Fill, gap: 2.0 }) { mut v =>
-                v.text(s.auth.hostname, vein.Style { font: vein.font(15.0, 700), fg: pal.text, lines: 1 })
+                v.text(my_name, vein.Style { font: vein.font(15.0, 700), fg: pal.text, lines: 1 })
                 v.text("$my_fqdn · ${short_fp(s.auth.pk_hex)}", vein.Style {
                     font: vein.Font { size: 11.0, weight: 500, mono: true }
                     fg: pal.muted
@@ -508,7 +509,7 @@ pub fn tools_page(s: State, pal: Palette, mut v: vein.View<Msg>) {
         }
         diag_row(mut v, pal, "acc-name", tr(s.lang, "账号名", "Account"), s.auth.session.account)
         diag_row(mut v, pal, "acc-host", tr(s.lang, "授权服务器", "Authority"), authority_host_only(s.auth.session.url))
-        diag_row(mut v, pal, "acc-dev", tr(s.lang, "本机名称", "This Device"), s.auth.hostname)
+        diag_row(mut v, pal, "acc-dev", tr(s.lang, "本机名称", "This Device"), local_device_name(s))
         diag_row(mut v, pal, "acc-key", tr(s.lang, "公钥指纹", "Key ID"), short_fp(s.auth.pk_hex))
         diag_row(mut v, pal, "acc-rev", tr(s.lang, "域名同步版本", "Domain Revision"), "rev #${s.auth.domain_revision}")
 

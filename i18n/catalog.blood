@@ -121,6 +121,12 @@ pub struct DeviceStrings {
     pub connect_desktop: str
     pub disconnect_desktop: str
     pub cancel_connect: str
+    pub online: str
+    pub offline: str
+    pub checking: str
+    pub check_failed: str
+    pub rename: str
+    pub rename_hint: str
     pub revoke_offline: str
     pub remove_from_account: str
     pub revoke_confirm_title: str

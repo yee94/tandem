@@ -686,7 +686,9 @@ pub fn parse_domain_snapshot_text(text: str) -> Option<SyncedDomains> {
     let lines = text.lines()
     if lines.is_empty() || !lines[0].starts_with("@root\t") { return .None }
     let zone = valid_zone(lines[0][6..lines[0].len()])
-    if zone.is_empty() || lines.len() > 257 { return .None }
+    if zone.is_empty() || lines.len() > 513 { return .None }
+    let cards = Set.new<str>()
+    let services = 0u64
     let ids = Set.new<str>()
     let names = Set.new<str>()
     let rows: Vec<str> = []
@@ -694,6 +696,14 @@ pub fn parse_domain_snapshot_text(text: str) -> Option<SyncedDomains> {
         let row = lines[i]
         if row.is_empty() { continue }
         let f = row.split("\t")
+        if f[0] == "@device" {
+            if f.len() != 3 || !valid_device_card(f[1]) || !valid_host_label(f[2]) { return .None }
+            if !cards.insert(f[1].clone()) || cards.len() > 256 || !names.insert("${std.text.lower(f[2])}.$zone") { return .None }
+            rows.push(row.clone())
+            continue
+        }
+        services += 1
+        if services > 256 { return .None }
         if f.len() != 5 && f.len() != 8 { return .None }
         if !valid_hex_lower(f[0], 32) || !valid_device_card(f[2]) || f[4].is_empty() || qualified(f[4], zone) != f[4] { return .None }
         if !ids.insert(f[0].clone()) || !names.insert(f[4].clone()) { return .None }
@@ -752,7 +762,18 @@ pub fn decrypt_domain_snapshot(snapshot: str, domain_key_hex: str, pin: str, acc
 }
 
 /// Converts synced TSV domain rows (`id\tservice\tcard\turl\tdomain[...]`) into mobile `AliasEntry` list.
+priv fn account_names(rows: Vec<str>) -> Map<str, str> {
+    let names: Map<str, str> = Map.new()
+    for row in rows {
+        if !row.starts_with("@device\t") { continue }
+        let f = row.split("\t")
+        if f.len() == 3 { names.insert(f[1].clone(), f[2].clone()) }
+    }
+    move names
+}
+
 pub fn aliases_from_domain_rows(rows: Vec<str>, zone: str) -> Vec<AliasEntry> {
+    let names = account_names(rows)
     let out: Vec<AliasEntry> = []
     let next_id: u64 = 1
     for row in rows {
@@ -765,7 +786,7 @@ pub fn aliases_from_domain_rows(rows: Vec<str>, zone: str) -> Vec<AliasEntry> {
         let fqdn = f[4].clone()
         if !fqdn.ends_with(".$zone") { continue }
         let label = fqdn.clone()
-        let host = std.text.lower(card_host(target_card))
+        let host = std.text.lower(names.get_cloned(target_card) ?? card_host(target_card))
         let port = if f.len() == 5 || (f.len() == 8 && f[5].is_empty() && f[6].is_empty() && f[7] == "keep") { extract_url_port(target_url) } else { 0u16 }
         out.push(AliasEntry {
             id: next_id
@@ -798,6 +819,7 @@ pub fn rebase_domain_rows(rows: Vec<str>, old_zone: str, new_zone: str) -> Optio
     let out: Vec<str> = []
     let suffix = ".$old_zone"
     for row in rows {
+        if row.starts_with("@device\t") { out.push(row.clone()); continue }
         let f = row.split("\t")
         if f.len() < 5 { return .None }
         let old_dom = f[4].clone()
@@ -880,11 +902,18 @@ pub fn resolve_device_card(host_input: str, devices: Vec<DeviceEntry>, my_card: 
 pub fn build_domain_row(label: str, target_card: str, port: u16, zone: str, existing_rows: Vec<str>, mut rng: Drbg, entropy: u64) -> Option<str> {
     let clean_label = normalize_domain(label)
     let fqdn = qualified(clean_label, zone)
-    if fqdn.is_empty() || !valid_device_card(target_card) || port == 0 || existing_rows.len() >= 256 {
+    if fqdn.is_empty() || !valid_device_card(target_card) || port == 0 {
         return .None
     }
+    let services = 0u64
     for row in existing_rows {
         let f = row.split("\t")
+        if f.len() == 3 && f[0] == "@device" {
+            if qualified(f[2], zone) == fqdn { return .None }
+            continue
+        }
+        services += 1
+        if services >= 256 { return .None }
         if f.len() >= 5 && f[4] == fqdn { return .None }
     }
     let id_hex = hex_encode(drbg_bytes(mut rng, 16, entropy).view_of())
@@ -901,7 +930,7 @@ pub fn remove_domain_row(rows: Vec<str>, record_id: str) -> Vec<str> {
     let out: Vec<str> = []
     for row in rows {
         let f = row.split("\t")
-        if f.len() >= 1 && f[0] == record_id { continue }
+        if f.len() >= 5 && f[0] == record_id { continue }
         out.push(row.clone())
     }
     move out

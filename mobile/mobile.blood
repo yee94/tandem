@@ -157,7 +157,20 @@ priv fn push_sample(mut ring: Vec<u64>, val: u64) {
     ring.push(val)
 }
 
+priv fn local_device_name(s: State) -> str {
+    account_names(s.auth.domain_raw_rows).get_cloned(s.auth.my_card) ?? s.auth.hostname.clone()
+}
+
 priv fn rebuild_routes(mut s: State) {
+    // The directory and encrypted settings can arrive in either order.
+    let names = account_names(s.auth.domain_raw_rows)
+    for i in 0..s.devices.len() {
+        let card = s.devices[i].card.clone()
+        if !valid_device_card(card) { continue }
+        let label = names.get_cloned(card) ?? card_host(card)
+        s.devices[i].host_label = std.text.lower(label)
+        s.devices[i].name = move label
+    }
     s.routes = build_route_table(s.zone, s.devices, s.aliases)
 }
 
@@ -1196,7 +1209,7 @@ pub fn on(mut s: State, move msg: Msg, mut c: vein.Cmds<Msg>) {
             let label = normalize_domain(s.alias_label_draft)
             let raw_port = std.num.parse_u64(s.alias_port_draft.trim()) ?? 0
             let port = if raw_port <= 65535 { raw_port.to_u16() } else { 0u16 }
-            let target_card = resolve_device_card(s.alias_host_draft, s.devices, s.auth.my_card, s.auth.hostname)
+            let target_card = resolve_device_card(s.alias_host_draft, s.devices, s.auth.my_card, local_device_name(s))
             if label.is_empty() || !valid_dns_name(label) || port == 0 {
                 system.haptic(mut c, .Error)
                 s.toast = tr(s.lang, "请填写有效的别名前缀与端口", "Enter a valid alias prefix and port")

@@ -53,6 +53,29 @@ int main(void) {
         assert(tandem_controls_event() == 13);
         tandem_controls_sync(0,0,0,0,0,0);
         assert(pane.hidden);
+        const char *renameSpec = "Rename\tSync across devices\tApply\tCancel\tStudio\t.tandem";
+        uint8_t result[256];
+        assert(tandem_rename_sheet((const uint8_t *)renameSpec, strlen(renameSpec), result, sizeof result) == 0);
+        settle();
+        assert([renameInput.stringValue isEqual:@"Studio"]);
+        NSTextField *suffix = ((NSStackView *)renameSheet.accessoryView).arrangedSubviews.lastObject;
+        for (NSString *value in @[@"", @"a", [@"x" stringByPaddingToLength:63 withString:@"x" startingAtIndex:0]]) {
+            renameInput.stringValue = value;
+            [renameSheet.window.contentView layoutSubtreeIfNeeded];
+            assert(NSWidth(renameInput.frame) >= 210 && NSMaxX(renameInput.frame) <= NSMinX(suffix.frame));
+            assert(!suffix.editable && [suffix.stringValue isEqual:@".tandem"]);
+        }
+        [renameSheet.buttons.lastObject performClick:nil];
+        settle();
+        assert(tandem_rename_sheet((const uint8_t *)renameSpec, strlen(renameSpec), result, sizeof result) == -1);
+        tandem_widgets_begin(0,0,0,0,0);
+        const char *pencil = "icon\npencil\nRename";
+        tandem_widget(39, (const uint8_t *)pencil, strlen(pencil), NULL, 0, 1, 320,100,24,24, 0,0,0,0);
+        tandem_widgets_end();
+        NSButton *edit = (id)widgets[@39].control;
+        assert(edit.image && edit.bordered && edit.showsBorderOnlyWhileMouseInside);
+        assert(edit.image == actionIcon(@"pencil") && edit.image.isTemplate);
+        assert(actionIcon(@"trash").isTemplate);
         tandem_widgets_begin(0,0,0,0,0);
         const char *spec = "appearance\n1\nApparence\tSystème\tClair\tSombre";
         tandem_widget(40, (const uint8_t *)spec, strlen(spec), NULL, 0, 1, 460,100,256,36, 0,0,0,0);

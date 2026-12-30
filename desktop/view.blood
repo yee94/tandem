@@ -631,10 +631,6 @@ priv fn draw_workspace_sidebar(s: AppState, t: shadcn.Theme, mut v: ui.View<Msg>
     }
 }
 
-priv fn clear_offline_button(mut v: ui.View<Msg>, peer: PairCard, locale: i18n.Locale, t: shadcn.Theme) {
-    shadcn.button(mut v,"clear_offline",i18n.catalog(locale).devices.revoke_offline,shadcn.ButtonProps { variant: .Ghost, size: .Sm, icon: "trash" },t,.RevokeDevice(peer.clone()))
-}
-
 /// 单个同账号设备行：无外框纯色阶分层、无嵌套方框，保持前台三级操作层次。
 priv fn draw_device_row(
     s: AppState,
@@ -651,13 +647,21 @@ priv fn draw_device_row(
         .None
     }
     let has_code = checked_code is .Some(_)
+    let status = availability(s, peer)
+    let offline = status is .Offline
+    let row_fill = if offline {
+        ui.Color.from_rgb(if t.dark { 0x0b0c0eu32 } else { 0xe6e9edu32 }, 1.0)
+    } else { sc.surface_soft }
     let row_st = v.style(ui.Style {
-        hover_bg: .Some(sc.surface_hover)
+        bg: .Some(row_fill)
+        hover_bg: .Some(if offline { t.card } else { sc.surface_hover })
         pad: ui.Insets.xy(16.0, 16.0)
-        ..panel_style(sc, 18.0)
+        radius: 18.0
+        squircle: true
     })
     let disabled = (s.cli_path is .None) || (s.account is .None)
-    let icon_fill = if has_code { sc.teal_soft } else { sc.accent_soft }
+    let icon_fill = if offline { t.muted_foreground.scale_alpha(0.13) } else if has_code { sc.teal_soft } else { sc.accent_soft }
+    let device_ink = if offline { t.muted_foreground } else { t.foreground }
 
     v.row_ix(ix, ui.Box { h: .Hug, align: .Center, justify: .SpaceBetween, gap: 14.0, style: row_st }) { mut v =>
         v.row("dev_left", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 13.0 }) { mut v =>
@@ -667,12 +671,23 @@ priv fn draw_device_row(
                 corners: .Rounded
             })
             v.row("dev_icon_box", ui.Box { w: .Fixed { pt: 40.0 }, h: .Fixed { pt: 40.0 }, align: .Center, justify: .Center, style: icon_bg }) { mut v =>
-                device_mark_on(mut v, "dev_svg", s, peer, 25.0, icon_fill, t)
+                if offline {
+                    let icon_theme = shadcn.Theme { foreground: device_ink, primary: device_ink, ..t.clone() }
+                    device_mark_on(mut v, "dev_svg", s, peer, 25.0, icon_fill, icon_theme)
+                } else {
+                    device_mark_on(mut v, "dev_svg", s, peer, 25.0, icon_fill, t)
+                }
             }
 
             v.col("dev_meta", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
                 v.row("dev_head", ui.Box { h: .Hug, gap: 8.0, align: .Center }) { mut v =>
-                    shadcn.text(mut v, "dev_host", "${peer.host}.${s.domains.zone}", t, 14.5, ui.FACE_SEMIBOLD, t.foreground)
+                    let host = "${device_name(s.domains, peer)}.${s.domains.zone}"
+                    let font = t.font(14.5, ui.FACE_SEMIBOLD)
+                    let title = v.style(ui.Style { font, color: .Some(device_ink) })
+                    v.col("name", ui.Box { w: .Fill, h: .Hug, max_w: v.measure_text(host, font) + 2.0 }) { mut v =>
+                        v.text_box("dev_host", host, .Fill, .Hug, title)
+                    }
+                    shadcn.button(mut v, "rename", dev.rename, shadcn.ButtonProps { variant: .Ghost, size: .IconXs, icon: "pencil", disabled }, t, .RenameDevice(peer.clone()))
                     if checked_code is .Some(code) {
                         draw_soft_pill(mut v, "dev_code", "checkmark.shield.fill", i18n.fmt1(dev.check_code_pill, "code", code), sc.teal, sc.teal_soft, t)
                     }
@@ -680,23 +695,34 @@ priv fn draw_device_row(
                         draw_soft_pill(mut v, "dev_route", "", route_title(s.remote_desktop.route_key, s.locale), t.primary, sc.accent_soft, t)
                     }
                 }
-                v.row("dev_fp_row", ui.Box { h: .Hug, gap: 6.0, align: .Center }) { mut v =>
-                    glyph(mut v, "dev_key_ic", 13.0, marks(s).key)
-                    let fp_st = v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_MONO), color: .Some(t.muted_foreground) })
-                    v.text_box("dev_fp", short_fingerprint(peer.key_hex), .Fill, .Hug, fp_st)
+                v.row("presence", ui.Box { h: .Hug, gap: 3.0, align: .Center }) { mut v =>
+                    let checking = status is .Unknown && checking_peer(s, peer.raw)
+                    let label = match status { .Online => dev.online, .Unknown => if checking { dev.checking } else { dev.check_failed }, .Offline => dev.offline }
+                    let color = if status is .Online { sc.teal } else { t.muted_foreground }
+                    shadcn.text(mut v, "dev_status", label, t, 12.5, ui.FACE_SEMIBOLD, color)
+                    if checking && t.appkit {
+                        shadcn.native_control(mut v, "checking", "spinner", "", "", true, .Fixed { pt: 14.0 }, 14.0, .Noop)
+                    } else if checking {
+                        for i in 0..3u64 {
+                            let dot = v.style(ui.Style { radius: 2.0, bg: .Some(color.scale_alpha(if s.presence.frame % 3 == i { 1.0 } else { 0.35 })) })
+                            v.rect("pulse-$i", ui.Box { w: .Fixed { pt: 3.0 }, h: .Fixed { pt: 3.0 }, style: dot })
+                            v.decorative()
+                        }
+                    }
                 }
             }
         }
 
         v.row("dev_ops", ui.Box { w: .Hug, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
-            shadcn.button(mut v, "services", dev.access_button, shadcn.ButtonProps { size: .Sm, variant: .Secondary, disabled }, t, .ConnectDevice(peer.clone()))
+            if !offline {
+                shadcn.button(mut v, "services", dev.access_button, shadcn.ButtonProps { size: .Sm, variant: .Secondary, disabled }, t, .ConnectDevice(peer.clone()))
+            }
             if s.remote_desktop.active && s.remote_desktop.peer == peer.raw {
                 shadcn.button(mut v, "end_desktop", if s.remote_desktop.phase is .Connected { dev.disconnect_desktop } else { dev.cancel_connect }, shadcn.ButtonProps { size: .Sm, variant: .Secondary }, t, .DisconnectDesktop)
-            } else {
+            } else if !offline {
                 shadcn.button(mut v, "desktop_btn", dev.connect_desktop, shadcn.ButtonProps { size: .Sm, disabled: disabled || s.remote_desktop.active }, t, .OpenDesktop(peer.clone()))
             }
-            if availability(s,peer) is .Offline { clear_offline_button(mut v,peer,s.locale,t) }
-            else { shadcn.button(mut v, "remove_device", dev.remove_from_account, shadcn.ButtonProps { variant: .Ghost, size: .IconSm, icon: "trash", disabled }, t, .RevokeDevice(peer.clone())) }
+            shadcn.button(mut v, "remove_device", dev.remove_from_account, shadcn.ButtonProps { variant: .Ghost, size: .IconSm, icon: "trash", disabled }, t, .RevokeDevice(peer.clone()))
         }
     }
 }
@@ -787,8 +813,11 @@ priv fn draw_devices_view(s: AppState, t: shadcn.Theme, sc: SemanticColors, mut 
                     } else {
                         v.col("dev_list", ui.Box { w: .Fill, h: .Hug, gap: 10.0 }) { mut v =>
                             let start = s.device_page * 10
-                            for i in 0..s.peers.len() {
-                                if i >= start && i < start + 10 { draw_device_row(s, t, sc, i, s.peers[i], mut v) }
+                            let order = device_order(s)
+                            for pos in start..order.len() {
+                                if pos >= start + 10 { break }
+                                let i = order[pos]
+                                draw_device_row(s, t, sc, i, s.peers[i], mut v)
                             }
                             if s.peers.len() > 10 {
                                 v.row("pages", ui.Box { h: .Hug, gap: 8.0 }) { mut v =>
@@ -852,7 +881,7 @@ priv fn draw_identity_view(s: AppState, t: shadcn.Theme, sc: SemanticColors, mut
                             v.row("id_sec_hdr", ui.Box { h: .Hug, align: .Center, justify: .SpaceBetween, gap: 12.0 }) { mut v =>
                                 v.row("id_sec_l", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 10.0 }) { mut v =>
                                     device_mark_on(mut v, "id_sec_svg", s, card, 22.0, sc.surface_soft, t)
-                                    shadcn.text(mut v, "id_host_b", card.host, t, 14.5, ui.FACE_SEMIBOLD, t.foreground)
+                                    shadcn.text(mut v, "id_host_b", device_name(s.domains, card), t, 14.5, ui.FACE_SEMIBOLD, t.foreground)
                                 }
                                 let copy_lbl = if s.copied_recently { cat.common.copied } else { id.copy_card_button }
                                 let copy_ic = if s.copied_recently { "checkmark" } else { "doc.on.clipboard" }
@@ -966,7 +995,7 @@ priv fn draw_modals(s: AppState, t: shadcn.Theme, sc: SemanticColors, mut v: ui.
         if s.modal is .ConfirmRevoke { card } {
             v.row("target",ui.Box { h: .Hug, gap: 10.0, align: .Center }) { mut v =>
                 device_mark_on(mut v, "icon", s, card, 25.0, t.popover, t)
-                shadcn.dialog_header(mut v,"title",i18n.fmt1(cat.devices.revoke_confirm_title, "host", card.host),"",t)
+                shadcn.dialog_header(mut v,"title",i18n.fmt1(cat.devices.revoke_confirm_title, "host", device_name(s.domains, card)),"",t)
             }
             shadcn.para(mut v,"detail",cat.devices.revoke_confirm_detail,t,14.0,ui.FACE_REGULAR,t.muted_foreground)
             shadcn.alert_dialog_footer(mut v, "actions", cat.common.cancel, cat.devices.revoke_confirm_action, true, t, .CloseModal, .ConfirmRevokeSubmit)
@@ -997,7 +1026,7 @@ priv fn draw_modals(s: AppState, t: shadcn.Theme, sc: SemanticColors, mut v: ui.
             })
             v.col("id_dlg_well", ui.Box { w: .Fill, h: .Hug, gap: 10.0, style: well_st }) { mut v =>
                 v.row("id_dlg_badges", ui.Box { h: .Hug, gap: 8.0, align: .Center }) { mut v =>
-                    shadcn.badge(mut v, "id_dlg_host", card.host, .Secondary, t)
+                    shadcn.badge(mut v, "id_dlg_host", device_name(s.domains, card), .Secondary, t)
                     let fp_st = v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_MONO), color: .Some(t.muted_foreground) })
                     v.text_box("id_dlg_fp", short_fingerprint(card.key_hex), .Fill, .Hug, fp_st)
                 }

@@ -11,6 +11,7 @@ priv struct Observation {
 }
 
 pub struct Presence {
+    frame: u64 = 0
     model: str = ""
     local: Availability = .Unknown
     samples: Vec<Observation> = []
@@ -28,6 +29,29 @@ priv fn availability(s: AppState, card: PairCard) -> Availability {
         if sample.peer == card.raw { return sample.state }
     }
     .Unknown
+}
+
+priv fn checking_peer(s: AppState, peer: str) -> bool {
+    if s.cli_path.is_none() { return false }
+    if s.presence.probing == peer { return true }
+    for sample in s.presence.samples { if sample.peer == peer { return false } }
+    true
+}
+
+priv fn device_order(s: AppState) -> Vec<u64> {
+    let online: Vec<u64> = []
+    let unknown: Vec<u64> = []
+    let offline: Vec<u64> = []
+    for i in 0..s.peers.len() {
+        match availability(s, s.peers[i]) {
+            .Online => online.push(i)
+            .Unknown => unknown.push(i)
+            .Offline => offline.push(i)
+        }
+    }
+    for i in unknown { online.push(i) }
+    for i in offline { online.push(i) }
+    online
 }
 
 priv fn observe_peer(mut p: Presence, peer: str, reply: str, now: u64) {
@@ -50,6 +74,13 @@ priv fn observe_peer(mut p: Presence, peer: str, reply: str, now: u64) {
 // directory membership, an assigned alias or a local listening port.
 priv fn sync_presence(move current: Option<std.sys.IoChild>, mut s: AppState, local: bool, mut changed: bool) -> Option<std.sys.IoChild> from {} needs { std.sys.Process, std.sys.Env } {
     let now = std.perf.now_ns()
+    let frame = now / 200_000_000
+    if !s.native_controls && s.nav is .Devices && s.modal is .None && frame != s.presence.frame {
+        s.presence.frame = frame
+        for peer in s.peers {
+            if availability(s, peer) is .Unknown && checking_peer(s, peer.raw) { changed = true; break }
+        }
+    }
     let status: Availability = if local { .Online } else if s.account.is_none() { .Offline } else { .Unknown }
     if status != s.presence.local { s.presence.local = status; changed = true }
     if current.is_none() && now < s.presence.next_check { return move current }
@@ -76,7 +107,7 @@ priv fn sync_presence(move current: Option<std.sys.IoChild>, mut s: AppState, lo
     let selected = ""
     let oldest = now
     for i in 0..s.peers.len() {
-        if s.nav is .Devices && i/10 != s.device_page { continue }
+        // Presence determines page membership, so peers on later pages need checks too.
         let peer = s.peers[i].raw
         if s.remote_desktop.active && s.remote_desktop.peer == peer { continue }
         let last: u64 = 0
@@ -94,10 +125,12 @@ priv fn sync_presence(move current: Option<std.sys.IoChild>, mut s: AppState, lo
     let opts = std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .Null, own_group: true, reset_sigpipe: true }
     let spawned: std.Result<std.sys.IoChild,std.sys.IoError> = try std.sys.spawn_io(cmd,opts)
     if move spawned is .Ok(child) {
+        changed = true
         s.presence.probing = selected.clone()
         s.presence.started = now
         return .Some(move child)
     }
     observe_peer(mut s.presence,selected,"",now)
+    changed = true
     .None
 }

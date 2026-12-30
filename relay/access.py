@@ -196,6 +196,14 @@ with contextlib.ExitStack() as stack:
         store.write_text(snapshot)
     assert run('Bob', 'domain', 'root') == 'team.test'
     alice = run('Alice', 'identity')
+    denied('Alice', 'domain', 'rename', bob, 'portal', 'team.test')
+    denied('Alice', 'domain', 'rename', bob, 'bad.zone', 'team.test')
+    denied('Alice', 'domain', 'rename', bob, 'Studio-2', 'tandem')
+    run('Alice', 'domain', 'rename', bob, 'Studio-2', 'team.test')
+    assert f'studio-2.team.test {bob}' in run('Bob', 'domain', 'machines').splitlines()
+    assert f'@device\t{bob}\tStudio-2' in run('Bob', 'domain', 'directory').splitlines()
+    assert 'Studio-2' not in store.read_text()
+    denied('Bob', 'domain', 'add', 'Conflict', alice, '8080', 'studio-2')
     run('Bob', 'domain', 'edit', alias_id, 'Portal', alice, '8080', 'updated')
     assert f'{alias_id}\tPortal\t{alice}\thttp://127.0.0.1:8080\tupdated.team.test' in run('Alice', 'domain', 'snapshot')
     for file in [store, base / 'Alice' / '.tandem' / 'domain-cache']:
@@ -219,6 +227,10 @@ with contextlib.ExitStack() as stack:
     run('Bob', 'approve', offline)
     assert run('Offline', 'whoami') == 'lab'
     assert offline in run('Alice', 'discover')
+    assert f'studio-2.tandem {bob}' in run('Offline', 'domain', 'machines').splitlines()
+    run('Offline', 'domain', 'rename', bob, 'Bob', 'tandem')
+    assert f'bob.tandem {bob}' in run('Alice', 'domain', 'machines').splitlines()
+    assert f'bob.tandem {bob}' in run('Bob', 'domain', 'machines').splitlines()
     before = (registry / 'accounts').read_bytes()
     run('Alice', 'revoke', offline, data=line)
     assert offline not in run('Alice', 'discover')
@@ -287,6 +299,10 @@ with contextlib.ExitStack() as stack:
     assert client.stdout.readline().strip() == b'ready'
     expected_platform = {'Darwin': 'macos', 'Linux': 'linux', 'Windows': 'windows'}[platform.system()]
     assert run('Alice', 'link', 'presence', bob) == 'online ' + expected_platform
+    run('Alice', 'domain', 'rename', bob, 'Studio-2', 'tandem')
+    connect('studio-2.tandem', ports[0])
+    connect('bob.tandem', ports[0], 2)
+    run('Alice', 'domain', 'rename', bob, 'Bob', 'tandem')
     connect('other.tandem', ports[0], 2)
     connect('bob.tandem', free_port(), 5)
     streams = [connect('BOB.TANDEM', port) for port in ports]

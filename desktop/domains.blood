@@ -25,6 +25,9 @@ pub struct DomainDraft {
 }
 
 pub struct DomainBoard {
+    pub names: Vec<routes.DeviceName> = []
+    pub device_input: ui.TextField = ui.TextField {}
+    pub device_error: str = ""
     pub zone: str = routes.DEFAULT_ZONE
     pub zone_input: ui.TextField = ui.TextField {}
     pub zone_error: str = ""
@@ -81,6 +84,23 @@ priv fn draft_target(d: DomainDraft) -> routes.Target {
     }
 }
 
+priv fn device_name(board: DomainBoard, card: PairCard) -> str {
+    routes.device_label(board.names, card.raw, card.host)
+}
+
+priv fn device_name_issue(s: AppState, card: PairCard) -> str {
+    let cat = i18n.catalog(s.locale)
+    let label = std.text.lower(s.domains.device_input.value.trim())
+    if !has_account_device(s.peers, card.raw) { return cat.cli.domain_device_unverified }
+    if !routes.valid_device_name(label) { return cat.domains.err_domain_prefix }
+    if s.identity is .Some(me) && (std.text.lower(me.host) == label || std.text.lower(device_name(s.domains, me)) == label) { return cat.cli.domain_already_assigned }
+    for peer in s.peers {
+        if peer.raw != card.raw && (std.text.lower(peer.host) == label || std.text.lower(device_name(s.domains, peer)) == label) { return cat.cli.domain_already_assigned }
+    }
+    for row in s.domains.rows { if row.name == "$label.${s.domains.zone}" { return cat.cli.domain_already_assigned } }
+    ""
+}
+
 priv fn service_url(row: DomainRow) -> str { "http://${row.name}/" }
 
 priv fn draft_domain(board: DomainBoard) -> str {
@@ -122,7 +142,7 @@ priv fn matching_domains(board: DomainBoard) -> Vec<u64> {
     let indices = Vec.new<u64>()
     for i in 0..board.rows.len() {
         let item = board.rows[i]
-        if query.is_empty() || item.name.contains(query) || std.text.lower(item.target.url).contains(query) || std.text.lower(item.device.host).contains(query) || std.text.lower(item.service).contains(query) {
+        if query.is_empty() || item.name.contains(query) || std.text.lower(item.target.url).contains(query) || std.text.lower(device_name(board, item.device)).contains(query) || std.text.lower(item.service).contains(query) {
             indices.push(i)
         }
     }
@@ -267,7 +287,7 @@ priv fn execute_domain(mut s: AppState, move args: Vec<str>) needs { std.sys.Pro
     let action = args[1].clone()
     if action == "list" { args[1] = "snapshot" }
     let result: std.Result<Vec<DomainRow>, str> = match run_cli_action(path, i18n.catalog(s.locale).desktop_cli.action_domains, move args, CLI_TIMEOUT_NS, s.locale) {
-        .Ok(text) => if action == "list" { parse_snapshot(mut s.domains, text, s.locale) } else { parse_domains_for(text, s.locale) }
+        .Ok(text) => if action == "list" || action == "rename" { parse_snapshot(mut s.domains, text, s.locale) } else { parse_domains_for(text, s.locale) }
         .Err(.NonZero { detail, .. }) => .Err(detail.clone())
         .Err(e) => .Err(cli_error_message(e, s.locale))
     }
@@ -278,6 +298,7 @@ priv fn execute_domain(mut s: AppState, move args: Vec<str>) needs { std.sys.Pro
 priv fn apply_domains(mut s: AppState, action: str, move result: std.Result<Vec<DomainRow>, str>) {
     match move result {
         .Err(problem) => {
+            if action == "rename" { s.domains.device_error = move problem; return }
             if action == "root" { s.domains.zone_error = move problem; return }
             if action == "list" {
                 s.domains.problem = move problem
@@ -293,6 +314,7 @@ priv fn apply_domains(mut s: AppState, action: str, move result: std.Result<Vec<
             } else { s.domains.rows = move rows }
             s.domains.problem = ""
             s.domains.copied = ""
+            if action == "rename" { s.modal = .None; return }
             if action != "list" {
                 s.modal = .None
                 if action != "remove" {

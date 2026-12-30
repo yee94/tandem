@@ -2,9 +2,33 @@ namespace tandem_ui
 
 priv const FILTER_KEYS: [str; 6] = ["all", "lan", "ipv6", "udp", "relay", "failed"]
 
+priv fn sync_rename_sheet(mut s: AppState) -> bool needs { MenuBar } {
+    let .RenameDevice { card } = s.modal else {
+        let empty = Vec.new<u8>()
+        let _ = MenuBar.rename_sheet("", mut empty)
+        return false
+    }
+    let out = std.bytes.Bytes.zeroed(256)
+    let cat = i18n.catalog(s.locale)
+    let hint = if s.domains.device_error.is_empty() { cat.devices.rename_hint } else { s.domains.device_error }
+    let spec = "${cat.devices.rename}\t${hint.replace("\t", " ")}\t${cat.common.apply}\t${cat.common.cancel}\t${s.domains.device_input.value.replace("\t", " ")}\t.${s.domains.zone}"
+    let result = MenuBar.rename_sheet(spec, mut out.slice_mut(0, 256))
+    if result == 0 { return false }
+    let label = if result > 0 { out.to_str_range(0, (result - 1).to_u64()) ?? "" } else { "" }
+    if result < 0 || label.trim() == device_name(s.domains, card) {
+        s.modal = .None
+    } else {
+        s.domains.device_input.set(label)
+        let cmds = ui.Cmds.new<Msg>()
+        reduce(mut s, .SaveDeviceName, mut cmds)
+    }
+    true
+}
+
 priv fn native_value(s: AppState, m: Msg) -> str {
     match m {
         .LoginInputChanged { .. } => s.login_input.value.clone()
+        .DeviceNameChanged(_) => s.domains.device_input.value.clone()
         .Domain(.Root(_)) => s.domains.zone_input.value.clone()
         .Domain(.Name(_)) => s.domains.draft.name.value.clone()
         .Domain(.Service(_)) => s.domains.draft.service.value.clone()
@@ -42,6 +66,7 @@ priv fn widget_action(s: AppState, m: Msg, move text: str) -> Msg {
     let change = ui.FieldChange { operation: if text.is_empty() { .Backspace } else { .Paste }, selection, text: move text }
     match m {
         .LoginInputChanged { .. } => .LoginInputChanged { change: move change }
+        .DeviceNameChanged(_) => .DeviceNameChanged(move change)
         .Domain(.Root(_)) => .Domain(.Root(move change))
         .Domain(.Name(_)) => .Domain(.Name(move change))
         .Domain(.Service(_)) => .Domain(.Service(move change))

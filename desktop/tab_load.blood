@@ -33,8 +33,17 @@ priv fn parse_snapshot(mut board: DomainBoard, text: str, locale: i18n.Locale) -
     let first = raw.split("\n")[0]
     let zone = routes.zone_name(first.trim())
     if zone.is_empty() { return .Err(dom.err_parse_root) }
-    let rows = parse_domains_for(raw[first.len()..raw.len()].trim(), locale)
-    if rows.is_ok() { board.zone = move zone }
+    let services = Vec.new<str>()
+    let names = Vec.new<routes.DeviceName>()
+    for line in raw[first.len()..raw.len()].lines() {
+        if line.is_empty() { continue }
+        if !line.starts_with("@device\t") { services.push(line.clone()); continue }
+        let f = line.split("\t")
+        if f.len() != 3 || parse_card(f[1]).is_err() || !routes.valid_device_name(f[2]) { return .Err(dom.err_parse_device) }
+        names.push(routes.DeviceName { card: f[1].clone(), label: f[2].clone() })
+    }
+    let rows = parse_domains_for(std.text.join(services, "\n"), locale)
+    if rows.is_ok() { board.zone = move zone; board.names = move names }
     move rows
 }
 

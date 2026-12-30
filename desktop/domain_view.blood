@@ -78,7 +78,7 @@ priv fn draw_domains(s: AppState, t: shadcn.Theme, sc: SemanticColors, mut v: ui
                         if s.identity is .Some(me) {
                             v.row("local_domain", ui.Box { h: .Fixed { pt: 48.0 }, align: .Center, gap: 10.0, pad: ui.Insets.xy(row_pad_x, 0.0) }) { mut v =>
                                 device_mark_on(mut v, "icon", s, me, 22.0, sc.surface_soft, t)
-                                shadcn.para(mut v, "name", "${me.host}.${b.zone}", t, 14.5, ui.FACE_MEDIUM, t.foreground)
+                                shadcn.para(mut v, "name", "${device_name(b, me)}.${b.zone}", t, 14.5, ui.FACE_MEDIUM, t.foreground)
                                 shadcn.badge(mut v, "local", cat.common.local_device, .Secondary, t)
                             }
                         }
@@ -87,9 +87,12 @@ priv fn draw_domains(s: AppState, t: shadcn.Theme, sc: SemanticColors, mut v: ui
                             let peer = s.peers[i]
                             v.row_ix(i, ui.Box { h: .Fixed { pt: 48.0 }, align: .Center, gap: 10.0, pad: ui.Insets.xy(row_pad_x, 0.0) }) { mut v =>
                                 device_mark_on(mut v, "icon", s, peer, 22.0, sc.surface_soft, t)
-                                shadcn.para(mut v, "machine", "${peer.host}.${b.zone}", t, 14.5, ui.FACE_MEDIUM, t.foreground)
-                                if availability(s, peer) is .Offline { clear_offline_button(mut v, peer, s.locale, t) }
-                                shadcn.button(mut v, "access", cat.devices.access_button, shadcn.ButtonProps { variant: .Secondary, size: .Sm }, t, .ConnectDevice(peer.clone()))
+                                shadcn.para(mut v, "machine", "${device_name(b, peer)}.${b.zone}", t, 14.5, ui.FACE_MEDIUM, t.foreground)
+                                if availability(s, peer) is .Offline {
+                                    shadcn.button(mut v, "clear_offline", cat.devices.revoke_offline, shadcn.ButtonProps { variant: .Ghost, size: .IconSm, icon: "trash" }, t, .RevokeDevice(peer.clone()))
+                                } else {
+                                    shadcn.button(mut v, "access", cat.devices.access_button, shadcn.ButtonProps { variant: .Secondary, size: .Sm }, t, .ConnectDevice(peer.clone()))
+                                }
                             }
                         }
                     }
@@ -176,7 +179,7 @@ priv fn draw_domain_line(s: AppState, index: Option<u64>, compact: bool, t: shad
                 device_mark_on(mut v, "icon", s, r.device, if compact { 19.0 } else { 22.0 }, sc.surface_soft, t)
                 v.col("meta", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
                     let host_st = v.style(ui.Style { font: t.font(13.5, ui.FACE_MEDIUM), color: .Some(t.foreground) })
-                    v.text_box("host", r.device.host, .Fill, .Hug, host_st)
+                    v.text_box("host", device_name(b, r.device), .Fill, .Hug, host_st)
                     let url_st = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_MONO), color: .Some(t.muted_foreground) })
                     v.text_box("url", r.target.url, .Fill, .Hug, url_st)
                 }
@@ -208,9 +211,9 @@ priv fn draw_domain_device(s: AppState, card: PairCard, local: bool, t: shadcn.T
     })
     v.row(card.key_hex, ui.Box { h: .Hug, align: .Center, gap: 10.0, style }) { mut v =>
         v.on_click(.Domain(.Select(card.clone())))
-        v.describe(0u8, card.host)
+        v.describe(0u8, device_name(s.domains, card))
         device_mark_on(mut v, "device", s, card, 21.0, if selected { sc.accent_soft } else { sc.surface_soft }, t)
-        shadcn.para(mut v, "device_name", card.host, t, 13.5, ui.FACE_MEDIUM, t.foreground)
+        shadcn.para(mut v, "device_name", device_name(s.domains, card), t, 13.5, ui.FACE_MEDIUM, t.foreground)
         if local { shadcn.text(mut v, "local", i18n.catalog(s.locale).common.local_device, t, 12.0, ui.FACE_MEDIUM, t.muted_foreground) }
         if selected { shadcn.icon(mut v, "selected", "checkmark.circle.fill", 16.0, t.primary) }
     }
@@ -256,6 +259,24 @@ priv fn draw_domain_options(d: DomainDraft, locale: i18n.Locale, t: shadcn.Theme
 priv fn draw_domain_editor(s: AppState, t: shadcn.Theme, sc: SemanticColors, mut v: ui.View<Msg>) {
     let cat = i18n.catalog(s.locale)
     let dom = cat.domains
+    if s.modal is .RenameDevice { card } {
+        if t.appkit { return }
+        let b = s.domains
+        let issue = if !b.device_error.is_empty() { b.device_error.clone() } else { device_name_issue(s, card) }
+        shadcn.dialog(mut v, "rename_device", true, 410.0, t, .CloseModal) { mut v =>
+            shadcn.dialog_header(mut v, "title", cat.devices.rename, cat.devices.rename_hint, t)
+            v.row("address", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                flat_text_field(mut v, "prefix", card.host, b.device_input, !issue.is_empty(), false, t, sc, |move c| Msg.DeviceNameChanged(move c))
+                shadcn.text(mut v, "suffix", ".${b.zone}", t, 14.0, ui.FACE_MEDIUM, t.muted_foreground)
+            }
+            if !issue.is_empty() { shadcn.para(mut v, "error", issue, t, 12.0, ui.FACE_REGULAR, t.destructive) }
+            shadcn.dialog_footer(mut v, "actions") { mut v =>
+                shadcn.button(mut v, "cancel", cat.common.cancel, shadcn.ButtonProps { variant: .Secondary }, t, .CloseModal)
+                shadcn.button(mut v, "apply", cat.common.apply, shadcn.ButtonProps { disabled: !device_name_issue(s, card).is_empty() || b.device_input.value.trim() == device_name(b, card) }, t, .SaveDeviceName)
+            }
+        }
+        return
+    }
     if s.modal is .EditRoot {
         let b = s.domains
         shadcn.dialog(mut v, "edit_root", true, 420.0, t, .CloseModal) { mut v =>

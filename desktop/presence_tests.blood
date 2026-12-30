@@ -1,5 +1,44 @@
 namespace tandem_ui
 
+test "rename edits only the label and access uses the saved name" {
+    let .Ok(peer) = parse_card(SAMPLE_PEER_CARD) else { assert false; return }
+    let s = AppState { account: .Some("studio"), pending: .None, peers: [peer.clone()], cli_path: .Some("tandem") }
+    let cmds = ui.Cmds.new<Msg>()
+    assert checking_peer(s, peer.raw)
+    observe_peer(mut s.presence, peer.raw, "", 1)
+    assert !checking_peer(s, peer.raw)
+    reduce(mut s, .RenameDevice(peer.clone()), mut cmds)
+    let input = Msg.DeviceNameChanged(ui.FieldChange { operation: .Select, selection: s.domains.device_input.selection })
+    assert native_value(s, input) == peer.host
+    reduce(mut s, widget_action(s, input, "new.other"), mut cmds)
+    reduce(mut s, .SaveDeviceName, mut cmds)
+    assert s.pending is .None && !s.domains.device_error.is_empty()
+    reduce(mut s, widget_action(s, input, "new"), mut cmds)
+    reduce(mut s, .SaveDeviceName, mut cmds)
+    assert take_pending(mut s) == .Domains { args: ["domain", "rename", peer.raw.clone(), "new", "tandem"] }
+    let rows = parse_snapshot(mut s.domains, "@root\ttandem\n\n@device\t${peer.raw}\tnew", .En)
+    apply_domains(mut s, "rename", move rows)
+    assert s.modal is .None && device_name(s.domains, peer) == "new"
+    s.modal = .Access { card: peer.clone() }
+    update_link(mut s, .Copy)
+    assert take_pending(mut s) == .CopyDomain { name: "http://new.tandem/" }
+}
+
+test "device order groups by current availability before pagination and preserves ties" {
+    let s = AppState { account: .Some("studio") }
+    for i in 0..12 {
+        s.peers.push(PairCard { raw: "peer-$i", key_hex: "", host: "host-$i" })
+    }
+    observe_peer(mut s.presence, "peer-0", "offline", 1)
+    observe_peer(mut s.presence, "peer-11", "online", 2)
+    observe_peer(mut s.presence, "peer-2", "online", 3)
+    let order = device_order(s)
+    assert order.len() == 12 && order[0] == 2 && order[1] == 11
+    assert order[2] == 1 && order[10] == 10 && order[11] == 0
+    observe_peer(mut s.presence, "peer-0", "online", 4)
+    assert device_order(s)[0] == 0 && s.peers[0].raw == "peer-0"
+}
+
 test "clearing an offline device requires confirmation for a current account peer" {
     let .Ok(me) = parse_card(SAMPLE_LOCAL_CARD) else { assert false; return }
     let .Ok(peer) = parse_card(SAMPLE_PEER_CARD) else { assert false; return }

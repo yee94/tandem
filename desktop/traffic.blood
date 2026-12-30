@@ -130,7 +130,7 @@ priv fn traffic_matches(s: AppState) -> Vec<TrafficItem> {
         let fields = "${r.local_time} ${traffic_kind(r.kind_key, s.locale)} ${route_title(r.route, s.locale)} ${r.route} $outcome ${r.machine} $addr"
         if std.text.lower(fields).contains(query) { return true }
         if traffic_device(s, r.machine) is .Some(card) {
-            return std.text.lower(card.host).contains(query) || (is_local_card(s.identity, card.raw) && std.text.lower(cat.common.local_device).contains(query))
+            return std.text.lower(device_name(s.domains, card)).contains(query) || (is_local_card(s.identity, card.raw) && std.text.lower(cat.common.local_device).contains(query))
         }
         false
     }
@@ -349,7 +349,7 @@ priv fn draw_transfer(s: AppState, item: Option<TrafficItem>, index: u64, compac
     let .Some(r) = item else { return }
     let device = traffic_device(s, r.machine)
     let label = if device is .Some(card) {
-        if is_local_card(s.identity, card.raw) { cat.common.local_device } else { card.host.clone() }
+        if is_local_card(s.identity, card.raw) { cat.common.local_device } else { device_name(s.domains, card) }
     } else { "" }
     let detail = traffic_address(r, s.locale)
     if !r.machine.is_empty() {

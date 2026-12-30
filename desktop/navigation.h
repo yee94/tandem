@@ -97,7 +97,7 @@ API_AVAILABLE(macos(26.0))
     [self setGlassPressed:NO];
     NSRect frame = NSInsetRect([self rectOfRow:self.selectedRow], 0, 3);
     if (animated && NSEqualRects(frame,self.indicator.frame)) return;
-    if (!animated || NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion) {
+    if (!animated || !(self.window.occlusionState & NSWindowOcclusionStateVisible) || NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion) {
         self.indicator.frame = frame;
         return;
     }

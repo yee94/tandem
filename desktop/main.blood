@@ -19,6 +19,7 @@ priv extern service WinLocale {
 }
 
 priv extern service MenuBar {
+    fn rename_sheet(spec: [u8], mut out: [u8]) -> i32 = "tandem_rename_sheet"
     fn notify_request(host: [u8]) = "tandem_notify_request"
     fn widgets_begin(x: f32, y: f32, w: f32, h: f32, radius: f32) = "tandem_widgets_begin"
     fn widgets_end() = "tandem_widgets_end"
@@ -358,6 +359,7 @@ priv fn run_desktop() -> u8 needs { ui.WindowHost, std.sys.Process, std.sys.Fs, 
         },
     ) {
         if std.os.macos() && state.native_controls {
+            if sync_rename_sheet(mut state) { r.invalidate(ui.app.MAIN); r.wake_now() }
             if sync_widgets(mut r, mut state) { r.invalidate(ui.app.MAIN); r.wake_now() }
             let event = MenuBar.controls_event()
             while event != 0 {

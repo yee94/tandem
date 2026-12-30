@@ -154,12 +154,13 @@ priv fn rpc_execute(session: RpcSession, action: RpcAction) -> std.Result<str, s
     if action.op == "discover" {
         let raw = authorize(root, mine, sk, "discover", "-")?
         let devices = Vec.new<DiscoveredDevice>()
-        let zone = sync_domains(root,mine,sk)?.zone
+        let config = sync_domains(root,mine,sk)?
+        let zone = config.zone.clone()
         let entries = account_cards(raw)?
         for line in raw.lines() {
             let parts = line.split(" ")
             if parts.len() != 2 || !valid_card(parts[1]) { fail refused() }
-            devices.push(DiscoveredDevice { domain: machine_domain(parts[1],zone), card: parts[1].clone(), state: parts[0].clone() })
+            devices.push(DiscoveredDevice { domain: device_domain(config,parts[1]), card: parts[1].clone(), state: parts[0].clone() })
         }
         return .Ok(std.json.encode(DeviceList { root_domain: zone, local: mine, peers: entries, devices: move devices }))
     }

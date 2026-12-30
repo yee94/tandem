@@ -42,10 +42,12 @@ priv fn domain_options(args: Vec<str>, url_index: u64, t: i18n.CliStrings) -> st
     .Ok(move t_route)
 }
 
-priv struct DomainConfig { zone: str = routes.DEFAULT_ZONE, rows: Vec<str> = [], revision: u64 = 0 }
+priv struct DomainConfig { zone: str = routes.DEFAULT_ZONE, rows: Vec<str> = [], revision: u64 = 0, names: Vec<routes.DeviceName> = [] }
 
 priv fn domain_snapshot(config: DomainConfig) -> str {
-    "@root\t${config.zone}\n${std.text.join(config.rows, "\n")}"
+    let lines = config.rows.clone()
+    for item in config.names { lines.push("@device\t${item.card}\t${item.label}") }
+    "@root\t${config.zone}\n${std.text.join(lines, "\n")}"
 }
 
 priv fn domain_config(root: str) -> DomainConfig needs { Windows, std.sys.Fs, Sodium } fails { std.sys.IoError } {
@@ -68,17 +70,26 @@ priv fn parse_domain_config(data: [u8]) -> DomainConfig fails { std.sys.IoError 
     let zone = routes.zone_name(lines[0][6..lines[0].len()])
     if zone.is_empty() { fail refused() }
     let rows = Vec.new<str>()
-    for i in 1..lines.len() { rows.push(lines[i].clone()) }
-    if rows.len() > 256 { fail refused() }
+    let labels = Vec.new<routes.DeviceName>()
+    let cards = Set.new<str>()
     let ids = Set.new<str>()
     let names = Set.new<str>()
-    for row in rows {
+    for i in 1..lines.len() {
+        let row = lines[i]
         let f = row.split("\t")
+        if f[0] == "@device" {
+            if f.len() != 3 || labels.len() >= 256 || !valid_card(f[1]) || !routes.valid_device_name(f[2]) { fail refused() }
+            if !cards.insert(f[1].clone()) || !names.insert("${std.text.lower(f[2])}.$zone") { fail refused() }
+            labels.push(routes.DeviceName { card: f[1].clone(), label: f[2].clone() })
+            continue
+        }
+        if rows.len() >= 256 { fail refused() }
         if routes.read_target(f).is_none() || f[0].len() != 32 || (std.enc.hex_decode_vec(f[0]) ?? []).len() != 16 { fail refused() }
         if !valid_service(f[1]) || !valid_card(f[2]) || f[4].is_empty() || routes.qualified(f[4], zone) != f[4] { fail refused() }
         if !ids.insert(f[0].clone()) || !names.insert(f[4].clone()) { fail refused() }
+        rows.push(row.clone())
     }
-    DomainConfig { zone, rows }
+    DomainConfig { zone, rows, names: move labels }
 }
 
 priv fn rebase_domains(config: DomainConfig, zone: str, t: i18n.CliStrings) -> std.Result<Vec<str>,str> {
@@ -160,10 +171,10 @@ priv fn domain_command(args: Vec<str>, root: str, mine: str, sk: [u8]) -> u8 nee
     }
     if !std.sys.Fs.exists("$root/domain-key")? { return error(cli_strings().domain_relogin_required) }
     if args.len() == 2 && args[1] == "machines" {
-        let zone = sync_domains(root, mine, sk)?.zone
+        let config = sync_domains(root, mine, sk)?
         let devices = account_cards(authorize(root, mine, sk, "discover", "-")?)?
-        let _ = print_line("${machine_domain(mine, zone)} $mine")?
-        for device in devices { let _ = print_line("${machine_domain(device, zone)} $device")? }
+        let _ = print_line("${device_domain(config, mine)} $mine")?
+        for device in devices { let _ = print_line("${device_domain(config, device)} $device")? }
         return 0
     }
     match domain_result(args, root, mine, sk)? {
@@ -182,6 +193,17 @@ priv fn domain_result(args: Vec<str>, root: str, mine: str, sk: [u8]) -> std.Res
     let zone = config.zone.clone()
     if op == "root" && args.len() == 2 { return .Ok(zone) }
     if op == "snapshot" && args.len() == 2 { return .Ok(domain_snapshot(config)) }
+    if op == "rename" && args.len() == 5 {
+        if args[4] != zone { return .Err(t.domain_conflict.clone()) }
+        let cards = account_cards(authorize(root, mine, sk, "discover", "-")?)?
+        if !cards.contains(args[2]) || args[2] == mine { return .Err(t.domain_device_unverified.clone()) }
+        if !routes.valid_device_name(args[3]) { return .Err(t.domain_bad_name.clone()) }
+        if !rename_device(mut config, mine, cards, args[2], args[3]) { return .Err(t.domain_already_assigned.clone()) }
+        return match publish_domains(root, mine, sk, config)? {
+            .Ok(_) => .Ok(domain_snapshot(config))
+            .Err(problem) => .Err(move problem)
+        }
+    }
     if op == "root" && args.len() == 3 {
         let updated = routes.zone_name(args[2])
         if updated.is_empty() { return .Err(t.domain_bad_root.clone()) }
@@ -189,7 +211,9 @@ priv fn domain_result(args: Vec<str>, root: str, mine: str, sk: [u8]) -> std.Res
             .Ok(value) => move value
             .Err(msg) => return .Err(move msg)
         }
-        return publish_domains(root, mine, sk, DomainConfig { zone: updated, rows: migrated, revision: config.revision })?
+        config.zone = move updated
+        config.rows = move migrated
+        return publish_domains(root, mine, sk, config)?
     }
     let rows = config.rows.clone()
     let normalized = args.clone()
@@ -209,6 +233,7 @@ priv fn domain_result(args: Vec<str>, root: str, mine: str, sk: [u8]) -> std.Res
     let target = if op == "add" { args[3].clone() } else if op == "edit" { args[4].clone() } else { mine.clone() }
     if op == "add" || op == "edit" {
         let domain = normalized[if op == "add" { 5u64 } else { 6u64 }]
+        for item in config.names { if device_domain(config, item.card) == domain { return .Err(t.domain_reserved_for_device.clone()) } }
         if domain == machine_domain(mine,zone) || (try resolve_machine(authorize(root, mine, sk, "discover", "-")?, domain,zone)).is_ok() {
             return .Err(t.domain_reserved_for_device.clone())
         }
@@ -229,5 +254,6 @@ priv fn domain_result(args: Vec<str>, root: str, mine: str, sk: [u8]) -> std.Res
         return .Err(t.domain_not_found.clone())
     }
     if listing { return .Ok(std.text.join(next, "\n")) }
-    publish_domains(root, mine, sk, DomainConfig { zone, rows: next, revision: config.revision })?
+    config.rows = move next
+    publish_domains(root, mine, sk, config)?
 }

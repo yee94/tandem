@@ -2,6 +2,17 @@ namespace routes
 
 pub const DEFAULT_ZONE: str = "tandem"
 
+pub struct DeviceName { pub card: str, pub label: str }
+
+pub fn valid_device_name(label: str) -> bool {
+    !label.contains(".") && valid_dns_name(std.text.lower(label))
+}
+
+pub fn device_label(names: [DeviceName], card: str, original: str) -> str {
+    for item in names { if item.card == card { return item.label.clone() } }
+    original.clone()
+}
+
 pub fn valid_dns_name(name: str) -> bool {
     if name.is_empty() || name.len() > 253 || name.starts_with(".") || name.ends_with(".") || name.contains("..") { return false }
     for label in name.split(".") {

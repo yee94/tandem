@@ -53,6 +53,7 @@ priv fn collect_single_line_fields(move c: Catalog) -> Vec<str> {
         c.devices.authorize_system_dns, c.devices.repair_proxy_conflict, c.devices.system_dns_not_enabled_title,
         c.devices.system_dns_win_detail, c.devices.system_dns_mac_detail, c.devices.check_code_pill,
         c.devices.access_button, c.devices.connect_desktop, c.devices.disconnect_desktop,
+        c.devices.online, c.devices.offline, c.devices.checking, c.devices.check_failed, c.devices.rename, c.devices.rename_hint,
         c.devices.cancel_connect, c.devices.revoke_offline, c.devices.remove_from_account,
         c.devices.revoke_confirm_title, c.devices.revoke_confirm_detail,
         c.devices.revoke_confirm_action, c.devices.revoke_ok_title, c.devices.revoke_ok_detail,

@@ -47,7 +47,7 @@ priv fn open_service_editor(mut s: AppState, card: PairCard) {
 priv fn update_link(mut s: AppState, move event: LinkMsg) {
     if s.modal is .Access { card } {
         if s.account.is_none() || !has_account_device(s.peers, card.raw) { return }
-        let url = "http://${std.text.lower(card.host)}.${s.domains.zone}/"
+        let url = "http://${std.text.lower(device_name(s.domains, card))}.${s.domains.zone}/"
         if event is .Copy { s.pending = .CopyDomain { name: url } }
         else if event is .Assign { open_service_editor(mut s, card.clone()) }
         else if event is .OpenService(id) {
@@ -196,7 +196,7 @@ priv fn draw_links(s: AppState, t: shadcn.Theme, sc: SemanticColors, mut v: ui.V
     let cat = i18n.catalog(s.locale)
     shadcn.dialog(mut v, "access", s.modal is .Access { .. }, 448.0, t, .CloseModal) { mut v =>
         if s.modal is .Access { card } {
-            let domain = "${std.text.lower(card.host)}.${s.domains.zone}"
+            let domain = "${std.text.lower(device_name(s.domains, card))}.${s.domains.zone}"
             let copied = s.domains.copied == "http://$domain/"
             v.row("device",ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 16.0 }) { mut v =>
                 let tile = v.style(ui.Style { bg: .Some(sc.accent_soft), radius: 16.0, corners: .Rounded })
