@@ -73,6 +73,7 @@ priv fn send_input(mut lane: InputLane, mut l: Link, fd: std.os.Fd, udp: Option<
 priv fn receive_input(mut lane: InputLane, seq: u64, b: [u8]) needs { Screen } fails { std.sys.IoError } {
     let .Some(messages) = lane.receiver.push(seq, b, std.perf.now_ns()) else { fail refused() }
     for msg in messages {
+        if !std.os.macos() && !std.os.windows() { fail refused() }
         if Screen.apply(msg) != 1 { fail refused() }
     }
 }

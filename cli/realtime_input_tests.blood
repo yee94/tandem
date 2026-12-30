@@ -254,7 +254,7 @@ test "receive_input rejects malformed frames and accepts ordered buffering witho
         assert (try receive_input(mut lane, 1, [0x99, 1, 0, 0, 0, 0, 0, 0, 0, 15])).is_err()
         assert (try receive_input(mut lane, 1, [transport.INPUT_TAG_RELIABLE, 1, 0, 0, 0, 0, 0, 0, 0, 17])).is_err()
 
-        let .Some(_first) = s.prepare(input_test_key(1, 10)) else { assert false; return }
+        let .Some(first) = s.prepare(input_test_key(1, 10)) else { assert false; return }
         let .Some(second) = s.prepare(input_test_key(0, 10)) else { assert false; return }
         // Out-of-order reliable packet buffers cleanly without invoking Screen.apply.
         receive_input(mut lane, second.seq, second.payload)?
@@ -262,5 +262,8 @@ test "receive_input rejects malformed frames and accepts ordered buffering witho
         // Duplicate of buffered packet also succeeds silently.
         receive_input(mut lane, second.seq, second.payload)?
         assert lane.receiver.pending.len() == 1
+        if !std.os.macos() && !std.os.windows() {
+            assert (try receive_input(mut lane, first.seq, first.payload)).is_err()
+        }
     }
 }
