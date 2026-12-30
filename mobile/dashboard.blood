@@ -1,4 +1,5 @@
-/// Dashboard page aligned with FlClash mobile dark layout + Tandem Ocean Blue design system.
+/// Dashboard page faithfully aligned with FlClash's clean proportions, scalloped petal backdrop,
+/// soft shadow cards, concise labels, and Tandem Ocean Blue palette.
 namespace tandem_mobile
 
 pub fn dashboard_page(s: State, pal: Palette, card_w: f32, mut v: vein.View<Msg>) {
@@ -21,38 +22,22 @@ priv fn update_banner_card(s: State, pal: Palette, mut v: vein.View<Msg>) {
         align: .Center
         justify: .Between
         bg: pal.card
-        border: pal.accent
-        border_w: 1.0
-        radius: 22.0
+        radius: 24.0
     }) { mut v =>
-        smooth_card(mut v, 22.0)
+        smooth_card(mut v, 24.0)
+        v.shadows([vein.SHADOW_SM])
         v.row("left", vein.Style { w: .Fill, gap: 10.0, align: .Center }) { mut v =>
-            v.stack("ico", vein.Style {
-                w: .Fixed(34.0)
-                h: .Fixed(34.0)
-                align: .Center
-                justify: .Center
-                bg: pal.accent_soft
-                radius: 12.0
-            }) { mut v =>
-                v.icon("arrow.down.circle.fill", vein.Style { font: vein.font(17.0, 600), fg: pal.accent })
-            }
-            v.col("meta", vein.Style { w: .Fill, gap: 2.0 }) { mut v =>
-                v.text(tr(s.lang, "发现新版本 v${o.version}", "Update v${o.version} Available"), vein.Style { font: vein.font(14.0, 700), fg: pal.text, lines: 1 })
-                v.text(
-                    if o.notes.len() > 0 { o.notes } else { tr(s.lang, "点击更新以获取最新功能与修复", "Tap update for latest improvements") }
-                    vein.Style { font: vein.font(11.5, 500), fg: pal.muted, lines: 1 }
-                )
-            }
+            v.icon("arrow.down.circle.fill", vein.Style { font: vein.font(18.0, 600), fg: pal.accent })
+            v.text(tr(s.lang, "新版本 v${o.version}", "Update v${o.version}"), vein.Style { font: vein.font(14.0, 700), fg: pal.text, lines: 1 })
         }
         v.row("btns", vein.Style { gap: 6.0, align: .Center }) { mut v =>
             v.row("banner-update-now", vein.Style {
                 pad: vein.xy(12.0, 7.0)
                 bg: pal.accent
-                radius: 12.0
+                radius: 14.0
                 align: .Center
             }) { mut v =>
-                smooth_card(mut v, 12.0)
+                smooth_card(mut v, 14.0)
                 v.on_press(.ApplyUpdate)
                 v.access(tr(s.lang, "立即更新", "Update now"), vein.Access { role: .Button })
                 v.text(tr(s.lang, "更新", "Update"), vein.Style { font: vein.font(12.0, 700), fg: pal.accent_fg, lines: 1 })
@@ -78,24 +63,22 @@ priv fn dashboard_header(s: State, pal: Palette, mut v: vein.View<Msg>) {
         w: .Fill
         align: .Center
         justify: .Between
-        pad: vein.Insets { l: 6.0, t: 2.0, r: 2.0, b: 4.0 }
+        pad: vein.Insets { l: 6.0, t: 2.0, r: 2.0, b: 6.0 }
     }) { mut v =>
         v.text(tr(s.lang, "仪表盘", "Dashboard"), vein.Style {
-            font: vein.font(32.0, 700)
+            font: vein.font(30.0, 700)
             fg: pal.text
         })
         v.stack("open-settings", vein.Style {
-            w: .Fixed(42.0)
-            h: .Fixed(42.0)
+            w: .Fixed(44.0)
+            h: .Fixed(44.0)
             align: .Center
             justify: .Center
-            bg: if s.liquid_glass { pal.dock_tint } else { pal.glass_btn_bg }
-            border: pal.dock_border
-            border_w: 1.0
-            radius: 21.0
+            bg: pal.glass_btn_bg
+            radius: 22.0
         }) { mut v =>
-            smooth_card(mut v, 21.0)
-            apply_glass(mut v, pal, s.liquid_glass, 18.0)
+            smooth_card(mut v, 22.0)
+            v.shadows([vein.SHADOW_SM])
             v.on_press(.OpenSettings)
             v.states(vein.States { pressed: vein.Look { scale: 0.92 }, fade: 0.1 })
             v.access(tr(s.lang, "外观与设置", "Appearance & Settings"), vein.Access { role: .Button })
@@ -104,7 +87,8 @@ priv fn dashboard_header(s: State, pal: Palette, mut v: vein.View<Msg>) {
     }
 }
 
-/// Card 1 — 状态 (Status Hero Card, radius 34pt, organic ocean-blue radial glow, 10-lobed Cookie badge, 88pt morphing toggle).
+/// Card 1 — 状态 (Exact FlClash structure: petal backdrop on right, 4-lobed badge, bold title,
+/// 2 clean pills, 88pt morphing scalloped blue toggle, and borderless bottom Uptime + Account row).
 priv fn status_hero_card(s: State, pal: Palette, card_w: f32, mut v: vein.View<Msg>) {
     let online_count: u64 = 0
     for d in s.devices { if d.online { online_count += 1 } }
@@ -118,84 +102,79 @@ priv fn status_hero_card(s: State, pal: Palette, card_w: f32, mut v: vein.View<M
     }
 
     let mode_pill = match s.mode {
-        .Split => tr(s.lang, "分流 VPN", "Split VPN")
-        .Direct => tr(s.lang, "直连优先", "Direct First")
-        .Relay => tr(s.lang, "中继模式", "Relay Mode")
+        .Split => tr(s.lang, "分流", "Split")
+        .Direct => tr(s.lang, "直连", "Direct")
+        .Relay => tr(s.lang, "中继", "Relay")
     }
-    let online_pill = if s.lang == .Zh { "${online_count} 台对端" } else { "${online_count} peers" }
-    let account_tag = if !s.auth.session.account.is_empty() { "@${s.auth.session.account}" } else { "" }
+    let online_pill = if s.lang == .Zh { "${online_count} 台设备" } else { "${online_count} peers" }
+    let meta_account = if !s.auth.session.account.is_empty() { s.auth.session.account.clone() } else { ".${s.zone}" }
 
     v.stack("status-card", vein.Style {
         w: .Fill
         bg: pal.card
         border: pal.card_border
-        border_w: 1.0
+        border_w: if pal.dark { 1.0 } else { 0.0 }
         radius: CARD_RADIUS
     }) { mut v =>
         smooth_card(mut v, CARD_RADIUS)
+        v.shadows([vein.SHADOW_SM])
         v.clip(true)
 
-        // Organic ocean-blue radial glow behind the right-side toggle button
+        // Signature FlClash giant scalloped-petal backdrop on the right half of the card
         let glow_w = std.f32.max(card_w, 320.0)
-        v.canvas(vein.Style { w: .Fixed(glow_w), h: .Fixed(220.0) }) { mut c =>
-            draw_glow_backdrop(mut c, glow_w, 220.0, s.running, pal)
+        v.canvas(vein.Style { w: .Fixed(glow_w), h: .Fixed(228.0) }) { mut c =>
+            draw_glow_backdrop(mut c, glow_w, 228.0, s.running, pal)
         }
         v.on_last { mut v =>
             v.pin(vein.PIN_R | vein.PIN_T, vein.Insets {})
-            v.motion(vein.Motion { curve: .Spring(0.55, 0.12) })
+            v.motion(vein.Motion { curve: .Spring(0.55, 0.14) })
         }
 
         v.col("status-body", vein.Style {
             w: .Fill
-            pad: vein.Insets { l: 20.0, t: 18.0, r: 18.0, b: 18.0 }
-            gap: 16.0
+            pad: vein.Insets { l: 22.0, t: 20.0, r: 20.0, b: 22.0 }
+            gap: 18.0
         }) { mut v =>
-            // Header row: pulse icon + "状态" + live status pill
-            v.row("status-head", vein.Style { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
-                v.icon("waveform.path.ecg", vein.Style { font: vein.font(16.0, 600), fg: pal.accent })
-                v.text(tr(s.lang, "状态", "Status"), vein.Style { font: vein.font(16.0, 700), fg: pal.text })
+            // Header row: crisp dark pulse icon + "状态" + mint status pill
+            v.row("status-head", vein.Style { w: .Fill, gap: 10.0, align: .Center }) { mut v =>
+                v.icon("waveform.path.ecg.rectangle", vein.Style { font: vein.font(17.0, 500), fg: pal.text })
+                v.text(tr(s.lang, "状态", "Status"), vein.Style { font: vein.font(17.0, 700), fg: pal.text })
                 v.row("status-pill", vein.Style {
-                    pad: vein.xy(10.0, 4.0)
+                    pad: vein.xy(11.0, 4.0)
                     bg: chip_fill
                     radius: PILL_RADIUS
                     align: .Center
                 }) { mut v =>
                     smooth_card(mut v, PILL_RADIUS)
                     v.motion(vein.Motion { what: vein.MOVE_COLOR, curve: .EaseOut, secs: 0.25 })
-                    v.text(chip_label, vein.Style { font: vein.font(12.0, 600), fg: chip_fg, lines: 1 })
+                    v.text(chip_label, vein.Style { font: vein.font(12.5, 600), fg: chip_fg, lines: 1 })
                 }
             }
 
-            // Middle row: 10-lobed Cookie badge + primary domain + pills | 88pt morphing Ocean Blue toggle
+            // Middle row: 4-lobed clover badge + *.zone + 2 clean pills | 88pt morphing Ocean Blue flower toggle
             v.row("status-mid", vein.Style { w: .Fill, gap: 12.0, align: .Center, justify: .Between }) { mut v =>
-                v.row("identity", vein.Style { w: .Fill, gap: 12.0, align: .Center }) { mut v =>
-                    v.canvas(vein.Style { w: .Fixed(48.0), h: .Fixed(48.0) }) { mut c =>
-                        draw_cookie_badge(mut c, 48.0, pal.accent_soft, pal.accent, zone_badge_code(s.zone))
+                v.row("identity", vein.Style { w: .Fill, gap: 14.0, align: .Center }) { mut v =>
+                    v.canvas(vein.Style { w: .Fixed(50.0), h: .Fixed(50.0) }) { mut c =>
+                        draw_cookie_badge(mut c, 50.0, pal.track, pal.text, zone_badge_code(s.zone))
                     }
-                    v.col("domain-meta", vein.Style { w: .Fill, gap: 6.0 }) { mut v =>
+                    v.col("domain-meta", vein.Style { w: .Fill, gap: 8.0 }) { mut v =>
                         v.text("*.${s.zone}", vein.Style {
-                            font: vein.font(21.0, 700)
+                            font: vein.font(22.0, 700)
                             fg: pal.text
                             lines: 1
                         })
-                        v.row("hero-pills", vein.Style { gap: 6.0, align: .Center }) { mut v =>
-                            v.wrap(6.0)
-                            if !account_tag.is_empty() {
-                                v.row("account-chip", vein.Style { pad: vein.xy(8.0, 3.0), bg: pal.accent_soft, radius: 10.0 }) { mut v =>
-                                    v.text(account_tag, vein.Style { font: vein.Font { size: 11.0, weight: 700, mono: true }, fg: pal.accent, lines: 1 })
-                                }
+                        v.row("hero-pills", vein.Style { gap: 8.0, align: .Center }) { mut v =>
+                            v.row("mode-chip", vein.Style { pad: vein.xy(11.0, 4.0), bg: pal.track, radius: 13.0 }) { mut v =>
+                                v.text(mode_pill, vein.Style { font: vein.font(12.0, 600), fg: pal.text, lines: 1 })
                             }
-                            v.row("mode-chip", vein.Style { pad: vein.xy(8.0, 3.0), bg: pal.track, radius: 10.0 }) { mut v =>
-                                v.text(mode_pill, vein.Style { font: vein.font(11.0, 600), fg: pal.muted, lines: 1 })
-                            }
-                            v.row("online-chip", vein.Style { pad: vein.xy(8.0, 3.0), bg: pal.ok_fill, radius: 10.0 }) { mut v =>
-                                v.text(online_pill, vein.Style { font: vein.font(11.0, 600), fg: pal.ok_fg, lines: 1 })
+                            v.row("online-chip", vein.Style { pad: vein.xy(11.0, 4.0), bg: pal.ok_fill, radius: 13.0 }) { mut v =>
+                                v.text(online_pill, vein.Style { font: vein.font(12.0, 600), fg: pal.ok_fg, lines: 1 })
                             }
                         }
                     }
                 }
 
-                // 88x88 Ocean Blue morphing Start/Stop button (Circle + Play <-> 9-lobed Cookie + Pause)
+                // 88x88 Ocean Blue morphing Start/Stop button (Circle + Play <-> 9-lobed Flower + Pause)
                 v.stack("toggle-tunnel", vein.Style {
                     w: .Fixed(88.0)
                     h: .Fixed(88.0)
@@ -230,45 +209,28 @@ priv fn status_hero_card(s: State, pal: Palette, card_w: f32, mut v: vein.View<M
                 }
             }
 
-            // Bottom metadata row: Uptime + Root Zone (tappable to jump to Domains tab)
-            v.row("status-meta", vein.Style { w: .Fill, gap: 10.0 }) { mut v =>
-                v.col("hero-uptime", vein.Style {
-                    w: .Fill
-                    pad: vein.xy(14.0, 10.0)
-                    gap: 2.0
-                    bg: pal.block
-                    radius: 18.0
-                }) { mut v =>
-                    smooth_card(mut v, 18.0)
-                    v.text(tr(s.lang, "运行时长", "Uptime"), vein.Style { font: vein.font(11.0, 500), fg: pal.muted })
-                    v.text(format_uptime(s.stats.uptime_sec), vein.Style { font: vein.Font { size: 15.0, weight: 700, mono: true }, fg: pal.text })
+            // Bottom open metadata row (NO inner grey boxes — matches FlClash's airy layout)
+            v.row("status-meta", vein.Style { w: .Fill, gap: 28.0 }) { mut v =>
+                v.col("hero-uptime", vein.Style { gap: 4.0 }) { mut v =>
+                    v.text(tr(s.lang, "运行时长", "Uptime"), vein.Style { font: vein.font(12.5, 500), fg: pal.muted })
+                    v.text(format_uptime(s.stats.uptime_sec), vein.Style { font: vein.Font { size: 17.5, weight: 700, mono: true }, fg: pal.text })
                 }
 
-                v.col("hero-zone", vein.Style {
-                    w: .Fill
-                    pad: vein.xy(14.0, 10.0)
-                    gap: 2.0
-                    bg: pal.block
-                    radius: 18.0
-                }) { mut v =>
-                    smooth_card(mut v, 18.0)
+                v.col("hero-zone", vein.Style { w: .Fill, gap: 4.0 }) { mut v =>
                     v.on_press(.SelectTab(2))
-                    v.states(vein.States { pressed: vein.Look { scale: 0.97 }, fade: 0.1 })
+                    v.states(vein.States { pressed: vein.Look { opacity: 0.65 }, fade: 0.1 })
                     v.access(tr(s.lang, "根域名设置", "Root Zone Settings"), vein.Access { role: .Button })
-                    v.text(tr(s.lang, "根域名", "Root Zone"), vein.Style { font: vein.font(11.0, 500), fg: pal.muted })
-                    v.row("zone-val", vein.Style { w: .Fill, justify: .Between, align: .Center }) { mut v =>
-                        v.text(".${s.zone}", vein.Style { font: vein.font(15.0, 700), fg: pal.accent })
-                        v.icon("chevron.forward", vein.Style { font: vein.font(11.0, 600), fg: pal.tertiary })
-                    }
+                    v.text(tr(s.lang, "根域名", "Root Zone"), vein.Style { font: vein.font(12.5, 500), fg: pal.muted })
+                    v.text(".${s.zone}", vein.Style { font: vein.font(17.5, 700), fg: pal.text, lines: 1 })
                 }
             }
         }
     }
 }
 
-/// Card 2 — 网络速度 (Network Speed Card, radius 34pt, 2 side-by-side 22pt sub-cards with live sparklines).
+/// Card 2 — 网络速度 (Clean white card, 2 airy rounded sub-tiles with big figures & corner sparklines).
 priv fn network_speed_card(s: State, pal: Palette, card_w: f32, mut v: vein.View<Msg>) {
-    let tile_w = std.f32.max((card_w - 50.0) * 0.5, 120.0)
+    let tile_w = std.f32.max((card_w - 56.0) * 0.5, 120.0)
     let (up_val, up_unit) = format_speed(s.stats.up_bps)
     let (dn_val, dn_unit) = format_speed(s.stats.down_bps)
     let up_total = "${tr(s.lang, "累计", "Total")} ${format_bytes(s.stats.up_total)}"
@@ -276,29 +238,30 @@ priv fn network_speed_card(s: State, pal: Palette, card_w: f32, mut v: vein.View
 
     v.col("speed-card", vein.Style {
         w: .Fill
-        pad: vein.Insets { l: 20.0, t: 18.0, r: 20.0, b: 18.0 }
-        gap: 12.0
+        pad: vein.Insets { l: 22.0, t: 20.0, r: 22.0, b: 22.0 }
+        gap: 16.0
         bg: pal.card
         border: pal.card_border
-        border_w: 1.0
+        border_w: if pal.dark { 1.0 } else { 0.0 }
         radius: CARD_RADIUS
     }) { mut v =>
         smooth_card(mut v, CARD_RADIUS)
-        v.row("speed-head", vein.Style { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
-            v.icon("gauge.with.dots.needle.33percent", vein.Style { font: vein.font(16.0, 600), fg: pal.accent })
-            v.text(tr(s.lang, "网络速度", "Network Speed"), vein.Style { font: vein.font(16.0, 700), fg: pal.text })
+        v.shadows([vein.SHADOW_SM])
+        v.row("speed-head", vein.Style { w: .Fill, gap: 10.0, align: .Center }) { mut v =>
+            v.icon("gauge.with.dots.needle.33percent", vein.Style { font: vein.font(17.0, 500), fg: pal.text })
+            v.text(tr(s.lang, "网络速度", "Network Speed"), vein.Style { font: vein.font(17.0, 700), fg: pal.text })
         }
 
-        v.row("speed-tiles", vein.Style { w: .Fill, gap: 10.0 }) { mut v =>
+        v.row("speed-tiles", vein.Style { w: .Fill, gap: 12.0 }) { mut v =>
             speed_tile(
                 mut v, "speed-up", tile_w, pal
-                "arrow.up", tr(s.lang, "上传", "Upload"), pal.upload_line
+                "arrow.up", tr(s.lang, "上传", "Upload"), pal.muted
                 up_val, up_unit, up_total
                 s.up_history, pal.upload_line, pal.upload_fill_top, pal.upload_fill_bot
             )
             speed_tile(
                 mut v, "speed-down", tile_w, pal
-                "arrow.down", tr(s.lang, "下载", "Download"), pal.download_line
+                "arrow.down", tr(s.lang, "下载", "Download"), pal.accent
                 dn_val, dn_unit, dn_total
                 s.down_history, pal.download_line, pal.download_fill_top, pal.download_fill_bot
             )
@@ -324,58 +287,58 @@ priv fn speed_tile(
 ) {
     v.stack(key, vein.Style {
         w: .Fill
-        min_h: 118.0
+        min_h: 132.0
         bg: pal.block
         radius: BLOCK_RADIUS
     }) { mut v =>
         smooth_card(mut v, BLOCK_RADIUS)
         v.clip(true)
 
-        // Bottom-right ocean-blue sparkline curve + area fill
-        v.canvas(vein.Style { w: .Fixed(tile_w), h: .Fixed(58.0) }) { mut c =>
-            draw_sparkline(mut c, tile_w, 58.0, samples, line_color, fill_top, fill_bot)
+        v.canvas(vein.Style { w: .Fixed(tile_w), h: .Fixed(56.0) }) { mut c =>
+            draw_sparkline(mut c, tile_w, 56.0, samples, line_color, fill_top, fill_bot)
         }
         v.on_last { mut v => v.pin(vein.PIN_L | vein.PIN_R | vein.PIN_B, vein.Insets {}) }
 
         v.col("text", vein.Style {
             w: .Fill
-            pad: vein.Insets { l: 15.0, t: 13.0, r: 14.0, b: 12.0 }
-            gap: 4.0
+            pad: vein.Insets { l: 16.0, t: 16.0, r: 14.0, b: 14.0 }
+            gap: 6.0
         }) { mut v =>
             v.row("title", vein.Style { gap: 5.0, align: .Center }) { mut v =>
-                v.icon(icon, vein.Style { font: vein.font(13.0, 700), fg: icon_color })
-                v.text(label, vein.Style { font: vein.font(13.0, 600), fg: pal.muted })
+                v.icon(icon, vein.Style { font: vein.font(13.5, 600), fg: icon_color })
+                v.text(label, vein.Style { font: vein.font(14.0, 600), fg: pal.muted })
             }
-            v.row("figure", vein.Style { gap: 4.0, align: .Baseline }) { mut v =>
-                v.text(val, vein.Style { font: vein.font(24.0, 700), fg: pal.text, lines: 1 })
-                v.text(unit, vein.Style { font: vein.font(12.0, 600), fg: pal.muted, lines: 1 })
+            v.row("figure", vein.Style { gap: 5.0, align: .Baseline }) { mut v =>
+                v.text(val, vein.Style { font: vein.font(26.0, 700), fg: pal.text, lines: 1 })
+                v.text(unit, vein.Style { font: vein.font(13.5, 600), fg: pal.muted, lines: 1 })
             }
-            v.text(total_label, vein.Style { font: vein.font(11.0, 500), fg: pal.tertiary, lines: 1 })
+            v.text(total_label, vein.Style { font: vein.font(12.5, 500), fg: pal.muted, lines: 1 })
         }
     }
 }
 
-/// Card 3 — 接入模式 (Routing Mode Card, radius 34pt, 3-button ConnectedButtonGroup matching FlClash).
+/// Card 3 — 接入模式 (FlClash 3-button segmented capsule group: full pill for active, soft rounded for idle).
 priv fn routing_mode_card(s: State, pal: Palette, mut v: vein.View<Msg>) {
     v.col("mode-card", vein.Style {
         w: .Fill
-        pad: vein.Insets { l: 20.0, t: 18.0, r: 20.0, b: 18.0 }
-        gap: 12.0
+        pad: vein.Insets { l: 22.0, t: 20.0, r: 22.0, b: 22.0 }
+        gap: 16.0
         bg: pal.card
         border: pal.card_border
-        border_w: 1.0
+        border_w: if pal.dark { 1.0 } else { 0.0 }
         radius: CARD_RADIUS
     }) { mut v =>
         smooth_card(mut v, CARD_RADIUS)
-        v.row("mode-head", vein.Style { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
-            v.icon("arrow.triangle.branch", vein.Style { font: vein.font(16.0, 600), fg: pal.accent })
-            v.text(tr(s.lang, "接入模式", "Routing Mode"), vein.Style { font: vein.font(16.0, 700), fg: pal.text })
+        v.shadows([vein.SHADOW_SM])
+        v.row("mode-head", vein.Style { w: .Fill, gap: 10.0, align: .Center }) { mut v =>
+            v.icon("arrow.triangle.branch", vein.Style { font: vein.font(17.0, 500), fg: pal.text })
+            v.text(tr(s.lang, "接入模式", "Routing Mode"), vein.Style { font: vein.font(17.0, 700), fg: pal.text })
         }
 
-        v.row("mode-group", vein.Style { w: .Fill, gap: 5.0 }) { mut v =>
-            mode_button(s, pal, mut v, .Split, "mode-split", "arrow.triangle.branch", tr(s.lang, "分流", "Split"), true, false)
-            mode_button(s, pal, mut v, .Direct, "mode-direct", "bolt.fill", tr(s.lang, "直连", "Direct"), false, false)
-            mode_button(s, pal, mut v, .Relay, "mode-relay", "cloud.fill", tr(s.lang, "中继", "Relay"), false, true)
+        v.row("mode-group", vein.Style { w: .Fill, gap: 8.0 }) { mut v =>
+            mode_button(s, pal, mut v, .Split, "mode-split", "list.bullet.rectangle", tr(s.lang, "分流", "Split"))
+            mode_button(s, pal, mut v, .Direct, "mode-direct", "bolt", tr(s.lang, "直连", "Direct"))
+            mode_button(s, pal, mut v, .Relay, "mode-relay", "globe", tr(s.lang, "中继", "Relay"))
         }
     }
 }
@@ -388,106 +351,85 @@ priv fn mode_button(
     key: str
     icon: str
     label: str
-    first: bool
-    last: bool
 ) {
     let selected = s.mode == mode
-    let fg = if selected { pal.accent_fg } else { pal.muted }
+    let fg = if selected { pal.accent_fg } else { pal.text }
     let bg = if selected { pal.accent } else { pal.block }
-    let corners = if selected {
-        vein.corners(MODE_SELECTED_RADIUS)
-    } else {
-        vein.Corners {
-            tl: if first { MODE_OUTER_RADIUS } else { MODE_INNER_RADIUS }
-            bl: if first { MODE_OUTER_RADIUS } else { MODE_INNER_RADIUS }
-            tr: if last { MODE_OUTER_RADIUS } else { MODE_INNER_RADIUS }
-            br: if last { MODE_OUTER_RADIUS } else { MODE_INNER_RADIUS }
-        }
-    }
+    let r: f32 = if selected { 31.0 } else { 16.0 }
 
     v.col(key, vein.Style {
         w: .Fill
-        h: .Fixed(56.0)
-        gap: 3.0
+        h: .Fixed(62.0)
+        gap: 4.0
         align: .Center
         justify: .Center
         bg
+        radius: r
     }) { mut v =>
-        v.decor(vein.Decor { corners, smooth: true })
+        smooth_card(mut v, r)
         v.motion(vein.Motion { curve: .Spring(0.38, 0.2) })
         v.on_press(.SetMode(mode))
         v.states(vein.States { pressed: vein.Look { scale: 0.96 }, fade: 0.1 })
         v.access(label, vein.Access { role: .Radio, selected, checked: if selected { .On } else { .Off } })
-        v.icon(icon, vein.Style { font: vein.font(17.0, 600), fg })
-        v.text(label, vein.Style { font: vein.font(12.0, 700), fg, lines: 1 })
+        v.icon(icon, vein.Style { font: vein.font(18.0, 500), fg })
+        v.text(label, vein.Style { font: vein.font(13.0, 600), fg, lines: 1 })
     }
 }
 
-/// Card 4 — 设备与域名快览 (Quick list of active devices & *.tandem domains with one-tap open/copy + refresh).
+/// Card 4 — 设备与域名 (Clean FlClash-style summary card without verbose filler text).
 priv fn quick_routes_card(s: State, pal: Palette, mut v: vein.View<Msg>) {
     v.col("quick-card", vein.Style {
         w: .Fill
-        pad: vein.Insets { l: 20.0, t: 18.0, r: 20.0, b: 18.0 }
+        pad: vein.Insets { l: 22.0, t: 20.0, r: 22.0, b: 22.0 }
         gap: 12.0
         bg: pal.card
         border: pal.card_border
-        border_w: 1.0
+        border_w: if pal.dark { 1.0 } else { 0.0 }
         radius: CARD_RADIUS
     }) { mut v =>
         smooth_card(mut v, CARD_RADIUS)
+        v.shadows([vein.SHADOW_SM])
         v.row("quick-head", vein.Style { w: .Fill, justify: .Between, align: .Center }) { mut v =>
-            v.row("left", vein.Style { gap: 8.0, align: .Center }) { mut v =>
-                v.icon("globe", vein.Style { font: vein.font(16.0, 600), fg: pal.accent })
-                v.text(tr(s.lang, "设备与域名快览", "Devices & Domains"), vein.Style { font: vein.font(16.0, 700), fg: pal.text })
+            v.row("left", vein.Style { gap: 10.0, align: .Center }) { mut v =>
+                v.icon("doc.text", vein.Style { font: vein.font(17.0, 500), fg: pal.text })
+                v.text(tr(s.lang, "设备与域名", "Devices & Domains"), vein.Style { font: vein.font(17.0, 700), fg: pal.text })
             }
-            v.row("quick-head-right", vein.Style { gap: 6.0, align: .Center }) { mut v =>
+            v.row("quick-head-right", vein.Style { gap: 8.0, align: .Center }) { mut v =>
                 if s.devices.len() > 0 {
-                    v.row("quick-rd", vein.Style {
-                        pad: vein.xy(10.0, 5.0)
-                        gap: 4.0
-                        align: .Center
-                        bg: pal.accent_soft
-                        radius: 14.0
-                    }) { mut v =>
-                        smooth_card(mut v, 14.0)
+                    v.stack("quick-rd", vein.Style { w: .Fixed(30.0), h: .Fixed(30.0), align: .Center, justify: .Center }) { mut v =>
                         v.on_press(.OpenRemoteDesktop(s.devices[0].id))
-                        v.states(vein.States { pressed: vein.Look { scale: 0.95, opacity: 0.85 }, fade: 0.1 })
+                        v.states(vein.States { pressed: vein.Look { opacity: 0.6 }, fade: 0.1 })
                         v.access(tr(s.lang, "打开远程桌面", "Open remote desktop"), vein.Access { role: .Button })
-                        v.icon("display", vein.Style { font: vein.font(12.0, 600), fg: pal.accent })
-                        v.text(tr(s.lang, "远程桌面", "Desktop"), vein.Style { font: vein.font(12.0, 700), fg: pal.accent })
+                        v.icon("display", vein.Style { font: vein.font(16.0, 500), fg: pal.text })
                     }
                 }
-                v.row("quick-refresh", vein.Style {
-                    pad: vein.xy(10.0, 5.0)
-                    gap: 4.0
-                    align: .Center
-                    bg: pal.block
-                    radius: 14.0
-                }) { mut v =>
-                    smooth_card(mut v, 14.0)
+                v.stack("quick-refresh", vein.Style { w: .Fixed(30.0), h: .Fixed(30.0), align: .Center, justify: .Center }) { mut v =>
                     v.on_press(.RefreshDevices)
+                    v.states(vein.States { pressed: vein.Look { opacity: 0.6 }, fade: 0.1 })
                     v.access(tr(s.lang, "刷新路由", "Refresh routes"), vein.Access { role: .Button })
-                    v.icon("arrow.clockwise", vein.Style { font: vein.font(12.0, 600), fg: pal.accent })
-                    v.text(tr(s.lang, "刷新", "Refresh"), vein.Style { font: vein.font(12.0, 600), fg: pal.muted })
+                    v.icon("arrow.clockwise", vein.Style { font: vein.font(16.0, 500), fg: pal.text })
+                }
+                v.stack("quick-more", vein.Style { w: .Fixed(26.0), h: .Fixed(30.0), align: .Center, justify: .Center }) { mut v =>
+                    v.on_press(.SelectTab(1))
+                    v.states(vein.States { pressed: vein.Look { opacity: 0.6 }, fade: 0.1 })
+                    v.access(tr(s.lang, "查看设备", "View devices"), vein.Access { role: .Button })
+                    v.icon("chevron.forward", vein.Style { font: vein.font(15.0, 500), fg: pal.text })
                 }
             }
         }
 
         if s.routes.is_empty() {
-            v.col("quick-empty", vein.Style {
+            v.row("quick-empty", vein.Style {
                 w: .Fill
-                pad: vein.xy(14.0, 14.0)
-                gap: 4.0
+                pad: vein.xy(16.0, 14.0)
+                justify: .Between
                 align: .Center
                 bg: pal.block
                 radius: 18.0
             }) { mut v =>
                 smooth_card(mut v, 18.0)
-                v.text(tr(s.lang, "尚未同步到对端设备或服务域名", "No peers or service domains synced yet"), vein.Style { font: vein.font(13.0, 600), fg: pal.text })
-                v.text(
-                    tr(s.lang, "在电脑端登录同一账号，或在「域名」页添加服务别名。", "Sign in on another device with this account or add aliases in Domains.")
-                    vein.Style { font: vein.font(11.5, 400), fg: pal.muted, lines: 0 }
-                )
+                v.text(tr(s.lang, "暂无对端设备", "No peers yet"), vein.Style { font: vein.font(14.0, 500), fg: pal.muted })
+                v.text(".${s.zone}", vein.Style { font: vein.Font { size: 13.0, weight: 600, mono: true }, fg: pal.tertiary })
             }
         }
 
@@ -496,7 +438,7 @@ priv fn quick_routes_card(s: State, pal: Palette, mut v: vein.View<Msg>) {
             let r = s.routes[i]
             v.row("quick-route-$i", vein.Style {
                 w: .Fill
-                pad: vein.xy(14.0, 11.0)
+                pad: vein.xy(14.0, 12.0)
                 gap: 10.0
                 align: .Center
                 justify: .Between
@@ -505,9 +447,9 @@ priv fn quick_routes_card(s: State, pal: Palette, mut v: vein.View<Msg>) {
             }) { mut v =>
                 smooth_card(mut v, 18.0)
                 v.col("info", vein.Style { w: .Fill, gap: 2.0 }) { mut v =>
-                    v.text(r.domain, vein.Style { font: vein.font(14.0, 700), fg: pal.text, lines: 1 })
+                    v.text(r.domain, vein.Style { font: vein.font(14.5, 700), fg: pal.text, lines: 1 })
                     v.text("${r.virtual_ip} · ${r.route_kind.label(s.lang)}", vein.Style {
-                        font: vein.Font { size: 11.0, weight: 500, mono: true }
+                        font: vein.Font { size: 11.5, weight: 500, mono: true }
                         fg: pal.muted
                         lines: 1
                     })
@@ -515,7 +457,7 @@ priv fn quick_routes_card(s: State, pal: Palette, mut v: vein.View<Msg>) {
                 v.row("actions", vein.Style { gap: 6.0, align: .Center }) { mut v =>
                     v.row("quick-copy-$i", vein.Style {
                         pad: vein.xy(9.0, 6.0)
-                        bg: pal.track
+                        bg: pal.card
                         radius: 12.0
                         align: .Center
                     }) { mut v =>

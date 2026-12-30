@@ -90,7 +90,6 @@ priv fn auth_hero_cover(pal: Palette, fast_pulse: bool, mut v: vein.View<Msg>) {
         // 7. Left floating iPhone device illustration (gentle levitation)
         v.stack("cover-phone", vein.Style { w: .Fixed(62.0), h: .Fixed(110.0) }) { mut v =>
             v.pin(vein.PIN_L, vein.Insets { l: 10.0 })
-            v.shadows([vein.SHADOW_MD])
             v.drive(vein.Drive { by: .Time, what: vein.MOVE_TRANSFORM, secs: 4.8, passes: 0 }, [
                 vein.Keyframe { at: 0.0, transform: vein.Transform { y: -3.5, turn: -2.2 }, curve: .EaseInOut }
                 vein.Keyframe { at: 0.5, transform: vein.Transform { y: 3.5, turn: -0.6 }, curve: .EaseInOut }
@@ -104,7 +103,6 @@ priv fn auth_hero_cover(pal: Palette, fast_pulse: bool, mut v: vein.View<Msg>) {
         // 8. Right floating MacBook device illustration (counter-levitation)
         v.stack("cover-laptop", vein.Style { w: .Fixed(112.0), h: .Fixed(78.0) }) { mut v =>
             v.pin(vein.PIN_R, vein.Insets { r: 2.0 })
-            v.shadows([vein.SHADOW_MD])
             v.drive(vein.Drive { by: .Time, what: vein.MOVE_TRANSFORM, secs: 5.4, passes: 0 }, [
                 vein.Keyframe { at: 0.0, transform: vein.Transform { y: 3.5, turn: 1.8 }, curve: .EaseInOut }
                 vein.Keyframe { at: 0.5, transform: vein.Transform { y: -3.5, turn: 0.4 }, curve: .EaseInOut }
@@ -122,7 +120,6 @@ priv fn auth_hero_cover(pal: Palette, fast_pulse: bool, mut v: vein.View<Msg>) {
             align: .Center
             justify: .Center
         }) { mut v =>
-            v.shadows([vein.SHADOW_LG])
             v.drive(vein.Drive { by: .Time, what: vein.MOVE_TRANSFORM, secs: 4.2, passes: 0 }, [
                 vein.Keyframe { at: 0.0, transform: vein.Transform { y: -2.0, scale: 1.0 }, curve: .EaseInOut }
                 vein.Keyframe { at: 0.5, transform: vein.Transform { y: 2.0, scale: 1.045 }, curve: .EaseInOut }
@@ -192,9 +189,9 @@ pub fn login_page(s: State, pal: Palette, mut v: vein.View<Msg>) {
     } else {
         vein.argb(0x180B_223C, 0x180B_223C)
     }
-    let idle_btn_bg = if pal.dark { vein.argb(0x1A4C_8DFF, 0x1A4C_8DFF) } else { vein.argb(0x1800_7CF0, 0x1800_7CF0) }
-    let idle_btn_border = if pal.dark { vein.argb(0x2E4C_8DFF, 0x2E4C_8DFF) } else { vein.argb(0x2800_7CF0, 0x2800_7CF0) }
-    let idle_btn_fg = if pal.dark { vein.rgb(0x7DAEF5) } else { vein.rgb(0x3B7AC7) }
+    let idle_btn_bg = if pal.dark { vein.argb(0x1C3B_82F6, 0x1C3B_82F6) } else { vein.rgb(0xDBE8FA) }
+    let idle_btn_border = vein.CLEAR
+    let idle_btn_fg = if pal.dark { vein.rgb(0x7DAEF5) } else { vein.rgb(0x5282C4) }
 
     v.stack("login-root", vein.Style { w: .Fill, h: .Fill, bg: pal.page }) { mut v =>
         // Full-bleed Ocean Blue atmospheric backdrop
@@ -300,8 +297,6 @@ pub fn login_page(s: State, pal: Palette, mut v: vein.View<Msg>) {
                     align: .Center
                     justify: .Center
                     bg: if can_submit { pal.accent } else { idle_btn_bg }
-                    border: if can_submit { vein.CLEAR } else { idle_btn_border }
-                    border_w: if can_submit { 0.0 } else { 1.0 }
                     radius: 26.0
                 }) { mut v =>
                     smooth_card(mut v, 26.0)

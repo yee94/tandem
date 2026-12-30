@@ -240,20 +240,16 @@ pub fn devices_page(s: State, pal: Palette, mut v: vein.View<Msg>) {
         }
 
         if s.devices.is_empty() {
-            v.col("devices-empty", vein.Style {
+            v.row("devices-empty", vein.Style {
                 w: .Fill
-                pad: vein.xy(16.0, 18.0)
-                gap: 6.0
+                pad: vein.xy(16.0, 14.0)
+                justify: .Center
                 align: .Center
                 bg: pal.block
                 radius: BLOCK_RADIUS
             }) { mut v =>
                 smooth_card(mut v, BLOCK_RADIUS)
-                v.text(tr(s.lang, "暂无其他同账号设备", "No other trusted devices yet"), vein.Style { font: vein.font(14.0, 600), fg: pal.text })
-                v.text(
-                    tr(s.lang, "在电脑或其他设备上使用同一登录口令加入后，将自动出现在这里。", "Sign in with the same account on your desktop or another device to connect.")
-                    vein.Style { font: vein.font(12.0, 400), fg: pal.muted, lines: 0 }
-                )
+                v.text(tr(s.lang, "暂无其他设备", "No other devices"), vein.Style { font: vein.font(14.0, 500), fg: pal.muted })
             }
         }
 
@@ -353,16 +349,11 @@ pub fn domains_page(s: State, pal: Palette, mut v: vein.View<Msg>) {
         smooth_card(mut v, CARD_RADIUS)
         v.row("zone-head", vein.Style { w: .Fill, justify: .Between, align: .Center }) { mut v =>
             v.row("left", vein.Style { gap: 8.0, align: .Center }) { mut v =>
-                v.icon("globe", vein.Style { font: vein.font(16.0, 600), fg: pal.accent })
-                v.text(tr(s.lang, "账号根域名", "Account Root Zone"), vein.Style { font: vein.font(16.0, 700), fg: pal.text })
+                v.icon("globe", vein.Style { font: vein.font(16.0, 500), fg: pal.text })
+                v.text(tr(s.lang, "根域名", "Root Zone"), vein.Style { font: vein.font(16.0, 700), fg: pal.text })
             }
             v.text(".${s.zone}", vein.Style { font: vein.Font { size: 14.0, weight: 700, mono: true }, fg: pal.accent })
         }
-        v.text(tr(s.lang, "按账号端到端加密同步，所有同账号设备自动共享此根域名。", "End-to-end encrypted across all trusted devices on this account."), vein.Style {
-            font: vein.font(12.0, 400)
-            fg: pal.muted
-            lines: 0
-        })
         v.row("zone-form", vein.Style { w: .Fill, gap: 10.0, align: .Center }) { mut v =>
             styled_field(
                 mut v, pal, "zone-input-box", "zone-input"
@@ -453,20 +444,16 @@ pub fn domains_page(s: State, pal: Palette, mut v: vein.View<Msg>) {
         }
 
         if s.routes.is_empty() {
-            v.col("routes-empty", vein.Style {
+            v.row("routes-empty", vein.Style {
                 w: .Fill
-                pad: vein.xy(16.0, 16.0)
-                gap: 4.0
+                pad: vein.xy(16.0, 14.0)
+                justify: .Center
                 align: .Center
                 bg: pal.block
                 radius: 18.0
             }) { mut v =>
                 smooth_card(mut v, 18.0)
-                v.text(tr(s.lang, "暂无已同步的域名记录", "No published domains yet"), vein.Style { font: vein.font(13.5, 600), fg: pal.text })
-                v.text(
-                    tr(s.lang, "新增服务别名或接入其他设备后，将自动加密同步并分配虚拟 IP。", "Add a service alias or connect another device to assign virtual IPs.")
-                    vein.Style { font: vein.font(12.0, 400), fg: pal.muted, lines: 0 }
-                )
+                v.text(tr(s.lang, "暂无已发布域名", "No published domains"), vein.Style { font: vein.font(14.0, 500), fg: pal.muted })
             }
         }
 
@@ -802,7 +789,7 @@ pub fn tools_page(s: State, pal: Palette, mut v: vein.View<Msg>) {
             .Downloading => tr(s.lang, "正在下载安装包 (${s.updater.progress_pct}%)…", "Downloading update (${s.updater.progress_pct}%)…")
             .ReadyToInstall => tr(s.lang, "校验通过，准备安装", "Verified and ready to install")
             .Failed => if s.updater.error.len() > 0 { s.updater.error } else { tr(s.lang, "检查更新失败，请稍后重试", "Update check failed") }
-            .Idle => tr(s.lang, "自动从 GitHub Releases / TestFlight 获取更新（无需额外工具）", "Checks GitHub Releases / TestFlight directly over HTTPS")
+            .Idle => tr(s.lang, "当前版本 v${s.updater.current_version}", "Current v${s.updater.current_version}")
         }
         v.col("upd-status", vein.Style {
             w: .Fill
@@ -903,8 +890,8 @@ pub fn tools_page(s: State, pal: Palette, mut v: vein.View<Msg>) {
         }) { mut v =>
             smooth_card(mut v, 18.0)
             v.col("label", vein.Style { w: .Fill, gap: 2.0 }) { mut v =>
-                v.text(tr(s.lang, "液态玻璃材质 (iOS 26)", "Liquid Glass (iOS 26)"), vein.Style { font: vein.font(14.0, 600), fg: pal.text })
-                v.text(tr(s.lang, "悬浮底栏与顶栏按钮使用系统原生玻璃效果", "Native Chrome glass backdrop on floating dock"), vein.Style { font: vein.font(11.0, 400), fg: pal.muted, lines: 0 })
+                v.text(tr(s.lang, "液态玻璃材质", "Liquid Glass"), vein.Style { font: vein.font(14.0, 600), fg: pal.text })
+                v.text(tr(s.lang, "悬浮底栏原生玻璃", "Native glass dock"), vein.Style { font: vein.font(11.5, 400), fg: pal.muted, lines: 1 })
             }
             v.switch("glass-switch", s.liquid_glass, vein.Style {}, .ToggleGlass)
             v.on_last { mut v => v.access(tr(s.lang, "液态玻璃开关", "Liquid Glass toggle"), vein.Access {}) }

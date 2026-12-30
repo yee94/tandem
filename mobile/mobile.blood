@@ -103,7 +103,7 @@ pub struct State {
     zone: str = DEFAULT_ZONE
     zone_draft: str = DEFAULT_ZONE
     account: str = ""
-    theme: ThemeMode = .Dark
+    theme: ThemeMode = .System
     liquid_glass: bool = true
     lang: Lang = .Zh
     auth: AuthState = AuthState {}

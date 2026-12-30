@@ -11,7 +11,7 @@ pub fn navigation_dock(s: State, pal: Palette, mut v: vein.View<Msg>) {
         pad: vein.xy(8.0, 6.0)
         gap: 4.0
         align: .Center
-        bg: if s.liquid_glass { pal.dock_tint } else { pal.dock_bg }
+        bg: if s.liquid_glass && pal.dark { pal.dock_tint } else { pal.dock_bg }
         border: pal.dock_border
         border_w: 1.0
         radius: DOCK_RADIUS
@@ -30,7 +30,7 @@ pub fn navigation_dock(s: State, pal: Palette, mut v: vein.View<Msg>) {
 
 priv fn dock_item(s: State, pal: Palette, mut v: vein.View<Msg>, idx: u64, key: str, icon: str, label: str) {
     let active = s.tab == idx
-    let fg = if active { pal.accent } else { pal.muted }
+    let fg = if active { pal.accent } else { pal.text }
     v.stack(key, vein.Style {
         w: .Fill
         h: .Fixed(56.0)

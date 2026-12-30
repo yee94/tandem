@@ -398,29 +398,46 @@ pub fn draw_signal_orb(mut c: vein.Canvas, size: f32) {
     c.dot(half, half, size * 0.22, vein.rgb(0xE8FAFF))
 }
 
-/// Draws the left-side 10-lobed Cookie badge (48x48) with 2-letter uppercase zone badge.
+/// Draws the left-side 4-lobed chunky clover/flower badge (48x48, matching FlClash's "US" badge).
 pub fn draw_cookie_badge(mut c: vein.Canvas, size: f32, fill: vein.Color, fg: vein.Color, code: str) {
     let half = size * 0.5
-    let path = cookie_path(half, half, size * 0.43, 10, 0.078, 60, 0.0)
+    let path = cookie_path(half, half, size * 0.44, 4, 0.088, 60, 0.785)
     c.begin()
     c.path(path)
     c.fill_path(fill, .NonZero)
-    c.text(code, half, half - 9.0, vein.font(14.0, 700), fg, .Center, size)
+    c.text(code, half, half - 8.5, vein.font(14.5, 700), fg, .Center, size)
 }
 
-/// Draws the right-side organic ocean-blue radial glow behind the start/stop button (FlClash GlowBackdrop).
+/// Draws the signature FlClash giant translucent scalloped-petal backdrop on the right side
+/// of the Status Hero Card (clean wavy flower silhouette + soft ocean halo behind the toggle).
 pub fn draw_glow_backdrop(mut c: vein.Canvas, w: f32, h: f32, running: bool, pal: Palette) {
-    let cx = w - 62.0
-    let cy = h * 0.52
-    let base_r = if running { h * 0.76 } else { 54.0 }
-    let amp: f32 = if running { 0.11 } else { 0.0 }
-    let path = cookie_path(cx, cy, base_r, 6, amp, 48, if running { -0.48 } else { 0.0 })
+    let cx = w - 64.0
+    let cy = h * 0.36
+    // Large crisp scalloped flower petal silhouette curving cleanly across the right half and bottom-right edge
+    let petal_r = if running { std.f32.max(w * 0.38, 138.0) } else { std.f32.max(w * 0.34, 122.0) }
+    let petal_path = cookie_path(cx, cy, petal_r, 12, 0.052, 96, -0.25)
+    let petal_fill = if pal.dark {
+        if running { vein.argb(0xFF17_263E, 0xFF17_263E) } else { vein.argb(0xFF1B_222D, 0xFF1B_222D) }
+    } else {
+        if running { vein.rgb(0xE6EFFB) } else { vein.rgb(0xEDF1F6) }
+    }
     c.begin()
-    c.path(path)
-    c.gradient(.Radial(cx, cy, base_r * 0.92), [
-        vein.Stop { color: pal.glow_inner, at: 0.0 }
-        vein.Stop { color: pal.glow_outer, at: 1.0 }
-    ], false)
+    c.path(petal_path)
+    c.fill_path(petal_fill, .NonZero)
+
+    // Soft secondary radial halo directly behind the 88pt blue scalloped toggle button
+    if running {
+        let halo_r: f32 = 76.0
+        let hy = h * 0.48
+        let halo_path = cookie_path(cx, hy, halo_r, 1, 0.0, 48, 0.0)
+        c.begin()
+        c.path(halo_path)
+        let inner = if pal.dark { vein.argb(0x3C3B_82F6, 0x3C3B_82F6) } else { vein.argb(0x3429_70F6, 0x3429_70F6) }
+        c.gradient(.Radial(cx, hy, halo_r), [
+            vein.Stop { color: inner, at: 0.0 }
+            vein.Stop { color: pal.glow_outer, at: 1.0 }
+        ], false)
+    }
 }
 
 /// Draws a smooth ocean-blue sparkline curve + vertical gradient area fill from a 24-sample history ring.

@@ -65,87 +65,87 @@ pub fn is_dark(mode: ThemeMode, env_dark: bool) -> bool {
     }
 }
 
-/// Resolves the palette for the selected theme mode. Strictly Ocean Blue (#4C8DFF / #2563EB), never purple.
+/// Resolves the palette for the selected theme mode. Strictly FlClash-aligned Ocean Blue (#2970F6 / #4C8DFF), never purple.
 pub fn palette(mode: ThemeMode, env_dark: bool) -> Palette {
     let dark = is_dark(mode, env_dark)
     if !dark {
         return Palette {
             dark: false
-            page: vein.rgb(0xF2F5FA)
+            page: vein.rgb(0xEFF2F5)
             card: vein.rgb(0xFFFFFF)
-            card_border: vein.rgb(0xE2E8F0)
-            block: vein.rgb(0xEEF2F8)
-            input_bg: vein.rgb(0xF1F5FA)
+            card_border: vein.argb(0x0000_0000, 0x0000_0000)
+            block: vein.rgb(0xEFF2F5)
+            input_bg: vein.rgb(0xEFF2F5)
             input_focus: vein.rgb(0xFFFFFF)
-            input_border: vein.rgb(0xD8E1EE)
-            track: vein.rgb(0xE2E8F0)
-            accent: vein.rgb(0x2563EB)
-            accent_soft: vein.rgb(0xDBEAFE)
+            input_border: vein.rgb(0xDCE3EC)
+            track: vein.rgb(0xE6EBF0)
+            accent: vein.rgb(0x2970F6)
+            accent_soft: vein.rgb(0xE5EFFC)
             accent_fg: vein.rgb(0xFFFFFF)
-            glow_inner: vein.argb(0x3625_63EB, 0x3625_63EB)
-            glow_outer: vein.argb(0x0025_63EB, 0x0025_63EB)
-            upload_line: vein.rgb(0x60A5FA)
-            upload_fill_top: vein.argb(0x3860_A5FA, 0x3860_A5FA)
-            upload_fill_bot: vein.argb(0x0460_A5FA, 0x0460_A5FA)
-            download_line: vein.rgb(0x2563EB)
-            download_fill_top: vein.argb(0x3D25_63EB, 0x3D25_63EB)
-            download_fill_bot: vein.argb(0x0525_63EB, 0x0525_63EB)
-            ok_fill: vein.rgb(0xDCFCE7)
-            ok_fg: vein.rgb(0x15803D)
-            warn_fill: vein.rgb(0xFEF3C7)
-            warn_fg: vein.rgb(0xB45309)
-            idle_fill: vein.rgb(0xE2E8F0)
+            glow_inner: vein.argb(0xFFDF_EEFC, 0xFFDF_EEFC)
+            glow_outer: vein.argb(0x0029_70F6, 0x0029_70F6)
+            upload_line: vein.rgb(0x7CB0FA)
+            upload_fill_top: vein.argb(0x2E7C_B0FA, 0x2E7C_B0FA)
+            upload_fill_bot: vein.argb(0x027C_B0FA, 0x027C_B0FA)
+            download_line: vein.rgb(0x2970F6)
+            download_fill_top: vein.argb(0x3629_70F6, 0x3629_70F6)
+            download_fill_bot: vein.argb(0x0229_70F6, 0x0229_70F6)
+            ok_fill: vein.rgb(0x9BF09F)
+            ok_fg: vein.rgb(0x115219)
+            warn_fill: vein.rgb(0xFEF0C7)
+            warn_fg: vein.rgb(0x9A5B06)
+            idle_fill: vein.rgb(0xE6EBF0)
             idle_fg: vein.rgb(0x475569)
             danger_fill: vein.rgb(0xFEE2E2)
             danger_fg: vein.rgb(0xDC2626)
-            text: vein.rgb(0x0F172A)
+            text: vein.rgb(0x111827)
             muted: vein.rgb(0x64748B)
             tertiary: vein.rgb(0x94A3B8)
-            dock_bg: vein.argb(0xE8FF_FFFF, 0xE8FF_FFFF)
-            dock_tint: vein.argb(0x26FF_FFFF, 0x26FF_FFFF)
-            dock_pill: vein.argb(0x1F25_63EB, 0x1F25_63EB)
-            dock_border: vein.argb(0x240F_172A, 0x240F_172A)
-            glass_btn_bg: vein.argb(0xCCFF_FFFF, 0xCCFF_FFFF)
+            dock_bg: vein.argb(0xF5FF_FFFF, 0xF5FF_FFFF)
+            dock_tint: vein.argb(0xE6FF_FFFF, 0xE6FF_FFFF)
+            dock_pill: vein.rgb(0xEEF2F6)
+            dock_border: vein.argb(0x120F_172A, 0x120F_172A)
+            glass_btn_bg: vein.rgb(0xFFFFFF)
         }
     }
     let pure = mode == .PureBlack
     Palette {
         dark: true
-        page: if pure { vein.rgb(0x000000) } else { vein.rgb(0x0E1013) }
-        card: if pure { vein.rgb(0x101216) } else { vein.rgb(0x181B20) }
-        card_border: if pure { vein.rgb(0x1F242C) } else { vein.rgb(0x262B33) }
-        block: if pure { vein.rgb(0x181B21) } else { vein.rgb(0x22262D) }
-        input_bg: if pure { vein.rgb(0x161920) } else { vein.rgb(0x20242C) }
-        input_focus: if pure { vein.rgb(0x1B2029) } else { vein.rgb(0x242A35) }
-        input_border: if pure { vein.rgb(0x272D38) } else { vein.rgb(0x2F3643) }
-        track: if pure { vein.rgb(0x22262E) } else { vein.rgb(0x2B303A) }
-        accent: vein.rgb(0x4C8DFF)
-        accent_soft: vein.rgb(0x1A2C4A)
+        page: if pure { vein.rgb(0x000000) } else { vein.rgb(0x0C0F14) }
+        card: if pure { vein.rgb(0x12151B) } else { vein.rgb(0x171B22) }
+        card_border: if pure { vein.rgb(0x1E232B) } else { vein.argb(0x10FF_FFFF, 0x10FF_FFFF) }
+        block: if pure { vein.rgb(0x1B1F27) } else { vein.rgb(0x212630) }
+        input_bg: if pure { vein.rgb(0x161A22) } else { vein.rgb(0x1F242E) }
+        input_focus: if pure { vein.rgb(0x1D222C) } else { vein.rgb(0x252C38) }
+        input_border: if pure { vein.rgb(0x282E3A) } else { vein.rgb(0x2F3644) }
+        track: if pure { vein.rgb(0x222732) } else { vein.rgb(0x29303D) }
+        accent: vein.rgb(0x3B82F6)
+        accent_soft: vein.rgb(0x162742)
         accent_fg: vein.rgb(0xFFFFFF)
-        glow_inner: vein.argb(0x4A4C_8DFF, 0x4A4C_8DFF)
-        glow_outer: vein.argb(0x004C_8DFF, 0x004C_8DFF)
+        glow_inner: vein.argb(0xFF19_2A45, 0xFF19_2A45)
+        glow_outer: vein.argb(0x003B_82F6, 0x003B_82F6)
         upload_line: vein.rgb(0x7CB4FF)
-        upload_fill_top: vein.argb(0x3D7C_B4FF, 0x3D7C_B4FF)
+        upload_fill_top: vein.argb(0x387C_B4FF, 0x387C_B4FF)
         upload_fill_bot: vein.argb(0x047C_B4FF, 0x047C_B4FF)
-        download_line: vein.rgb(0x4C8DFF)
-        download_fill_top: vein.argb(0x454C_8DFF, 0x454C_8DFF)
-        download_fill_bot: vein.argb(0x054C_8DFF, 0x054C_8DFF)
-        ok_fill: vein.rgb(0x163322)
-        ok_fg: vein.rgb(0x4ADE80)
+        download_line: vein.rgb(0x3B82F6)
+        download_fill_top: vein.argb(0x423B_82F6, 0x423B_82F6)
+        download_fill_bot: vein.argb(0x043B_82F6, 0x043B_82F6)
+        ok_fill: vein.rgb(0x1A3D24)
+        ok_fg: vein.rgb(0x7CE88B)
         warn_fill: vein.rgb(0x332610)
         warn_fg: vein.rgb(0xFBBF24)
-        idle_fill: vein.rgb(0x252932)
+        idle_fill: vein.rgb(0x252A34)
         idle_fg: vein.rgb(0x94A3B8)
         danger_fill: vein.rgb(0x35191D)
         danger_fg: vein.rgb(0xF87171)
         text: vein.rgb(0xF8FAFC)
         muted: vein.rgb(0x94A3B8)
         tertiary: vein.rgb(0x64748B)
-        dock_bg: if pure { vein.argb(0xEB10_1318, 0xEB10_1318) } else { vein.argb(0xE618_1C23, 0xE618_1C23) }
-        dock_tint: if pure { vein.argb(0x7810_1318, 0x7810_1318) } else { vein.argb(0x7018_1C23, 0x7018_1C23) }
-        dock_pill: vein.argb(0x384C_8DFF, 0x384C_8DFF)
-        dock_border: vein.argb(0x28FF_FFFF, 0x28FF_FFFF)
-        glass_btn_bg: vein.argb(0xC820_242D, 0xC820_242D)
+        dock_bg: if pure { vein.argb(0xF012_151C, 0xF012_151C) } else { vein.argb(0xEB17_1C24, 0xEB17_1C24) }
+        dock_tint: if pure { vein.argb(0x7812_151C, 0x7812_151C) } else { vein.argb(0x7017_1C24, 0x7017_1C24) }
+        dock_pill: vein.argb(0x323B_82F6, 0x323B_82F6)
+        dock_border: vein.argb(0x20FF_FFFF, 0x20FF_FFFF)
+        glass_btn_bg: vein.rgb(0x1E232D)
     }
 }
 
