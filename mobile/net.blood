@@ -1,66 +1,16 @@
-/// Deterministic Split-Tunnel DNS mapping (198.18.0.0/16), wire DNS packet engine, TSV protocol, and host bridge helpers.
+/// Deterministic Split-Tunnel DNS mapping (198.18.0.0/16), TSV protocol, and host bridge helpers.
 namespace tandem_mobile
 
-pub const VIRTUAL_CIDR: str = "198.18.0.0/16"
-pub const VIRTUAL_DNS_IP: str = "198.18.0.1"
-pub const VIRTUAL_DNS_U32: u32 = 0xC6120001
-pub const TUNNEL_IF_IP: str = "198.18.0.2"
-pub const TUNNEL_IF_U32: u32 = 0xC6120002
 pub const VIRTUAL_BASE_U32: u32 = 0xC6120000
 pub const VIRTUAL_SLOT_MIN: u32 = 16
 pub const VIRTUAL_SLOT_COUNT: u32 = 65500
 pub const DEFAULT_ZONE: str = "tandem"
-
-pub const DNS_TYPE_A: u16 = 1
-pub const DNS_TYPE_AAAA: u16 = 28
-pub const DNS_CLASS_IN: u16 = 1
-pub const DNS_RCODE_NOERROR: u8 = 0
-pub const DNS_RCODE_NXDOMAIN: u8 = 3
-pub const DNS_RCODE_REFUSED: u8 = 5
-
-@derive(Copy, Eq)
-pub enum RouteMode { Split, Direct, Relay }
-
-pub fn RouteMode.wire(m: RouteMode) -> str {
-    match m { .Split => "split", .Direct => "direct", .Relay => "relay" }
-}
-
-pub fn parse_route_mode(s: str) -> RouteMode {
-    let low = std.text.lower(s.trim())
-    if low == "direct" { .Direct } else if low == "relay" { .Relay } else { .Split }
-}
-
-/// Four Tandem connection paths in priority order (P0 LAN > P1 IPv6 > P2 UDP > P3 Relay).
-@derive(Copy, Eq)
-pub enum PathKind { Unknown, Lan, Ipv6, Udp, Relay }
-
-pub fn PathKind.wire(p: PathKind) -> str {
-    match p { .Unknown => "unknown", .Lan => "lan", .Ipv6 => "ipv6", .Udp => "udp", .Relay => "relay" }
-}
-
-pub fn PathKind.label(p: PathKind, lang: Lang) -> str {
-    match p {
-        .Unknown => "—"
-        .Lan => tr(lang, "内网直连", "LAN Direct")
-        .Ipv6 => tr(lang, "IPv6 直连", "IPv6 Direct")
-        .Udp => tr(lang, "UDP 直连", "UDP Direct")
-        .Relay => tr(lang, "中继", "Relay")
-    }
-}
-
-pub fn parse_path_kind(s: str) -> PathKind {
-    let low = std.text.lower(s.trim())
-    if low == "ipv6" { .Ipv6 } else if low == "udp" { .Udp } else if low == "relay" { .Relay } else if low == "lan" { .Lan } else { .Unknown }
-}
 
 pub struct DeviceEntry {
     id: u64
     name: str
     host_label: str
     card: str = ""
-    check_code: str = ""
-    path: PathKind
-    os: str
 }
 
 pub struct PendingDevice {
@@ -68,7 +18,6 @@ pub struct PendingDevice {
     name: str
     card: str = ""
     fingerprint: str
-    os: str
 }
 
 pub struct AliasEntry {
@@ -91,14 +40,6 @@ pub struct RouteEntry {
     ip_u32: u32
     device_host: str
     target_port: u16
-    route_kind: PathKind
-}
-
-pub struct TrafficLog {
-    time: str
-    domain: str
-    path: PathKind
-    detail: str
 }
 
 @derive(Copy, Eq)
@@ -109,15 +50,6 @@ pub struct StatsSnapshot {
     down_total: u64 = 0
     uptime_sec: u64 = 0
     active_conns: u64 = 0
-}
-
-@derive(Copy, Eq)
-pub struct DnsResponseMeta {
-    id: u16
-    rcode: u8
-    ancount: u16
-    answer_ip: Option<u32>
-    ttl: u32
 }
 
 // Domain validation (aligned with routes/names.blood)
@@ -241,15 +173,13 @@ pub fn build_route_table(zone: str, devices: Vec<DeviceEntry>, aliases: Vec<Alia
             virtual_ip: format_ipv4(ip)
             ip_u32: ip
             device_host: d.host_label.clone()
-            target_port: 80
-            route_kind: d.path
+            target_port: 0
         })
     }
     for a in aliases {
-        let path: PathKind = .Unknown
         let trusted = false
         for d in devices {
-            if d.host_label == a.device_host && d.card == a.target_card { trusted = true; path = d.path; break }
+            if d.host_label == a.device_host && d.card == a.target_card { trusted = true; break }
         }
         if !trusted || a.target_port == 0 { continue }
         let dom = qualified(a.label, zone)
@@ -266,7 +196,6 @@ pub fn build_route_table(zone: str, devices: Vec<DeviceEntry>, aliases: Vec<Alia
             ip_u32: ip
             device_host: a.device_host.clone()
             target_port: a.target_port
-            route_kind: path
         })
     }
     move out
@@ -277,7 +206,7 @@ pub fn build_route_table(zone: str, devices: Vec<DeviceEntry>, aliases: Vec<Alia
 pub fn serialize_routes_tsv(routes: Vec<RouteEntry>) -> str {
     let lines: Vec<str> = []
     for r in routes {
-        lines.push("${r.domain}\t${r.virtual_ip}\t${r.device_host}\t${r.target_port}\t${r.route_kind.wire()}\t${r.card}\t${r.kind}")
+        lines.push("${r.domain}\t${r.virtual_ip}\t${r.device_host}\t${r.target_port}\tunknown\t${r.card}\t${r.kind}")
     }
     std.text.join(lines, "\n")
 }
@@ -288,20 +217,20 @@ pub fn parse_routes_tsv(tsv: str) -> Vec<RouteEntry> {
         let line = raw.trim()
         if line.is_empty() { continue }
         let cols = line.split("\t")
-        if cols.len() < 5 { continue }
+        if cols.len() != 7 || (cols[6] != "alias" && cols[6] != "machine") { continue }
         let domain = normalize_domain(cols[0])
         if domain.is_empty() { continue }
         let .Some(ip) = parse_ipv4(cols[1]) else { continue }
-        let port = (std.num.parse_u64(cols[3]) ?? 80).to_u16()
+        let .Some(port) = try_u64(cols[3]) else { continue }
+        if port > 65535 || (cols[6] == "alias" && port == 0) { continue }
         out.push(RouteEntry {
-            card: cols.get_cloned(5) ?? ""
-            kind: cols.get_cloned(6) ?? "machine"
+            card: cols[5].clone()
+            kind: cols[6].clone()
             domain
             virtual_ip: format_ipv4(ip)
             ip_u32: ip
             device_host: cols[2].clone()
-            target_port: port
-            route_kind: parse_path_kind(cols[4])
+            target_port: port.to_u16()
         })
     }
     move out
@@ -321,118 +250,6 @@ pub fn parse_stats_tsv(tsv: str) -> Option<StatsSnapshot> {
     let .Some(uptime_sec) = try_u64(cols[4]) else { return .None }
     let .Some(active_conns) = try_u64(cols[5]) else { return .None }
     .Some(StatsSnapshot { up_bps, down_bps, up_total, down_total, uptime_sec, active_conns })
-}
-
-pub fn parse_log_tsv(tsv: str) -> Option<TrafficLog> {
-    let cols = tsv.trim().split("\t")
-    if cols.len() < 4 { return .None }
-    .Some(TrafficLog {
-        time: cols[0].clone()
-        domain: cols[1].clone()
-        path: parse_path_kind(cols[2])
-        detail: cols[3].clone()
-    })
-}
-
-// Pure Blood wire-level DNS packet builder & responder (RFC 1035, CONTRACT.md Section 2)
-
-pub fn build_dns_query(id: u16, domain: str, qtype: u16) -> std.bytes.Bytes {
-    let norm = normalize_domain(domain)
-    let out = std.bytes.Bytes.new()
-    out.push_u16_be(id)
-    out.push_u16_be(0x0100) // Standard query, RD=1
-    out.push_u16_be(1)      // QDCOUNT=1
-    out.push_u16_be(0)      // ANCOUNT
-    out.push_u16_be(0)      // NSCOUNT
-    out.push_u16_be(0)      // ARCOUNT
-    for label in norm.split(".") {
-        if label.len() == 0 || label.len() > 63 { continue }
-        out.push_byte(label.len().to_u8())
-        out.push_str(label)
-    }
-    out.push_byte(0)
-    out.push_u16_be(qtype)
-    out.push_u16_be(DNS_CLASS_IN)
-    move out
-}
-
-pub fn answer_dns_packet(zone: str, routes: Vec<RouteEntry>, query: [u8]) -> Option<std.bytes.Bytes> {
-    if query.len() < 17 || query.len() > 1024 { return .None }
-    if (query[2] & 0xF8) != 0 { return .None } // Must be standard query (QR=0, OPCODE=0)
-    if std.bytes.load_u16_be(query, 4) != 1 { return .None }
-    let p: u64 = 12
-    let labels: Vec<str> = []
-    while p < query.len() && query[p] != 0 {
-        let n = query[p].to_u64()
-        p += 1
-        if n > 63 || p + n > query.len() || p + n > 266 { return .None }
-        let label = std.text.from_utf8_lossy(query[p..p + n])
-        labels.push(std.text.lower(label))
-        p += n
-    }
-    if labels.is_empty() || p + 5 > query.len() { return .None }
-    let qtype = std.bytes.load_u16_be(query, p + 1)
-    let qclass = std.bytes.load_u16_be(query, p + 3)
-    if qclass != DNS_CLASS_IN { return .None }
-
-    let qname = std.text.join(labels, ".")
-    let in_zone = domain_in_zone(qname, zone)
-    let matched_ip: u32 = 0
-    if in_zone {
-        for r in routes {
-            if r.domain == qname { matched_ip = r.ip_u32; break }
-        }
-    }
-
-    let rcode: u8 = if !in_zone {
-        DNS_RCODE_REFUSED
-    } else if matched_ip == 0 {
-        DNS_RCODE_NXDOMAIN
-    } else {
-        DNS_RCODE_NOERROR
-    }
-    let has_answer = matched_ip != 0 && qtype == DNS_TYPE_A
-
-    let resp = std.bytes.Bytes.with_capacity(p + 21)
-    resp.push_bytes(query[0..2])
-    // QR=1, AA=1, RD copied from query; RA=0, RCODE
-    resp.push_byte(0x84u8 | (query[2] & 0x01u8))
-    resp.push_byte(rcode)
-    resp.push_u16_be(1)
-    resp.push_u16_be(if has_answer { 1u16 } else { 0u16 })
-    resp.push_u32_be(0)
-    resp.push_bytes(query[12..p + 5])
-    if has_answer {
-        // Pointer to QNAME at offset 12, TYPE=A, CLASS=IN, TTL=2s, RDLENGTH=4
-        resp.push_bytes([0xC0u8, 0x0Cu8, 0x00u8, 0x01u8, 0x00u8, 0x01u8, 0x00u8, 0x00u8, 0x00u8, 0x02u8, 0x00u8, 0x04u8])
-        resp.push_u32_be(matched_ip)
-    }
-    .Some(move resp)
-}
-
-pub fn inspect_dns_response(pkt: [u8]) -> Option<DnsResponseMeta> {
-    if pkt.len() < 12 { return .None }
-    let id = std.bytes.load_u16_be(pkt, 0)
-    let rcode = pkt[3] & 0x0Fu8
-    let ancount = std.bytes.load_u16_be(pkt, 6)
-    let p: u64 = 12
-    while p < pkt.len() && pkt[p] != 0 {
-        let n = pkt[p].to_u64()
-        p += 1 + n
-    }
-    if p + 5 > pkt.len() { return .None }
-    p += 5
-    let answer_ip: Option<u32> = .None
-    let ttl: u32 = 0
-    if ancount > 0 && p + 16 <= pkt.len() {
-        let atype = std.bytes.load_u16_be(pkt, p + 2)
-        ttl = std.bytes.load_u32_be(pkt, p + 6)
-        let rdlen = std.bytes.load_u16_be(pkt, p + 10)
-        if atype == DNS_TYPE_A && rdlen == 4 {
-            answer_ip = .Some(std.bytes.load_u32_be(pkt, p + 12))
-        }
-    }
-    .Some(DnsResponseMeta { id, rcode, ancount, answer_ip, ttl })
 }
 
 // Formatting helpers
@@ -497,14 +314,12 @@ pub fn zone_badge_code(zone: str) -> str {
 pub fn sync_shared_config<Msg>(
     mut c: vein.Cmds<Msg>
     zone: str
-    mode: RouteMode
     routes_tsv: str
     account: str
     status: str
     stats: StatsSnapshot
 ) {
     system.set_shared(mut c, "tandem.zone", zone)
-    system.set_shared(mut c, "tandem.mode", mode.wire())
     system.set_shared(mut c, "tandem.routes", routes_tsv)
     system.set_shared(mut c, "tandem.account", account)
     system.set_shared(mut c, "tandem.status", status)

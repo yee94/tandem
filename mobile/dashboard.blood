@@ -9,8 +9,6 @@ pub fn dashboard_page(s: State, pal: Palette, card_w: f32, mut v: vein.View<Msg>
     }
     status_hero_card(s, pal, card_w, mut v)
     network_speed_card(s, pal, card_w, mut v)
-    routing_mode_card(s, pal, mut v)
-    quick_routes_card(s, pal, mut v)
 }
 
 priv fn update_banner_card(s: State, pal: Palette, mut v: vein.View<Msg>) {
@@ -100,11 +98,7 @@ priv fn status_hero_card(s: State, pal: Palette, card_w: f32, mut v: vein.View<M
         (tr(s.lang, "● 未运行", "● Stopped"), pal.idle_fill, pal.idle_fg)
     }
 
-    let mode_pill = match s.mode {
-        .Split => tr(s.lang, "分流", "Split")
-        .Direct => tr(s.lang, "直连", "Direct")
-        .Relay => tr(s.lang, "中继", "Relay")
-    }
+    let mode_pill = tr(s.lang, "分流 VPN", "Split VPN")
     let peer_pill = if s.lang == .Zh { "${peer_count} 台设备" } else { "${peer_count} peers" }
     let meta_account = if !s.auth.session.account.is_empty() { s.auth.session.account.clone() } else { ".${s.zone}" }
 
@@ -312,172 +306,6 @@ priv fn speed_tile(
                 v.text(unit, vein.Style { font: vein.font(13.5, 600), fg: pal.muted, lines: 1 })
             }
             v.text(total_label, vein.Style { font: vein.font(12.5, 500), fg: pal.muted, lines: 1 })
-        }
-    }
-}
-
-/// Card 3 — 接入模式 (FlClash 3-button segmented capsule group: full pill for active, soft rounded for idle).
-priv fn routing_mode_card(s: State, pal: Palette, mut v: vein.View<Msg>) {
-    v.col("mode-card", vein.Style {
-        w: .Fill
-        pad: vein.Insets { l: 22.0, t: 20.0, r: 22.0, b: 22.0 }
-        gap: 16.0
-        bg: pal.card
-        border: pal.card_border
-        border_w: if pal.dark { 1.0 } else { 0.0 }
-        radius: CARD_RADIUS
-    }) { mut v =>
-        smooth_card(mut v, CARD_RADIUS)
-        v.shadows([vein.SHADOW_SM])
-        v.row("mode-head", vein.Style { w: .Fill, gap: 10.0, align: .Center }) { mut v =>
-            v.icon("arrow.triangle.branch", vein.Style { font: vein.font(17.0, 500), fg: pal.text })
-            v.text(tr(s.lang, "接入模式", "Routing Mode"), vein.Style { font: vein.font(17.0, 700), fg: pal.text })
-        }
-
-        v.row("mode-group", vein.Style { w: .Fill, gap: 8.0 }) { mut v =>
-            mode_button(s, pal, mut v, .Split, "mode-split", "list.bullet.rectangle", tr(s.lang, "分流", "Split"))
-            mode_button(s, pal, mut v, .Direct, "mode-direct", "bolt", tr(s.lang, "直连", "Direct"))
-            mode_button(s, pal, mut v, .Relay, "mode-relay", "globe", tr(s.lang, "中继", "Relay"))
-        }
-    }
-}
-
-priv fn mode_button(
-    s: State
-    pal: Palette
-    mut v: vein.View<Msg>
-    mode: RouteMode
-    key: str
-    icon: str
-    label: str
-) {
-    let selected = s.mode == mode
-    let fg = if selected { pal.accent_fg } else { pal.text }
-    let bg = if selected { pal.accent } else { pal.block }
-    let r: f32 = if selected { 31.0 } else { 16.0 }
-
-    v.col(key, vein.Style {
-        w: .Fill
-        h: .Fixed(62.0)
-        gap: 4.0
-        align: .Center
-        justify: .Center
-        bg
-        radius: r
-    }) { mut v =>
-        smooth_card(mut v, r)
-        v.motion(vein.Motion { curve: .Spring(0.38, 0.2) })
-        v.on_press(.SetMode(mode))
-        v.states(vein.States { pressed: vein.Look { scale: 0.96 }, fade: 0.1 })
-        v.access(label, vein.Access { role: .Radio, selected, checked: if selected { .On } else { .Off } })
-        v.icon(icon, vein.Style { font: vein.font(18.0, 500), fg })
-        v.text(label, vein.Style { font: vein.font(13.0, 600), fg, lines: 1 })
-    }
-}
-
-/// Card 4 — 设备与域名 (Clean FlClash-style summary card without verbose filler text).
-priv fn quick_routes_card(s: State, pal: Palette, mut v: vein.View<Msg>) {
-    v.col("quick-card", vein.Style {
-        w: .Fill
-        pad: vein.Insets { l: 22.0, t: 20.0, r: 22.0, b: 22.0 }
-        gap: 12.0
-        bg: pal.card
-        border: pal.card_border
-        border_w: if pal.dark { 1.0 } else { 0.0 }
-        radius: CARD_RADIUS
-    }) { mut v =>
-        smooth_card(mut v, CARD_RADIUS)
-        v.shadows([vein.SHADOW_SM])
-        v.row("quick-head", vein.Style { w: .Fill, justify: .Between, align: .Center }) { mut v =>
-            v.row("left", vein.Style { gap: 10.0, align: .Center }) { mut v =>
-                v.icon("doc.text", vein.Style { font: vein.font(17.0, 500), fg: pal.text })
-                v.text(tr(s.lang, "设备与域名", "Devices & Domains"), vein.Style { font: vein.font(17.0, 700), fg: pal.text })
-            }
-            v.row("quick-head-right", vein.Style { gap: 8.0, align: .Center }) { mut v =>
-                if s.devices.len() > 0 {
-                    v.stack("quick-rd", vein.Style { w: .Fixed(30.0), h: .Fixed(30.0), align: .Center, justify: .Center }) { mut v =>
-                        v.on_press(.OpenRemoteDesktop(s.devices[0].card.clone()))
-                        v.states(vein.States { pressed: vein.Look { opacity: 0.6 }, fade: 0.1 })
-                        v.access(tr(s.lang, "打开远程桌面", "Open remote desktop"), vein.Access { role: .Button })
-                        v.icon("display", vein.Style { font: vein.font(16.0, 500), fg: pal.text })
-                    }
-                }
-                v.stack("quick-refresh", vein.Style { w: .Fixed(30.0), h: .Fixed(30.0), align: .Center, justify: .Center }) { mut v =>
-                    v.on_press(.RefreshDevices)
-                    v.states(vein.States { pressed: vein.Look { opacity: 0.6 }, fade: 0.1 })
-                    v.access(tr(s.lang, "刷新路由", "Refresh routes"), vein.Access { role: .Button })
-                    v.icon("arrow.clockwise", vein.Style { font: vein.font(16.0, 500), fg: pal.text })
-                }
-                v.stack("quick-more", vein.Style { w: .Fixed(26.0), h: .Fixed(30.0), align: .Center, justify: .Center }) { mut v =>
-                    v.on_press(.SelectTab(1))
-                    v.states(vein.States { pressed: vein.Look { opacity: 0.6 }, fade: 0.1 })
-                    v.access(tr(s.lang, "查看设备", "View devices"), vein.Access { role: .Button })
-                    v.icon("chevron.forward", vein.Style { font: vein.font(15.0, 500), fg: pal.text })
-                }
-            }
-        }
-
-        if s.routes.is_empty() {
-            v.row("quick-empty", vein.Style {
-                w: .Fill
-                pad: vein.xy(16.0, 14.0)
-                justify: .Between
-                align: .Center
-                bg: pal.block
-                radius: 18.0
-            }) { mut v =>
-                smooth_card(mut v, 18.0)
-                v.text(tr(s.lang, "暂无对端设备", "No peers yet"), vein.Style { font: vein.font(14.0, 500), fg: pal.muted })
-                v.text(".${s.zone}", vein.Style { font: vein.Font { size: 13.0, weight: 600, mono: true }, fg: pal.tertiary })
-            }
-        }
-
-        let limit = std.num.min<u64>(s.routes.len(), 5)
-        for i in 0..limit {
-            let r = s.routes[i]
-            v.row("quick-route-$i", vein.Style {
-                w: .Fill
-                pad: vein.xy(14.0, 12.0)
-                gap: 10.0
-                align: .Center
-                justify: .Between
-                bg: pal.block
-                radius: 18.0
-            }) { mut v =>
-                smooth_card(mut v, 18.0)
-                v.col("info", vein.Style { w: .Fill, gap: 2.0 }) { mut v =>
-                    v.text(r.domain, vein.Style { font: vein.font(14.5, 700), fg: pal.text, lines: 1 })
-                    v.text(r.virtual_ip, vein.Style {
-                        font: vein.Font { size: 11.5, weight: 500, mono: true }
-                        fg: pal.muted
-                        lines: 1
-                    })
-                }
-                v.row("actions", vein.Style { gap: 6.0, align: .Center }) { mut v =>
-                    v.row("quick-copy-$i", vein.Style {
-                        pad: vein.xy(9.0, 6.0)
-                        bg: pal.card
-                        radius: 12.0
-                        align: .Center
-                    }) { mut v =>
-                        smooth_card(mut v, 12.0)
-                        v.on_press(.CopyText(r.domain.clone()))
-                        v.access(tr(s.lang, "复制域名", "Copy domain"), vein.Access { role: .Button })
-                        v.icon("doc.on.doc", vein.Style { font: vein.font(12.0, 600), fg: pal.muted })
-                    }
-                    v.row("quick-open-$i", vein.Style {
-                        pad: vein.xy(10.0, 6.0)
-                        bg: pal.accent_soft
-                        radius: 12.0
-                        align: .Center
-                    }) { mut v =>
-                        smooth_card(mut v, 12.0)
-                        v.on_press(.OpenDomain(r.domain.clone()))
-                        v.access(tr(s.lang, "打开域名", "Open domain"), vein.Access { role: .Button })
-                        v.text(tr(s.lang, "打开", "Open"), vein.Style { font: vein.font(12.0, 700), fg: pal.accent })
-                    }
-                }
-            }
         }
     }
 }

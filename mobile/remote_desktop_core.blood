@@ -157,15 +157,7 @@ pub fn RdCursorSize.label(c: RdCursorSize, lang: Lang) -> str {
 
 /// Connection lifecycle phase.
 @derive(Copy, Eq)
-pub enum RdPhase { Idle, Connecting, Live, Paused, Closed }
-
-/// Video codec active on the link.
-@derive(Copy, Eq)
-pub enum RdCodec { H264, Jpeg }
-
-pub fn RdCodec.label(c: RdCodec) -> str {
-    match c { .H264 => "H.264", .Jpeg => "JPEG" }
-}
+pub enum RdPhase { Idle, Connecting, Live, Closed }
 
 /// Recommended virtual display dimensions & encoding pixel budget.
 @derive(Copy, Eq)
@@ -1115,11 +1107,6 @@ pub struct RdSession {
     pub peer_name: str = ""
     pub peer_host: str = ""
     pub peer_os: str = ""
-    pub codec: RdCodec = .H264
-    pub virtual_display: bool = true
-    pub fps: u32 = 0
-    pub rtt_ms: u32 = 0
-    pub bitrate_kbps: u32 = 0
     pub video_active: bool = false
     pub owner: str = ""
 

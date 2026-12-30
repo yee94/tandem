@@ -451,15 +451,6 @@ pub fn derive_domain_key_hex(secret_hex: str, pin: str, account: str) -> Option<
     .Some(hex_encode(key.view_of()))
 }
 
-/// Display-only pairing check code matching `cli/identity.blood:check_code`.
-pub fn pair_check_code(mine: str, other: str) -> str {
-    if !valid_device_card(mine) || !valid_device_card(other) || !valid_ed_key(card_pk(other)) { return "" }
-    if card_pk(mine) == card_pk(other) { return "" }
-    let text = if mine < other { "Tandem/pair/v1\n$mine\n$other" } else { "Tandem/pair/v1\n$other\n$mine" }
-    let tag = blake2b(std.bytes.of_str(text), [], 32)
-    hex_encode(tag[0..8])
-}
-
 pub struct BuiltAuthorityRequest {
     pub body: Vec<u8>
     pub request_text: str
@@ -821,21 +812,17 @@ pub fn rebase_domain_rows(rows: Vec<str>, old_zone: str, new_zone: str) -> Optio
 }
 
 /// Converts verified authority cards into real `DeviceEntry` / `PendingDevice` UI records.
-pub fn devices_from_cards(ready_cards: Vec<str>, mine: str) -> Vec<DeviceEntry> {
+pub fn devices_from_cards(ready_cards: Vec<str>) -> Vec<DeviceEntry> {
     let out: Vec<DeviceEntry> = []
     let id: u64 = 1
     for card in ready_cards {
         let host = card_host(card)
         let host_low = std.text.lower(host)
-        let code = pair_check_code(mine, card)
         out.push(DeviceEntry {
             id
             name: host
             host_label: host_low
             card: card.clone()
-            check_code: code
-            path: .Unknown
-            os: ""
         })
         id += 1
     }
@@ -853,7 +840,6 @@ pub fn pending_from_cards(pending_cards: Vec<str>, mine: str) -> Vec<PendingDevi
             name: host
             card: card.clone()
             fingerprint: fp
-            os: ""
         })
         id += 1
     }

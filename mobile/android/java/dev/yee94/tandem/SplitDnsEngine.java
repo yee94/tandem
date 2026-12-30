@@ -106,7 +106,7 @@ public final class SplitDnsEngine {
             this.virtualIpString = formatIpv4(virtualIp);
             this.deviceHost = deviceHost == null ? "" : deviceHost.trim();
             this.targetPort = targetPort;
-            this.routeKind = (routeKind == null || routeKind.trim().isEmpty()) ? "lan" : routeKind.trim();
+            this.routeKind = (routeKind == null || routeKind.trim().isEmpty()) ? "unknown" : routeKind.trim();
         }
 
         public String toTsvLine() {
@@ -413,9 +413,6 @@ public final class SplitDnsEngine {
                 continue;
             }
             String routeKind = cols[4].trim();
-            if (routeKind.isEmpty()) {
-                routeKind = "lan";
-            }
 
             // If domain already exists, free its previous slot before re-allocating.
             Integer existingIdx = seenDomainIndex.get(domain);

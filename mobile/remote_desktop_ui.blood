@@ -350,19 +350,6 @@ pub fn remote_desktop_page(s: State, pal: Palette, mut v: vein.View<Msg>) {
                     rd_bar_btn(mut v, "rd-wake", .Wake, tr(s.lang, "唤醒并刷新画面", "Wake & refresh"), false, false, .RdWakeRefresh)
                 }
 
-                // Compact live telemetry badge on wider viewports
-                if stage_w >= 460.0 && r.video_active && r.fps > 0 {
-                    v.row("rd-meta-pill", vein.Style {
-                        pad: vein.xy(8.0, 4.0)
-                        gap: 5.0
-                        align: .Center
-                        bg: vein.argb(0x30FF_FFFF, 0x30FF_FFFF)
-                        radius: 12.0
-                    }) { mut v =>
-                        v.rect(vein.Style { w: .Fixed(6.0), h: .Fixed(6.0), bg: rd_health_color(r, pal), radius: 3.0 })
-                        v.text("${r.codec.label()} · ${r.viewport.width}×${r.viewport.height} · ${r.fps}fps", vein.Style { font: vein.Font { size: 11.0, weight: 600, mono: true }, fg: vein.rgb(0xE2ECFF), lines: 1 })
-                    }
-                }
             }
 
             // Brief mode/gesture instruction banner after switching interaction mode

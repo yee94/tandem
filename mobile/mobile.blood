@@ -40,8 +40,6 @@ pub enum Msg {
     ReselectTab(u64)
     OpenSettings
     ToggleTunnel
-    SetMode(RouteMode)
-    Tick
     RefreshDevices
     ApprovePending(str)
     RejectPending(str)
@@ -52,8 +50,6 @@ pub enum Msg {
     EditAliasPort(str)
     AddAlias
     RemoveAlias(str)
-    EditDnsQuery(str)
-    SetLogFilter(u64)
     SetTheme(ThemeMode)
     ToggleGlass
     SetLang(Lang)
@@ -110,7 +106,6 @@ pub struct State {
     domain_serial: u64 = 0
     transport_ready: bool = false
     status_error: str = ""
-    mode: RouteMode = .Split
     zone: str = DEFAULT_ZONE
     zone_draft: str = DEFAULT_ZONE
     account: str = ""
@@ -122,19 +117,14 @@ pub struct State {
     pending: Vec<PendingDevice> = []
     aliases: Vec<AliasEntry> = []
     routes: Vec<RouteEntry> = []
-    logs: Vec<TrafficLog> = []
-    log_filter: u64 = 0
     stats: StatsSnapshot = StatsSnapshot {}
     up_history: Vec<u64> = []
     down_history: Vec<u64> = []
     alias_label_draft: str = ""
     alias_host_draft: str = ""
-    alias_port_draft: str = "3000"
-    dns_query: str = ""
+    alias_port_draft: str = ""
     toast: str = ""
     next_id: u64 = 100
-    external_stats_seen: bool = false
-    tick_seq: u64 = 0
     about_model: str = ""
     rd: RdSession = RdSession {}
     updater: UpdaterState = UpdaterState {}
@@ -163,15 +153,12 @@ priv fn push_sample(mut ring: Vec<u64>, val: u64) {
 
 priv fn rebuild_routes(mut s: State) {
     s.routes = build_route_table(s.zone, s.devices, s.aliases)
-    if s.dns_query.is_empty() && !s.routes.is_empty() {
-        s.dns_query = s.routes[0].domain.clone()
-    }
 }
 
 priv fn sync_all(s: State, mut c: vein.Cmds<Msg>) {
     let tsv = serialize_routes_tsv(s.routes)
     let status = if s.starting { "starting" } else if s.running { "running" } else { "stopped" }
-    sync_shared_config(mut c, s.zone, s.mode, tsv, s.account, status, s.stats)
+    sync_shared_config(mut c, s.zone, tsv, s.account, status, s.stats)
     system.ask_swift(mut c, "tunnel.sync", tsv, .TunnelSyncReplied)
 }
 
@@ -365,6 +352,7 @@ priv fn clear_session_to_logged_out(mut s: State, mut c: vein.Cmds<Msg>, reason:
     s.auth.domain_rpc_rows = []
     s.auth.domain_rpc_snapshot = ""
     s.alias_host_draft = ""
+    s.alias_port_draft = ""
     s.alias_label_draft = ""
     s.stats = StatsSnapshot {}
     s.up_history = Vec.filled<u64>(HISTORY_LEN, 0)
@@ -376,8 +364,6 @@ priv fn clear_session_to_logged_out(mut s: State, mut c: vein.Cmds<Msg>, reason:
     s.pending = []
     s.aliases = []
     s.routes = []
-    s.logs = []
-    s.dns_query = ""
     s.tab = 0
     s.rd.open = false
     system.unset(mut c, "auth.session")
@@ -494,8 +480,7 @@ pub fn view(s: State, mut v: vein.View<Msg>) {
         return
     }
 
-    // LoggedIn: enable live tunnel ticker & periodic authority sync
-    if s.running { v.every("tick", 1000, .Tick) }
+    // LoggedIn: periodic authority sync
     v.every("auth-sync", 15000, .SyncAccount)
 
     if s.rd.open {
@@ -565,9 +550,6 @@ pub fn on(mut s: State, move msg: Msg, mut c: vein.Cmds<Msg>) {
                 }
                 if all.get_view("tandem.glass") is .Some(g) {
                     s.liquid_glass = g != "0"
-                }
-                if all.get_view("tandem.mode") is .Some(m) {
-                    s.mode = parse_route_mode(m)
                 }
             }
             s.auth.boot_settings_done = true
@@ -910,15 +892,12 @@ pub fn on(mut s: State, move msg: Msg, mut c: vein.Cmds<Msg>) {
                     system.set(mut c, "auth.blocked", serialize_kv_map(s.auth.blocked))
                 }
                 s.auth.sync_error = ""
-                s.devices = devices_from_cards(res.ready_cards, s.auth.my_card)
+                s.devices = devices_from_cards(res.ready_cards)
                 s.pending = pending_from_cards(res.pending_cards, s.auth.my_card)
                 if s.rd.open && !res.ready_cards.contains(s.rd.peer_card) { close_desktop(mut s, mut c) }
                 s.verified_until = c.env.now_ms / 1000 + 45
                 s.verified_digest = hex_encode(blake2b(std.bytes.of_str(reply_state), [], 32).view_of())
                 configure_transport(s, mut c)
-                if s.alias_host_draft.is_empty() && !s.devices.is_empty() {
-                    s.alias_host_draft = s.devices[0].host_label.clone()
-                }
                 rebuild_routes(mut s)
                 sync_all(s, mut c)
             } else if op == .Approve {
@@ -1050,9 +1029,8 @@ pub fn on(mut s: State, move msg: Msg, mut c: vein.Cmds<Msg>) {
                 s.stats.up_bps = 0
                 s.stats.down_bps = 0
                 s.stats.uptime_sec = 0
-                s.external_stats_seen = false
                 let tsv = serialize_routes_tsv(s.routes)
-                sync_shared_config(mut c, s.zone, s.mode, tsv, s.account, "stopped", s.stats)
+                sync_shared_config(mut c, s.zone, tsv, s.account, "stopped", s.stats)
                 system.ask_swift(mut c, "tunnel.stop", "", .TunnelStopReplied)
             } else {
                 if !transport_valid(s, c.env.now_ms) || s.routes.is_empty() {
@@ -1073,7 +1051,7 @@ pub fn on(mut s: State, move msg: Msg, mut c: vein.Cmds<Msg>) {
                 s.toast = tr(s.lang, "无法配置 VPN 路由", "Could not configure VPN routes")
                 return
             }
-            system.ask_swift(mut c, "tunnel.start", "${s.zone}\t${s.mode.wire()}", .TunnelStartReplied)
+            system.ask_swift(mut c, "tunnel.start", "${s.zone}\tsplit", .TunnelStartReplied)
         }
         .TunnelStartReplied => {
             if s.auth.phase != .LoggedIn || (!s.starting && !s.running) { return }
@@ -1105,14 +1083,9 @@ pub fn on(mut s: State, move msg: Msg, mut c: vein.Cmds<Msg>) {
             } else if name == "tunnel.stats" {
                 if parse_stats_tsv(text) is .Some(snap) {
                     s.stats = snap
-                    s.external_stats_seen = true
+                    system.set_shared(mut c, "tandem.stats", serialize_stats_tsv(snap))
                     push_sample(mut s.up_history, snap.up_bps)
                     push_sample(mut s.down_history, snap.down_bps)
-                }
-            } else if name == "tunnel.log" {
-                if parse_log_tsv(text) is .Some(entry) {
-                    s.logs.insert(0, move entry) catch { _ => {} }
-                    if s.logs.len() > 40 { s.logs.truncate(40) }
                 }
             } else if name == "rd.event" {
                 let connecting = s.rd.phase == .Connecting
@@ -1123,16 +1096,6 @@ pub fn on(mut s: State, move msg: Msg, mut c: vein.Cmds<Msg>) {
                     dispatch_rd_inputs(mut s, out, mut c)
                 }
             }
-        }
-        .Tick => {
-            if !s.running { return }
-            s.tick_seq += 1
-            s.stats.uptime_sec += 1
-            if !s.external_stats_seen {
-                push_sample(mut s.up_history, s.stats.up_bps)
-                push_sample(mut s.down_history, s.stats.down_bps)
-            }
-            system.set_shared(mut c, "tandem.stats", serialize_stats_tsv(s.stats))
         }
         .SelectTab(idx) => {
             s.tab = idx
@@ -1148,13 +1111,6 @@ pub fn on(mut s: State, move msg: Msg, mut c: vein.Cmds<Msg>) {
             s.tab = 3
             s.toast = ""
             system.haptic(mut c, .Light)
-        }
-        .SetMode(mode) => {
-            s.mode = mode
-            system.haptic(mut c, .Selection)
-            system.set(mut c, "tandem.mode", mode.wire())
-            system.set_shared(mut c, "tandem.mode", mode.wire())
-            if transport_valid(s, c.env.now_ms) { configure_transport(s, mut c) }
         }
         .RefreshDevices => {
             system.haptic(mut c, .Light)
@@ -1226,18 +1182,12 @@ pub fn on(mut s: State, move msg: Msg, mut c: vein.Cmds<Msg>) {
             next_rows.push(new_row)
             if start_domains_publish(mut s, mut c, s.zone.clone(), next_rows) {
                 s.alias_label_draft = ""
-                s.dns_query = qualified(label, s.zone)
             }
         }
         .RemoveAlias(record_id) => {
             let next_rows = remove_domain_row(s.auth.domain_raw_rows, record_id)
             if next_rows.len() == s.auth.domain_raw_rows.len() { return }
             let _ = start_domains_publish(mut s, mut c, s.zone.clone(), next_rows)
-        }
-        .EditDnsQuery(t) => s.dns_query = move t
-        .SetLogFilter(idx) => {
-            s.log_filter = idx
-            system.haptic(mut c, .Selection)
         }
         .SetTheme(mode) => {
             s.theme = mode
@@ -1273,7 +1223,7 @@ pub fn on(mut s: State, move msg: Msg, mut c: vein.Cmds<Msg>) {
                 return
             }
             let url = ""
-            for r in s.routes { if r.domain == domain { url = if r.https { "https://$domain" } else { "http://$domain" } } }
+            for r in s.routes { if r.kind == "alias" && r.domain == domain { url = if r.https { "https://$domain" } else { "http://$domain" } } }
             if url.is_empty() { return }
             if c.env.platform == .Ios || c.env.platform == .Mac {
                 system.ask_swift(mut c, "tunnel.open_web", url, .OpenWebReplied)

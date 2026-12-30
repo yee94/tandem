@@ -8,7 +8,7 @@ fn transport_valid(s: State, now_ms: u64) -> bool {
 fn configure_transport(s: State, mut c: vein.Cmds<Msg>) {
     let session = s.auth.session
     let host = authority_host_only(session.url).split(":")[0].clone()
-    let lines: Vec<str> = ["${s.verified_until}\t${session.url}\t${s.verified_digest}", "${host}\t${session.pin}\t${session.account}\t${session.issuer}\t${session.anchor}\t${s.auth.my_card}\t${s.auth.seed_hex}\t${s.mode.wire()}"]
+    let lines: Vec<str> = ["${s.verified_until}\t${session.url}\t${s.verified_digest}", "${host}\t${session.pin}\t${session.account}\t${session.issuer}\t${session.anchor}\t${s.auth.my_card}\t${s.auth.seed_hex}\tsplit"]
     for d in s.devices { lines.push(d.card.clone()) }
     system.ask_swift(mut c, "transport.config", std.text.join(lines, "\n"), .TransportConfigured(s.verified_until))
 }
@@ -71,13 +71,8 @@ fn handle_rd_host_event(mut s: State, text: str) {
         if w == 0 || h == 0 || w > 4096 || h > 4096 || (f[4] != "jpeg" && f[4] != "h264") { return }
         s.rd.gesture.remote_w = w.to_f32()
         s.rd.gesture.remote_h = h.to_f32()
-        s.rd.codec = if f[4] == "jpeg" { .Jpeg } else { .H264 }
         s.rd.video_active = true
         s.rd.phase = .Live
         s.rd.error_code = ""
-    } else if f[1] == "stats" && f.len() >= 5 && s.rd.video_active {
-        s.rd.fps = (std.num.parse_u64(f[2]) ?? 0).to_u32()
-        s.rd.rtt_ms = (std.num.parse_u64(f[3]) ?? 0).to_u32()
-        s.rd.bitrate_kbps = (std.num.parse_u64(f[4]) ?? 0).to_u32()
     }
 }

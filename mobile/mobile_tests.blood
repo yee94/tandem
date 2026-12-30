@@ -247,7 +247,6 @@ test "initial state has zero demo data and strict login gate blocks dashboard un
     assert st.pending.is_empty()
     assert st.aliases.is_empty()
     assert st.routes.is_empty()
-    assert st.logs.is_empty()
     assert st.account.is_empty()
     assert st.auth.phase == .Booting
 
@@ -402,9 +401,126 @@ test "domain and zone validation matches Tandem DNS rules" {
 // 2. Wire-Level DNS Packet Engine & TSV Protocol Tests
 // ============================================================
 
+pub const DNS_TYPE_A: u16 = 1
+pub const DNS_TYPE_AAAA: u16 = 28
+pub const DNS_CLASS_IN: u16 = 1
+pub const DNS_RCODE_NOERROR: u8 = 0
+pub const DNS_RCODE_NXDOMAIN: u8 = 3
+pub const DNS_RCODE_REFUSED: u8 = 5
+
+@derive(Copy, Eq)
+pub struct DnsResponseMeta {
+    id: u16
+    rcode: u8
+    ancount: u16
+    answer_ip: Option<u32>
+    ttl: u32
+}
+
+// Pure Blood wire-level DNS packet builder & responder (RFC 1035, CONTRACT.md Section 2)
+
+pub fn build_dns_query(id: u16, domain: str, qtype: u16) -> std.bytes.Bytes {
+    let norm = normalize_domain(domain)
+    let out = std.bytes.Bytes.new()
+    out.push_u16_be(id)
+    out.push_u16_be(0x0100) // Standard query, RD=1
+    out.push_u16_be(1)      // QDCOUNT=1
+    out.push_u16_be(0)      // ANCOUNT
+    out.push_u16_be(0)      // NSCOUNT
+    out.push_u16_be(0)      // ARCOUNT
+    for label in norm.split(".") {
+        if label.len() == 0 || label.len() > 63 { continue }
+        out.push_byte(label.len().to_u8())
+        out.push_str(label)
+    }
+    out.push_byte(0)
+    out.push_u16_be(qtype)
+    out.push_u16_be(DNS_CLASS_IN)
+    move out
+}
+
+pub fn answer_dns_packet(zone: str, routes: Vec<RouteEntry>, query: [u8]) -> Option<std.bytes.Bytes> {
+    if query.len() < 17 || query.len() > 1024 { return .None }
+    if (query[2] & 0xF8) != 0 { return .None } // Must be standard query (QR=0, OPCODE=0)
+    if std.bytes.load_u16_be(query, 4) != 1 { return .None }
+    let p: u64 = 12
+    let labels: Vec<str> = []
+    while p < query.len() && query[p] != 0 {
+        let n = query[p].to_u64()
+        p += 1
+        if n > 63 || p + n > query.len() || p + n > 266 { return .None }
+        let label = std.text.from_utf8_lossy(query[p..p + n])
+        labels.push(std.text.lower(label))
+        p += n
+    }
+    if labels.is_empty() || p + 5 > query.len() { return .None }
+    let qtype = std.bytes.load_u16_be(query, p + 1)
+    let qclass = std.bytes.load_u16_be(query, p + 3)
+    if qclass != DNS_CLASS_IN { return .None }
+
+    let qname = std.text.join(labels, ".")
+    let in_zone = domain_in_zone(qname, zone)
+    let matched_ip: u32 = 0
+    if in_zone {
+        for r in routes {
+            if r.domain == qname { matched_ip = r.ip_u32; break }
+        }
+    }
+
+    let rcode: u8 = if !in_zone {
+        DNS_RCODE_REFUSED
+    } else if matched_ip == 0 {
+        DNS_RCODE_NXDOMAIN
+    } else {
+        DNS_RCODE_NOERROR
+    }
+    let has_answer = matched_ip != 0 && qtype == DNS_TYPE_A
+
+    let resp = std.bytes.Bytes.with_capacity(p + 21)
+    resp.push_bytes(query[0..2])
+    // QR=1, AA=1, RD copied from query; RA=0, RCODE
+    resp.push_byte(0x84u8 | (query[2] & 0x01u8))
+    resp.push_byte(rcode)
+    resp.push_u16_be(1)
+    resp.push_u16_be(if has_answer { 1u16 } else { 0u16 })
+    resp.push_u32_be(0)
+    resp.push_bytes(query[12..p + 5])
+    if has_answer {
+        // Pointer to QNAME at offset 12, TYPE=A, CLASS=IN, TTL=2s, RDLENGTH=4
+        resp.push_bytes([0xC0u8, 0x0Cu8, 0x00u8, 0x01u8, 0x00u8, 0x01u8, 0x00u8, 0x00u8, 0x00u8, 0x02u8, 0x00u8, 0x04u8])
+        resp.push_u32_be(matched_ip)
+    }
+    .Some(move resp)
+}
+
+pub fn inspect_dns_response(pkt: [u8]) -> Option<DnsResponseMeta> {
+    if pkt.len() < 12 { return .None }
+    let id = std.bytes.load_u16_be(pkt, 0)
+    let rcode = pkt[3] & 0x0Fu8
+    let ancount = std.bytes.load_u16_be(pkt, 6)
+    let p: u64 = 12
+    while p < pkt.len() && pkt[p] != 0 {
+        let n = pkt[p].to_u64()
+        p += 1 + n
+    }
+    if p + 5 > pkt.len() { return .None }
+    p += 5
+    let answer_ip: Option<u32> = .None
+    let ttl: u32 = 0
+    if ancount > 0 && p + 16 <= pkt.len() {
+        let atype = std.bytes.load_u16_be(pkt, p + 2)
+        ttl = std.bytes.load_u32_be(pkt, p + 6)
+        let rdlen = std.bytes.load_u16_be(pkt, p + 10)
+        if atype == DNS_TYPE_A && rdlen == 4 {
+            answer_ip = .Some(std.bytes.load_u32_be(pkt, p + 12))
+        }
+    }
+    .Some(DnsResponseMeta { id, rcode, ancount, answer_ip, ttl })
+}
+
 test "wire-level DNS responder handles A hit, AAAA NODATA, NXDOMAIN, and REFUSED" {
     let devs: Vec<DeviceEntry> = [
-        DeviceEntry { id: 1, name: "macbook", host_label: "macbook", path: .Lan, os: "macOS" }
+        DeviceEntry { id: 1, name: "macbook", host_label: "macbook" }
     ]
     let routes = build_route_table("tandem", devs, [])
     let expected_ip = domain_ipv4("macbook.tandem")
@@ -432,7 +548,7 @@ test "wire-level DNS responder handles A hit, AAAA NODATA, NXDOMAIN, and REFUSED
 
 test "TSV routes and stats serialize and parse per CONTRACT.md" {
     let devs: Vec<DeviceEntry> = [
-        DeviceEntry { id: 1, name: "macbook", host_label: "macbook", path: .Lan, os: "macOS" }
+        DeviceEntry { id: 1, name: "macbook", host_label: "macbook" }
     ]
     let aliases: Vec<AliasEntry> = [
         AliasEntry { id: 1, label: "ai", device_host: "macbook", target_port: 3000 }
@@ -440,7 +556,7 @@ test "TSV routes and stats serialize and parse per CONTRACT.md" {
     let routes = build_route_table("tandem", devs, aliases)
     let tsv = serialize_routes_tsv(routes)
     assert tsv.contains("macbook.tandem\t198.18.")
-    assert tsv.contains("\tmacbook\t80\tlan")
+    assert tsv.contains("\tmacbook\t0\tunknown")
     assert tsv.contains("ai.tandem\t198.18.")
 
     let parsed = parse_routes_tsv(tsv)
@@ -473,8 +589,8 @@ test "iOS dashboard start/stop Split-Tunnel updates status, Swift bridge, uptime
     assert t.state().running && t.state().backend == "ne"
 
     t.wait(3000)
-    assert t.state().stats.uptime_sec == 3
-    assert t.text("hero-uptime").contains("00:00:03")
+    assert t.state().stats.uptime_sec == 0
+    assert t.text("hero-uptime").contains("00:00:00")
 
     t.tap("toggle-tunnel")
     assert !t.state().running
@@ -488,21 +604,24 @@ test "an unsupported native bridge must never report a running tunnel or a live 
     t.tap("toggle-tunnel")
     while t.waiting("swift") { t.answer("swift", 127, "") }
     assert !t.state().running && !t.state().starting
-    t.tap("quick-rd")
+    pick_tab(mut t, 1)
+    t.tap("dev-rd-1")
     assert t.state().rd.phase == .Connecting
     t.answer("swift", 127, "")
     assert t.state().rd.phase == .Closed && !t.state().rd.video_active
 }
 
-test "routing mode segment group switches Split -> Direct -> Relay" {
-    let t = open_logged_in_app(IOS_PHONE)
-    assert t.state().mode == .Split
-    t.tap("mode-direct")
-    assert t.state().mode == .Direct
-    t.tap("mode-relay")
-    assert t.state().mode == .Relay
-    t.tap("mode-split")
-    assert t.state().mode == .Split
+test "dashboard only exposes real tunnel state and remote actions have explicit targets" {
+    for env in [IOS_PHONE, ANDROID_PHONE] {
+        let t = open_logged_in_app(env)
+        assert !t.has("mode-card") && !t.has("quick-card") && !t.has("quick-rd")
+        assert t.state().alias_host_draft.is_empty() && t.state().alias_port_draft.is_empty()
+        pick_tab(mut t, 2)
+        assert !t.has("dns-tester") && !t.has("open-route-0") && t.has("copy-route-0")
+        assert t.has("open-route-1") && t.has("copy-route-1")
+        pick_tab(mut t, 3)
+        assert !t.has("logs-card")
+    }
 }
 
 test "native tabs shell navigates all 4 tabs cleanly on iOS and Android" {
@@ -526,7 +645,7 @@ test "native tabs shell navigates all 4 tabs cleanly on iOS and Android" {
         pick_tab(mut t, 3)
         assert t.state().tab == 3
         assert t.shows("account-card")
-        assert t.shows("diag-card")
+        assert !t.has("diag-card") && t.shows("update-card")
 
         // Reselecting active tab keeps selection and scrolls back to top
         reselect_tab(mut t, 3)
@@ -558,10 +677,6 @@ test "adding & removing domain alias and updating root zone publish E2E encrypte
     assert t.state().auth.domain_revision == 2
     assert t.text("routes-card").contains("chat.tandem")
     assert t.text("routes-card").contains(domain_ip_str("chat.tandem"))
-
-    t.scroll_to("page-domains", "dns-tester")
-    assert t.text("dns-result").contains("NOERROR")
-    assert t.text("dns-result").contains(domain_ip_str("chat.tandem"))
 
     // Update root zone -> rebases & publishes encrypted rev #3
     t.scroll("page-domains", 0.0)
@@ -638,7 +753,7 @@ test "theme, Liquid Glass, and zh/en language switching update visible UI" {
     assert t.text("dash-header").contains("Dashboard")
 }
 
-test "host push events update tunnel state, stats, and traffic logs" {
+test "native tunnel samples drive dashboard counters and uptime" {
     let t = open_logged_in_app(IOS_PHONE)
     let ev_stats = std.bytes.Bytes.new()
     vein.put_str(mut ev_stats, "tunnel.stats")
@@ -648,16 +763,7 @@ test "host push events update tunnel state, stats, and traffic logs" {
     assert t.state().stats.down_bps == 9600
     assert t.state().stats.uptime_sec == 42
 
-    let ev_log = std.bytes.Bytes.new()
-    vein.put_str(mut ev_log, "tunnel.log")
-    vein.put_str(mut ev_log, "23:15:00\tchat.tandem\tlan\t198.18.12.34:4000")
-    t.answer("host", 0, ev_log.view_of())
-    assert t.state().logs[0].domain == "chat.tandem"
-
-    pick_tab(mut t, 3)
-    t.scroll_to("page-tools", "logs-card")
-    t.tap("log-filter-lan")
-    assert t.text("logs-card").contains("chat.tandem")
+    assert t.text("hero-uptime").contains("00:00:42")
 }
 
 // ============================================================
@@ -708,7 +814,8 @@ test "trackpad, cursor, and drag modes + wire encoders follow Yuri semantics" {
 test "remote desktop follows native rotation before the first frame and maps touches to the displayed image" {
     for env in [IOS_PHONE, ANDROID_PHONE] {
         let t = open_logged_in_app(env)
-        t.tap("quick-rd")
+        pick_tab(mut t, 1)
+        t.tap("dev-rd-1")
         let owner = t.state().rd.owner.clone()
         let wide = vein.Env { w: env.h, h: env.w, platform: env.platform }
         t.set_env(wide)
@@ -784,12 +891,14 @@ test "vein.Probe end-to-end Remote Desktop workflow across iPhone, Android, and 
     assert !t.state().rd.open && t.shows("devices-card")
 
     let d = open_logged_in_app(DESKTOP_MAC)
-    d.tap("quick-rd")
+    pick_tab(mut d, 1)
+    d.tap("dev-rd-1")
     assert d.state().rd.open && d.state().rd.device_kind == .Desktop
     d.tap("rd-close")
 
     let a = open_logged_in_app(ANDROID_PHONE)
-    a.tap("quick-rd")
+    pick_tab(mut a, 1)
+    a.tap("dev-rd-1")
     if a.waiting("swift") { a.answer("swift", 127, "") }
     assert a.state().rd.open && a.state().rd.device_kind == .Phone
     a.tap("rd-close")

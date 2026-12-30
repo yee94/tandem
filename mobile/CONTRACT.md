@@ -27,7 +27,6 @@ This document defines the shared architecture, wire formats, deterministic algor
 // Push events back to Blood `system.on_host`:
 Vein.tell("tunnel.state", "running\tne")
 Vein.tell("tunnel.stats", "1200\t4800\t12000\t48000\t5\t2")
-Vein.tell("tunnel.log", "23:11:02\tmacbook.tandem\tlan\t198.18.42.19:80")
 ```
 Note: `mobile/swift/*.swift` is compiled for iOS (and optionally macOS if tested on Mac), so guard UIKit/SafariServices/iOS-only code with `#if os(iOS)` where appropriate, and keep `NetworkExtension` guarded with `#if canImport(NetworkExtension)`.
 
@@ -75,16 +74,15 @@ All three layers MUST implement the exact same deterministic virtual IP mapping 
 ## 3. Shared Bridge & App Group Protocol
 Shared settings keys (via Vein `system.set_shared` / App Group `UserDefaults(suiteName: "group.dev.yee94.tandem.mobile")` / Android SharedPreferences):
 - `tandem.zone`: root domain suffix, e.g. `"tandem"`
-- `tandem.mode`: routing mode, `"split"` | `"direct"` | `"relay"`
 - `tandem.routes`: newline-separated TSV records: `<domain>\t<virtual_ip>\t<device_host>\t<target_port>\t<path>\t<peer_card>\t<kind>`. Machine routes preserve the requested TCP port. Alias routes select a configured loopback port. The native adapter forwards raw IPv4 TCP over authenticated `host-v1` streams.
-  - Example: `macbook.tandem\t198.18.42.19\tmacbook\t80\tlan`
+  - Machine routes use port `0`. The path field stays `unknown` until a connection has negotiated a path.
 - `tandem.account`: current account display / relay endpoint summary (no private keys in plain text)
 - `tandem.status`: `"stopped"` | `"starting"` | `"running"` | `"error:<msg>"`
 - `tandem.stats`: tab-separated `"<up_bps>\t<down_bps>\t<up_total>\t<down_total>\t<uptime_sec>\t<active_conns>"`
 
 Swift `Vein.answer(name)` actions called by Blood via `system.ask_swift`:
 - `"transport.config"`: the first line contains expiry in Unix seconds, authority URL and verified inbox digest separated by tabs. The remaining private configuration follows `native/td_mobile.h` and stays in memory. An empty payload revokes all channels. The VPN can renew a 45-second lease using a fresh signed inbox challenge only while the verified directory remains unchanged.
-- `"tunnel.start"`: payload = `"<zone>\t<mode>"`. Return `"ok:ne"` or `"ok:android"` only after the system tunnel starts. Unsupported hosts return an error.
+- `"tunnel.start"` takes `"<zone>\tsplit"`. Return `"ok:ne"` or `"ok:android"` only after the system tunnel starts. Unsupported hosts return an error.
 - `"tunnel.stop"`: payload = `""` -> stops tunnel; replies `"ok"`.
 - `"tunnel.status"`: payload = `""` -> replies `"<status>\t<backend>\t<uptime_sec>\t<up_bps>\t<down_bps>\t<up_total>\t<down_total>"`.
 - `"tunnel.sync"`: payload = routes TSV -> persists to App Group and notifies extension; replies `"ok:<count>"`.
@@ -93,7 +91,6 @@ Swift `Vein.answer(name)` actions called by Blood via `system.ask_swift`:
 Swift -> Blood push events via `Vein.tell(name, text)` (received by `system.on_host`):
 - `"tunnel.state"`: `"<status>\t<backend>"`
 - `"tunnel.stats"`: `"<up_bps>\t<down_bps>\t<up_total>\t<down_total>\t<uptime_sec>\t<active_conns>"`
-- `"tunnel.log"`: `"<timestamp>\t<domain>\t<path>\t<detail>"`
 
 ## 4. Visual & Animation Design Spec (Aligned with FlClash Mobile Screenshot + Tandem Ocean Blue)
 - **No purple** anywhere. Primary accent is Tandem Ocean Blue `#4C8DFF` (light mode `#2563EB`, dark mode `#4C8DFF`).
@@ -116,11 +113,10 @@ Swift -> Blood push events via `Vein.tell(name, text)` (received by `system.on_h
   - **Status Hero Card**:
     - Right-side large ocean-blue button (`88pt` diameter): morphs smoothly (`v.morph(0.42)`) between a circle (stopped, with Play triangle) and a 9-lobed Material 3 Cookie shape (running, with Pause bars), plus slow continuous gentle rotation when running (`vein.Drive { by: .Time, passes: 0 }` / `vein.Transform`) and spring press feedback.
     - Soft radial ocean-blue glow backdrop (`GlowBackdrop`) behind the button expanding when running.
-    - Left-side 10-lobed Cookie badge (`48pt`) displaying current root badge (e.g. `TD`), bold domain title (e.g. `*.tandem`), status/path pills (`分流 VPN` + `直连优` / `4 台在线`), and 2 bottom metadata cells (`运行时长 00:00:00` + `根域名 .tandem`).
+    - Show the root domain, trusted peer count, and uptime from native tunnel samples. Device count does not imply reachability.
   - **Network Speed Card**:
     - 2 side-by-side nested cards (`↑ 上传` and `↓ 下载`), bold large number + unit, cumulative total below, and smooth bottom-right sparkline curve + area gradient (`vein.Canvas`) updated live every second.
-  - **Routing Mode Card (`接入模式`)**:
-    - 3-segment ConnectedButtonGroup (`分流` / `直连` / `中继`) with spring transitions (`v.motion`) and haptics (`system.haptic(.Selection)`).
+  - Start a desktop session from a specific device in Devices. Domains supports copying machine names and opening configured service aliases.
   - **Floating NavigationDock**:
     - 4 tabs: `仪表盘` / `设备` / `域名` / `工具`.
     - Active tab has pill highlight with `v.shared_element("dock-pill")` spring glide + ocean blue filled icon & label.
