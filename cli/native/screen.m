@@ -1,7 +1,9 @@
 // One authenticated link per process. Only the main thread touches AppKit.
 #import "capture.m"
+#import "screen_caret.h"
 #import <stdatomic.h>
 #import <sys/file.h>
+#import <IOKit/hidsystem/IOLLEvent.h>
 
 static uint32_t role;
 static void *capture;
@@ -25,10 +27,10 @@ static uint8_t quality;
 static BOOL folded, zoomed;
 static NSView *capsule;
 static NSButton *health, *clipboardButton, *wakeButton;
-static NSTextField *editor;
 static double sampleStart, lastFrame;
 static NSUInteger sampleBytes, sampleFrames;
 static NSString *codec;
+static atomic_uint_fast64_t hostCaret;
 
 static inline const TandemRdStrings *td_strings(void) {
     return strings ? strings : tandem_rd_strings(TD_LOCALE_EN);
@@ -75,11 +77,17 @@ static void frame(uint8_t type, const uint8_t *data, size_t len) {
             [video removeAllObjects];
         }
         NSMutableData *item = [NSMutableData dataWithBytes:&type length:1];
+        uint64_t caret=atomic_load(&hostCaret);
         if (type == 1 && len+sizeof jpegExtension <= TANDEM_RD_MAX_JPEG_BYTES) {
             [item appendBytes:data length:2]; [item appendBytes:jpegExtension length:sizeof jpegExtension];
             if (len+sizeof jpegExtension+sizeof cursorExtension <= TANDEM_RD_MAX_JPEG_BYTES)
                 [item appendBytes:cursorExtension length:sizeof cursorExtension];
             [item appendBytes:data+2 length:len-2];
+        } else if (type==2 && len>=16 && len+TD_CARET_LINE_SIZE<=TANDEM_RD_MAX_VIDEO_FRAME_BYTES && caret) {
+            uint8_t sei[TD_CARET_LINE_SIZE];
+            td_write_caret_line(sei,(uint32_t)caret,caret>>32);
+            [item appendBytes:data length:16]; [item appendBytes:sei length:sizeof sei];
+            [item appendBytes:data+16 length:len-16];
         } else [item appendBytes:data length:len];
         if (type == 2) {
             ((uint8_t *)item.mutableBytes)[6] = 1;
@@ -109,7 +117,10 @@ static void onJPEGRect(void *ctx, uint16_t x, uint16_t y, uint16_t w, uint16_t h
         [video addObject:item];
     }
 }
-static void onEnd(void *ctx, const char *code) { ended = true; }
+static void onEnd(void *ctx, const char *code) {
+    NSLog(@"Tandem: desktop session ended (%s)",code);
+    ended = true;
+}
 static void onReady(void *ctx, uint32_t w, uint32_t h, uint32_t lw, uint32_t lh, double scale, uint8_t codec, uint8_t virt) {
     if (!virt) ended = true;
     else { codecReady = codec; ready = true; }
@@ -126,29 +137,69 @@ static void sendSize(void) {
 
 static uint8_t flags(NSEvent *e) { return (e.modifierFlags >> 17 & 15) | ((e.modifierFlags & NSEventModifierFlagCapsLock) ? 16 : 0); }
 
-@interface TDCanvas : NSView <NSWindowDelegate,NSTextFieldDelegate> {
+// A window can regain focus halfway through a modifier chord. The first
+// flagsChanged event may be a release, including when both sides were held.
+static const struct { uint8_t mask; NSUInteger side, pair; } modifierKeys[] = {
+    {8,NX_DEVICERCMDKEYMASK,NX_DEVICELCMDKEYMASK|NX_DEVICERCMDKEYMASK},
+    {8,NX_DEVICELCMDKEYMASK,NX_DEVICELCMDKEYMASK|NX_DEVICERCMDKEYMASK},
+    {1,NX_DEVICELSHIFTKEYMASK,NX_DEVICELSHIFTKEYMASK|NX_DEVICERSHIFTKEYMASK},
+    {16,0,0},
+    {4,NX_DEVICELALTKEYMASK,NX_DEVICELALTKEYMASK|NX_DEVICERALTKEYMASK},
+    {2,NX_DEVICELCTLKEYMASK,NX_DEVICELCTLKEYMASK|NX_DEVICERCTLKEYMASK},
+    {1,NX_DEVICERSHIFTKEYMASK,NX_DEVICELSHIFTKEYMASK|NX_DEVICERSHIFTKEYMASK},
+    {4,NX_DEVICERALTKEYMASK,NX_DEVICELALTKEYMASK|NX_DEVICERALTKEYMASK},
+    {2,NX_DEVICERCTLKEYMASK,NX_DEVICELCTLKEYMASK|NX_DEVICERCTLKEYMASK},
+};
+
+@interface TDMarkedText : NSTextView
+- (void)cancelComposition;
+@end
+@interface TDCanvas : NSView <NSWindowDelegate> {
     unsigned pressed;
     BOOL keys[128];
     NSPoint lastPoint[3];
+    NSPoint clickAnchor, caretAnchor, compositionAnchor;
+    CGFloat caretHeight, compositionHeight;
+    double caretSeen;
+    BOOL anchored;
+    BOOL hasClick, hasCaret;
 }
+@property(nonatomic,strong) TDMarkedText *input;
+- (void)key:(NSEvent *)event down:(BOOL)down;
+- (void)anchorComposition;
+- (NSRect)compositionRect;
+- (void)positionComposition;
 @end
-@implementation TDCanvas
+#import "screen_ime.m"
 - (BOOL)acceptsFirstResponder { return YES; }
 - (BOOL)acceptsFirstMouse:(NSEvent *)event { return YES; }
 - (BOOL)mouseDownCanMoveWindow { return NO; }
 - (void)windowWillClose:(NSNotification *)n { ended = true; }
 - (void)releaseInput {
+    [self.input cancelComposition];
+    hasCaret=hasClick=NO;
     pressed = 0;
     memset(keys,0,sizeof keys);
     enqueue((uint8_t[]){15},1);
 }
 - (void)windowDidResignKey:(NSNotification *)n { [self releaseInput]; }
+- (void)windowDidBecomeKey:(NSNotification *)n {
+    if (window.firstResponder!=self.input) [window makeFirstResponder:self.input];
+}
 - (void)windowDidResize:(NSNotification *)n { resizeDue = CACurrentMediaTime()+0.24; }
 - (void)windowDidChangeBackingProperties:(NSNotification *)n { [self windowDidResize:n]; }
 - (void)windowDidDeminiaturize:(NSNotification *)n { enqueue((uint8_t[]){17},1); }
 - (void)key:(NSEvent *)e down:(BOOL)down {
     if (!picture.width || e.keyCode >= 128) return;
     uint8_t code = e.keyCode, mods = flags(e);
+    if (e.type == NSEventTypeKeyDown) {
+        for (uint8_t k=54; k<=62; ++k) {
+            if (keys[k] && !(mods & modifierKeys[k-54].mask)) {
+                keys[k] = NO;
+                enqueue((uint8_t[]){12,0,k,mods,0},5);
+            }
+        }
+    }
     BOOL repeat = e.type == NSEventTypeKeyDown && e.isARepeat;
     if (!down && !keys[code]) return;
     if (extended && down && (mods & ~1)==8 && (code==7 || code==8 || code==9)) {
@@ -164,13 +215,17 @@ static uint8_t flags(NSEvent *e) { return (e.modifierFlags >> 17 & 15) | ((e.mod
     enqueue((uint8_t[]){12,down,code,mods,repeat},5);
 }
 - (void)flagsChanged:(NSEvent *)e {
-    if (e.keyCode>=54 && e.keyCode<=62) [self key:e down:!keys[e.keyCode]];
+    if (e.keyCode<54 || e.keyCode>62) return;
+    NSUInteger i = e.keyCode-54;
+    BOOL down = (flags(e) & modifierKeys[i].mask) != 0;
+    if (e.modifierFlags & modifierKeys[i].pair) down = (e.modifierFlags & modifierKeys[i].side) != 0;
+    if (down != keys[e.keyCode]) [self key:e down:down];
 }
 - (BOOL)performKeyEquivalent:(NSEvent *)e {
-    if (window.firstResponder!=self || !picture.width || !(e.modifierFlags & NSEventModifierFlagCommand)) return NO;
+    if (window.firstResponder!=self.input || !picture.width || !(e.modifierFlags & NSEventModifierFlagCommand)) return NO;
     [self key:e down:YES]; return YES;
 }
-- (void)keyDown:(NSEvent *)e { [self key:e down:YES]; }
+- (void)keyDown:(NSEvent *)e { [self.input keyDown:e]; }
 - (void)keyUp:(NSEvent *)e { [self key:e down:NO]; }
 - (void)point:(NSEvent *)e action:(uint8_t)action {
     if (!picture.width || !picture.height) return;
@@ -196,7 +251,11 @@ static uint8_t flags(NSEvent *e) { return (e.modifierFlags >> 17 & 15) | ((e.mod
     }
     if (action==1) {
         if (pressed & mask) return;
-        [window makeFirstResponder:self]; editor.hidden = YES;
+        [self.input cancelComposition];
+        [window makeFirstResponder:self.input];
+        hasClick = YES; hasCaret = NO;
+        clickAnchor = NSMakePoint((p.x-NSMinX(r))/r.size.width,(NSMaxY(r)-p.y)/r.size.height);
+        [self positionComposition];
         pressed |= mask;
     }
     if (action==1 || drag) lastPoint[button]=p;
@@ -240,28 +299,15 @@ static uint8_t flags(NSEvent *e) { return (e.modifierFlags >> 17 & 15) | ((e.mod
         view.frame=NSMakeRect((width-size.width)/2,top,size.width,size.height);
         top-=2;
     }
-    editor.frame = NSMakeRect(NSMidX(self.bounds)-190,24,380,30);
+    [self positionComposition];
 }
 - (void)fold {
     const TandemRdStrings *s = td_strings();
     for (NSView *b in bar.subviews) {
-        if (b.tag>=0) b.hidden = folded || (!picture.width && (b.tag==2 || b.tag==3 || b.tag==4 || b.tag==8));
+        if (b.tag>=0) b.hidden = folded || (!picture.width && (b.tag==2 || b.tag==3 || b.tag==4));
     }
     health.toolTip = td_ns(folded ? s->expand_bar : s->connection_status);
     self.needsLayout = YES;
-}
-- (void)submit:(NSTextField *)field {
-    NSData *text = [field.stringValue dataUsingEncoding:NSUTF8StringEncoding];
-    if (text.length>65536) { NSBeep(); return; }
-    if (text.length) {
-        NSMutableData *msg = [NSMutableData dataWithBytes:(uint8_t[]){14} length:1];
-        [msg appendData:text]; enqueue(msg.bytes,msg.length);
-    }
-    field.stringValue = @""; field.hidden = YES; [window makeFirstResponder:self];
-}
-- (BOOL)control:(NSControl *)control textView:(NSTextView *)view doCommandBySelector:(SEL)command {
-    if (command!=@selector(cancelOperation:)) return NO;
-    editor.stringValue=@""; [self submit:editor]; return YES;
 }
 - (void)action:(NSButton *)button {
     const TandemRdStrings *s = td_strings();
@@ -304,12 +350,8 @@ static uint8_t flags(NSEvent *e) { return (e.modifierFlags >> 17 & 15) | ((e.mod
         case 5: ended = true; break;
         case 6: [window miniaturize:nil]; break;
         case 7: enqueue((uint8_t[]){extended ? 19 : 17},1); break;
-        case 8:
-            [self releaseInput]; editor.hidden = !editor.hidden;
-            if (!editor.hidden) { [window makeFirstResponder:editor]; return; }
-            break;
     }
-    [window makeFirstResponder:self];
+    [window makeFirstResponder:self.input];
 }
 @end
 
@@ -371,6 +413,8 @@ static void viewer(NSString *host) {
     surface = [[TandemRdSurfaceView alloc] initWithFrame:rect];
     surface.autoresizingMask = NSViewWidthSizable|NSViewHeightSizable;
     [canvas addSubview:surface];
+    canvas.input=[[TDMarkedText alloc] initWithFrame:NSMakeRect(0,0,80,26)];
+    [canvas addSubview:canvas.input];
     connecting = [NSTextField labelWithString:[NSString stringWithFormat:td_ns(s->waiting_fmt),host]];
     connecting.textColor = NSColor.whiteColor;
     connecting.alignment = NSTextAlignmentCenter;
@@ -402,18 +446,14 @@ static void viewer(NSString *host) {
     tool(2,nil,td_ns(s->quality_auto_tip));
     tool(3,@"viewfinder",td_ns(s->zoom_native_tip));
     wakeButton=tool(7,@"sun.max",td_ns(s->refresh_screen));
-    tool(8,@"keyboard",td_ns(s->type_text));
     clipboardButton=tool(4,@"clipboard",td_ns(s->toolbar_paste));
     tool(1,@"arrow.up.left.and.arrow.down.right",td_ns(s->toggle_fullscreen));
     tool(6,@"minus",td_ns(s->minimize));
     tool(5,@"xmark",td_ns(s->disconnect));
-    editor = [NSTextField new]; editor.hidden=YES; editor.delegate=canvas;
-    editor.target=canvas; editor.action=@selector(submit:); [editor.cell setSendsActionOnEndEditing:NO];
-    editor.placeholderString=td_ns(s->text_input_placeholder);
-    editor.bezelStyle=NSTextFieldRoundedBezel; [canvas addSubview:editor];
     folded = [NSUserDefaults.standardUserDefaults boolForKey:@"TandemScreenFolded"];
     [canvas fold];
-    [window center]; [window makeKeyAndOrderFront:nil]; [window makeFirstResponder:canvas];
+    window.initialFirstResponder=canvas.input;
+    [window center]; [window makeKeyAndOrderFront:nil]; [window makeFirstResponder:canvas.input];
     [NSApp activateIgnoringOtherApps:YES];
     sendSize();
 }
@@ -511,17 +551,32 @@ static void updateStatus(void) {
     sampleStart=now; sampleFrames=sampleBytes=0;
 }
 
+// Only the focused canvas routes input to the remote desktop.
+static BOOL dispatchCanvasKey(NSEvent *e) {
+    if (role!=4 || e.window!=window || !picture.width) return NO;
+    TDCanvas *canvas=(TDCanvas *)window.contentView;
+    if (window.firstResponder!=canvas.input) return NO;
+    switch (e.type) {
+        case NSEventTypeKeyDown: [canvas.input keyDown:e]; return YES;
+        case NSEventTypeKeyUp: [canvas.input keyUp:e]; return YES;
+        case NSEventTypeFlagsChanged: [canvas.input flagsChanged:e]; return YES;
+        default: return NO;
+    }
+}
+
 int32_t td_screen_pump(void) {
     @autoreleasepool {
         for (int i=0;i<64;i++) {
             NSEvent *e = [NSApp nextEventMatchingMask:NSEventMaskAny untilDate:NSDate.distantPast inMode:NSDefaultRunLoopMode dequeue:YES];
             if (!e) break;
-            if (role==4 && e.type==NSEventTypeKeyUp && e.window==window && window.firstResponder==window.contentView) [window.contentView keyUp:e];
-            else [NSApp sendEvent:e];
+            if (!dispatchCanvasKey(e)) [NSApp sendEvent:e];
         }
         [NSApp updateWindows];
         if (ended) return 0;
-        if (role==4) updateStatus(); else pollCopy();
+        if (role==4) updateStatus(); else {
+            pollCopy();
+            if (streaming && capture) [(__bridge TandemRemoteDesktopSession *)capture sampleCaret:&hostCaret];
+        }
         if (resizeDue && CACurrentMediaTime() >= resizeDue) sendSize();
         if (atomic_exchange(&ready,false) && !streaming) {
             streaming = YES;
@@ -574,6 +629,7 @@ int32_t td_screen_apply(const uint8_t *b,size_t n) {
         }
         if (role == 4) {
             if (b[0] == 1) {
+                [(TDCanvas *)window.contentView updateCaret:0 height:0];
                 CGSize sz = CGSizeZero;
                 if (![surface pushJpegFullBytes:b+1 length:n-1 outSize:&sz]) return 0;
                 picture = sz;
@@ -601,7 +657,15 @@ int32_t td_screen_apply(const uint8_t *b,size_t n) {
             picture = CGSizeMake(OSReadBigInt16(b,7),OSReadBigInt16(b,9));
             if (!picture.width || !picture.height) return 0;
             noteFrame(b,n);
-            [surface pushH264AnnexB:[NSData dataWithBytes:b+17 length:n-17] width:picture.width height:picture.height isKeyframe:b[5]&1];
+            uint32_t point;
+            uint16_t height;
+            size_t start=17+td_parse_caret(b+17,n-17,&point,&height);
+            [(TDCanvas *)window.contentView updateCaret:point height:height];
+            [surface pushH264AnnexB:[NSData dataWithBytes:b+start length:n-start] width:picture.width height:picture.height isKeyframe:b[5]&1];
+            return 1;
+        }
+        if (b[0] == 26 && n == 2 && capture) {
+            [(__bridge TandemRemoteDesktopSession *)capture setRelayVideo:b[1] != 0];
             return 1;
         }
         if (b[0] == 24) {

@@ -5,6 +5,8 @@
 
 #include "win32_screen_internal.h"
 #include "locale_win32.h"
+#include "screen_caret.h"
+#include <imm.h>
 #include <windowsx.h>
 #include <dwmapi.h>
 #include <wincodec.h>
@@ -45,14 +47,10 @@ static const GUID TD_GUID_WICPixelFormat32bppBGRA = {
 #define IDC_TD_QUALITY         1001
 #define IDC_TD_ZOOM            1002
 #define IDC_TD_REFRESH         1003
-#define IDC_TD_TEXT            1004
 #define IDC_TD_CLIPBOARD       1005
 #define IDC_TD_FULLSCREEN      1006
 #define IDC_TD_DISCONNECT      1007
 #define IDC_TD_STOP_SHARE      1010
-#define IDC_TD_TEXT_EDIT       1020
-#define IDC_TD_TEXT_SEND       1021
-#define IDC_TD_TEXT_CANCEL     1022
 
 // ---- Byte helpers ----
 
@@ -176,12 +174,9 @@ static HWND   g_canvas_hwnd = NULL;
 static HWND   g_btn_quality = NULL;
 static HWND   g_btn_zoom = NULL;
 static HWND   g_btn_refresh = NULL;
-static HWND   g_btn_text = NULL;
 static HWND   g_btn_clip = NULL;
 static HWND   g_btn_full = NULL;
 static HWND   g_btn_disc = NULL;
-static HWND   g_text_dlg = NULL;
-static HWND   g_text_edit = NULL;
 static TdWinVideoPipeline *g_video = NULL;
 static uint32_t g_pic_w = 0;
 static uint32_t g_pic_h = 0;
@@ -199,6 +194,9 @@ static size_t   g_sample_frames = 0;
 static const char *g_codec_name = "H.264";
 static unsigned g_mouse_pressed = 0;
 static uint8_t  g_viewer_keys[128];
+static uint32_t g_caret, g_click;
+static int g_composing;
+static WCHAR g_high_surrogate;
 static POINT    g_last_pt[3];
 
 // JPEG/tile canvas backing for viewer
@@ -910,6 +908,17 @@ static uint32_t td_bitrate_for_quality(uint8_t quality, uint32_t w, uint32_t h, 
     return (uint32_t)llround(br);
 }
 
+static uint32_t td_host_caret(void) {
+    GUITHREADINFO info = { .cbSize = sizeof(info) };
+    if (!GetGUIThreadInfo(0,&info) || !info.hwndCaret) return 0;
+    POINT p = { info.rcCaret.left, info.rcCaret.bottom };
+    if (!ClientToScreen(info.hwndCaret,&p)) return 0;
+    RECT r;
+    td_win_dxgi_active_rect(&r);
+    if (!PtInRect(&r,p)) return 0;
+    return ((uint32_t)MulDiv(p.x-r.left,65535,r.right-r.left)<<16) | (uint32_t)MulDiv(p.y-r.top,65535,r.bottom-r.top);
+}
+
 static void td_push_video_frame(const uint8_t *nal, size_t nlen, uint32_t w, uint32_t h, uint32_t flags) {
     if (!nal || nlen < 5u || 17u + nlen > TD_SCREEN_MAX_PACKET) {
         InterlockedExchange(&g_force_key, 1);
@@ -917,6 +926,8 @@ static void td_push_video_frame(const uint8_t *nal, size_t nlen, uint32_t w, uin
     }
     int is_key = (flags & 0x01u) != 0;
     int has_sps = (flags & 0x02u) != 0;
+    uint32_t caret = td_host_caret();
+    size_t prefix = caret && 17u+nlen+TD_CARET_SIZE<=TD_SCREEN_MAX_PACKET ? TD_CARET_SIZE : 0;
 
     EnterCriticalSection(&g_cs);
     if (g_video_q.count >= TD_MAX_VIDEO_ITEMS) {
@@ -930,7 +941,7 @@ static void td_push_video_frame(const uint8_t *nal, size_t nlen, uint32_t w, uin
         return;
     }
 
-    size_t total = 17u + nlen;
+    size_t total = 17u + prefix + nlen;
     uint8_t *pkt = (uint8_t *)malloc(total);
     if (!pkt) {
         LeaveCriticalSection(&g_cs);
@@ -954,7 +965,8 @@ static void td_push_video_frame(const uint8_t *nal, size_t nlen, uint32_t w, uin
     pkt[14] = (uint8_t)(seq & 0xFFu);
     pkt[15] = 1; // Cursor mode supported.
     pkt[16] = 0;
-    memcpy(pkt + 17, nal, nlen);
+    if (prefix) td_write_caret(pkt+17,caret);
+    memcpy(pkt + 17 + prefix, nal, nlen);
 
     g_waiting_key = 0;
     if (g_video_q.count == 0) {
@@ -1228,6 +1240,8 @@ static void td_viewer_send_size(void) {
 }
 
 static void td_viewer_release_input(void) {
+    g_composing = 0;
+    g_high_surrogate = 0;
     if (g_mouse_pressed) {
         ReleaseCapture();
         g_mouse_pressed = 0;
@@ -1246,10 +1260,10 @@ static void td_viewer_layout(void) {
     int bar_h = g_fullscreen ? 0 : TD_TOOLBAR_H;
 
     int show_bar = g_fullscreen ? SW_HIDE : SW_SHOW;
-    HWND btns[7] = { g_btn_quality, g_btn_zoom, g_btn_refresh, g_btn_text, g_btn_clip, g_btn_full, g_btn_disc };
-    int widths[7] = { 62, 62, 72, 66, 76, 72, 86 };
+    HWND btns[6] = { g_btn_quality, g_btn_zoom, g_btn_refresh, g_btn_clip, g_btn_full, g_btn_disc };
+    int widths[6] = { 62, 62, 72, 76, 72, 86 };
     int x = 8;
-    for (int i = 0; i < 7; i++) {
+    for (int i = 0; i < 6; i++) {
         if (!btns[i]) continue;
         ShowWindow(btns[i], show_bar);
         if (!g_fullscreen) {
@@ -1299,116 +1313,6 @@ static void td_viewer_toggle_fullscreen(void) {
     g_resize_due = td_now_sec() + 0.12;
 }
 
-static void td_viewer_send_text_from_edit(void) {
-    if (!g_text_edit) return;
-    int wlen = GetWindowTextLengthW(g_text_edit);
-    if (wlen > 0 && wlen <= 16384) {
-        WCHAR *wbuf = (WCHAR *)malloc((size_t)(wlen + 1) * sizeof(WCHAR));
-        if (wbuf) {
-            GetWindowTextW(g_text_edit, wbuf, wlen + 1);
-            int u8len = WideCharToMultiByte(CP_UTF8, 0, wbuf, wlen, NULL, 0, NULL, NULL);
-            if (u8len > 0 && u8len <= 65536) {
-                uint8_t *msg = (uint8_t *)malloc((size_t)u8len + 1u);
-                if (msg) {
-                    msg[0] = 14;
-                    WideCharToMultiByte(CP_UTF8, 0, wbuf, wlen, (char *)(msg + 1), u8len, NULL, NULL);
-                    td_enqueue_ctrl(msg, (size_t)u8len + 1u);
-                    free(msg);
-                }
-            }
-            free(wbuf);
-        }
-    }
-    if (g_text_dlg) {
-        DestroyWindow(g_text_dlg);
-        g_text_dlg = NULL;
-        g_text_edit = NULL;
-    }
-    if (g_canvas_hwnd) SetFocus(g_canvas_hwnd);
-}
-
-static LRESULT CALLBACK td_text_dlg_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
-    switch (msg) {
-        case WM_COMMAND:
-            if (LOWORD(wp) == IDC_TD_TEXT_SEND) {
-                td_viewer_send_text_from_edit();
-                return 0;
-            }
-            if (LOWORD(wp) == IDC_TD_TEXT_CANCEL) {
-                DestroyWindow(hwnd);
-                g_text_dlg = NULL;
-                g_text_edit = NULL;
-                if (g_canvas_hwnd) SetFocus(g_canvas_hwnd);
-                return 0;
-            }
-            break;
-        case WM_CLOSE:
-            DestroyWindow(hwnd);
-            g_text_dlg = NULL;
-            g_text_edit = NULL;
-            if (g_canvas_hwnd) SetFocus(g_canvas_hwnd);
-            return 0;
-        default:
-            break;
-    }
-    return DefWindowProcW(hwnd, msg, wp, lp);
-}
-
-static void td_viewer_open_text_dialog(void) {
-    if (g_text_dlg && IsWindow(g_text_dlg)) {
-        SetForegroundWindow(g_text_dlg);
-        if (g_text_edit) SetFocus(g_text_edit);
-        return;
-    }
-    td_viewer_release_input();
-    const TdWinStrings *s = g_strings ? g_strings : td_win_strings(TD_WLOC_EN);
-    WCHAR title_w[128], send_w[64], cancel_w[64];
-    td_utf8_to_wide(s->text_dialog_title, title_w, 128);
-    td_utf8_to_wide(s->text_dialog_send, send_w, 64);
-    td_utf8_to_wide(s->text_dialog_cancel, cancel_w, 64);
-
-    RECT pr = {0};
-    GetWindowRect(g_viewer_hwnd, &pr);
-    int dw = 420, dh = 128;
-    int dx = pr.left + ((pr.right - pr.left) - dw) / 2;
-    int dy = pr.top + ((pr.bottom - pr.top) - dh) / 2;
-
-    g_text_dlg = CreateWindowExW(
-        WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
-        L"TandemTextDlgWnd",
-        title_w,
-        WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_VISIBLE,
-        dx, dy, dw, dh,
-        g_viewer_hwnd, NULL, GetModuleHandleW(NULL), NULL
-    );
-    if (!g_text_dlg) return;
-
-    g_text_edit = CreateWindowExW(
-        WS_EX_CLIENTEDGE, L"EDIT", L"",
-        WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL,
-        12, 14, dw - 40, 26,
-        g_text_dlg, (HMENU)(intptr_t)IDC_TD_TEXT_EDIT, GetModuleHandleW(NULL), NULL
-    );
-    HWND b_send = CreateWindowExW(
-        0, L"BUTTON", send_w,
-        WS_CHILD | WS_VISIBLE | BS_DEFPUSHBUTTON,
-        dw - 190, 52, 80, 28,
-        g_text_dlg, (HMENU)(intptr_t)IDC_TD_TEXT_SEND, GetModuleHandleW(NULL), NULL
-    );
-    HWND b_cancel = CreateWindowExW(
-        0, L"BUTTON", cancel_w,
-        WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
-        dw - 102, 52, 80, 28,
-        g_text_dlg, (HMENU)(intptr_t)IDC_TD_TEXT_CANCEL, GetModuleHandleW(NULL), NULL
-    );
-    if (g_ui_font) {
-        if (g_text_edit) SendMessageW(g_text_edit, WM_SETFONT, (WPARAM)g_ui_font, TRUE);
-        if (b_send) SendMessageW(b_send, WM_SETFONT, (WPARAM)g_ui_font, TRUE);
-        if (b_cancel) SendMessageW(b_cancel, WM_SETFONT, (WPARAM)g_ui_font, TRUE);
-    }
-    if (g_text_edit) SetFocus(g_text_edit);
-}
-
 static void td_viewer_handle_pointer(HWND hwnd, uint8_t action, uint8_t button, int px, int py, int wheel_dx, int wheel_dy) {
     if (g_pic_w == 0 || g_pic_h == 0) return;
     RECT r = {0};
@@ -1456,6 +1360,7 @@ static void td_viewer_handle_pointer(HWND hwnd, uint8_t action, uint8_t button, 
 
     uint32_t ux = (uint32_t)llround(nx * 65535.0);
     uint32_t uy = (uint32_t)llround(ny * 65535.0);
+    if (action==1) { g_caret=0; g_click=(ux<<16)|uy; }
     uint8_t mods = td_current_mods();
     uint8_t b[12];
     if (action == 3) {
@@ -1515,8 +1420,44 @@ static void td_viewer_handle_key(WPARAM wp, LPARAM lp, int down) {
     td_enqueue_ctrl(b, sizeof(b));
 }
 
+static void td_position_ime(HWND hwnd) {
+    RECT r={0};
+    if (g_video) td_win_video_get_rect(g_video,&r);
+    if (IsRectEmpty(&r)) GetClientRect(hwnd,&r);
+    uint32_t p=g_caret ? g_caret : g_click;
+    POINT pt = { p ? r.left+MulDiv(p>>16,r.right-r.left,65535) : (r.left+r.right)/2,
+                 p ? r.top+MulDiv(p&65535,r.bottom-r.top,65535)+4 : r.bottom-48 };
+    HIMC ctx=ImmGetContext(hwnd);
+    if (!ctx) return;
+    COMPOSITIONFORM form={ .dwStyle=CFS_POINT, .ptCurrentPos=pt };
+    CANDIDATEFORM candidates={ .dwStyle=CFS_CANDIDATEPOS, .ptCurrentPos={pt.x,pt.y+20} };
+    ImmSetCompositionWindow(ctx,&form);
+    ImmSetCandidateWindow(ctx,&candidates);
+    ImmReleaseContext(hwnd,ctx);
+}
+
+static void td_commit_char(WCHAR c) {
+    if (IS_HIGH_SURROGATE(c)) { g_high_surrogate=c; return; }
+    WCHAR chars[2]={g_high_surrogate,c};
+    g_high_surrogate=0;
+    if (!g_pic_w || c<32 || c==127) return;
+    int count=IS_LOW_SURROGATE(c) ? 2 : 1;
+    uint8_t packet[5]={14};
+    int n=WideCharToMultiByte(CP_UTF8,WC_ERR_INVALID_CHARS,chars+2-count,count,(char *)packet+1,4,NULL,NULL);
+    if (n>0) td_enqueue_ctrl(packet,n+1);
+}
+
 static LRESULT CALLBACK td_canvas_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
+        case WM_IME_STARTCOMPOSITION:
+            g_composing=1; td_position_ime(hwnd); break;
+        case WM_IME_ENDCOMPOSITION:
+            g_composing=0; break;
+        case WM_IME_CHAR:
+            td_commit_char((WCHAR)wp); return 0;
+        case WM_CHAR:
+            if (wp!=L' ' && !(td_current_mods()&14)) td_commit_char((WCHAR)wp);
+            return 0;
         case WM_ERASEBKGND:
             return 1;
         case WM_PAINT: {
@@ -1584,6 +1525,9 @@ static LRESULT CALLBACK td_canvas_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
             return 0;
         }
         case WM_KEYDOWN:
+            if (wp==VK_PROCESSKEY || g_composing) return DefWindowProcW(hwnd,msg,wp,lp);
+            if (!(td_current_mods()&14) && wp!=VK_SPACE && (MapVirtualKeyW((UINT)wp,MAPVK_VK_TO_CHAR)&0x7fffffff)>=32) return 0;
+            // fall through
         case WM_SYSKEYDOWN:
             td_viewer_handle_key(wp, lp, 1);
             return 0;
@@ -1637,7 +1581,7 @@ static LRESULT CALLBACK td_viewer_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
         case WM_ACTIVATE:
             if (LOWORD(wp) == WA_INACTIVE) {
                 td_viewer_release_input();
-            } else if (g_canvas_hwnd && (!g_text_dlg || !IsWindow(g_text_dlg))) {
+            } else if (g_canvas_hwnd) {
                 SetFocus(g_canvas_hwnd);
             }
             return 0;
@@ -1663,9 +1607,6 @@ static LRESULT CALLBACK td_viewer_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
                     td_enqueue_ctrl(b, 1);
                     break;
                 }
-                case IDC_TD_TEXT:
-                    td_viewer_open_text_dialog();
-                    return 0;
                 case IDC_TD_CLIPBOARD:
                     if (g_extended) {
                         g_requested_until = 0.0;
@@ -1742,11 +1683,6 @@ static void td_register_classes(void) {
     wc.lpszClassName = L"TandemHostBarWnd";
     RegisterClassExW(&wc);
 
-    wc.lpfnWndProc = td_text_dlg_proc;
-    wc.lpszClassName = L"TandemTextDlgWnd";
-    wc.hbrBackground = (HBRUSH)(COLOR_WINDOW + 1);
-    RegisterClassExW(&wc);
-
     g_classes_registered = 1;
 }
 
@@ -1783,19 +1719,19 @@ static int td_create_viewer_window(void) {
     DwmSetWindowAttribute(g_viewer_hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark, sizeof(dark));
 
     WCHAR btxt[64];
-    const char *labels[7] = {
-        s->quality_auto, s->zoom_fit, s->refresh_btn, s->type_text_btn,
+    const char *labels[6] = {
+        s->quality_auto, s->zoom_fit, s->refresh_btn,
         s->clipboard_btn, s->fullscreen_btn, s->disconnect_btn
     };
-    int ids[7] = {
-        IDC_TD_QUALITY, IDC_TD_ZOOM, IDC_TD_REFRESH, IDC_TD_TEXT,
+    int ids[6] = {
+        IDC_TD_QUALITY, IDC_TD_ZOOM, IDC_TD_REFRESH,
         IDC_TD_CLIPBOARD, IDC_TD_FULLSCREEN, IDC_TD_DISCONNECT
     };
-    HWND *ptrs[7] = {
-        &g_btn_quality, &g_btn_zoom, &g_btn_refresh, &g_btn_text,
+    HWND *ptrs[6] = {
+        &g_btn_quality, &g_btn_zoom, &g_btn_refresh,
         &g_btn_clip, &g_btn_full, &g_btn_disc
     };
-    for (int i = 0; i < 7; i++) {
+    for (int i = 0; i < 6; i++) {
         td_utf8_to_wide(labels[i], btxt, 64);
         HWND b = CreateWindowExW(
             0, L"BUTTON", btxt,
@@ -1970,6 +1906,7 @@ int32_t td_screen_open(uint32_t mode, const uint8_t *name, size_t len) {
     g_sample_bytes = 0;
     g_sample_frames = 0;
     g_mouse_pressed = 0;
+    g_click=g_caret=0;
     memset(g_viewer_keys, 0, sizeof(g_viewer_keys));
     g_requested_until = 0.0;
     g_has_remote_rev = 0;
@@ -2017,19 +1954,6 @@ int32_t td_screen_pump(void) {
         if (msg.message == WM_QUIT) {
             InterlockedExchange(&g_ended, 1);
             break;
-        }
-        if (g_text_dlg && IsWindow(g_text_dlg) && (msg.hwnd == g_text_dlg || IsChild(g_text_dlg, msg.hwnd))) {
-            if (msg.message == WM_KEYDOWN && msg.wParam == VK_RETURN) {
-                td_viewer_send_text_from_edit();
-                continue;
-            }
-            if (msg.message == WM_KEYDOWN && msg.wParam == VK_ESCAPE) {
-                DestroyWindow(g_text_dlg);
-                g_text_dlg = NULL;
-                g_text_edit = NULL;
-                if (g_canvas_hwnd) SetFocus(g_canvas_hwnd);
-                continue;
-            }
         }
         TranslateMessage(&msg);
         DispatchMessageW(&msg);
@@ -2115,12 +2039,15 @@ int32_t td_screen_apply(const uint8_t *b, size_t n) {
             g_pic_h = h;
             td_viewer_note_frame(b, n);
             if (g_video && g_canvas_hwnd) {
-                td_win_video_decode_h264(g_video, g_canvas_hwnd, w, h, (b[5] & 1u) != 0 ? 1 : 0, b + 17, n - 17u);
+                uint16_t height;
+                size_t start=17u+td_parse_caret(b+17,n-17,&g_caret,&height);
+                td_win_video_decode_h264(g_video, g_canvas_hwnd, w, h, (b[5] & 1u) != 0 ? 1 : 0, b + start, n - start);
             }
             if (first && g_canvas_hwnd) InvalidateRect(g_canvas_hwnd, NULL, FALSE);
             return 1;
         }
         if (b[0] == 1u) {
+            g_caret=0;
             uint8_t *bgra = NULL;
             uint32_t w = 0, h = 0;
             if (!td_wic_decode_to_bgra(b + 1, n - 1u, &bgra, &w, &h) || !bgra) return 0;
@@ -2276,11 +2203,6 @@ void td_screen_close(void) {
         g_host_mutex = NULL;
     }
 
-    if (g_text_dlg) {
-        DestroyWindow(g_text_dlg);
-        g_text_dlg = NULL;
-        g_text_edit = NULL;
-    }
     if (g_video) {
         td_win_video_destroy(g_video);
         g_video = NULL;
@@ -2289,7 +2211,7 @@ void td_screen_close(void) {
         DestroyWindow(g_viewer_hwnd);
         g_viewer_hwnd = NULL;
         g_canvas_hwnd = NULL;
-        g_btn_quality = g_btn_zoom = g_btn_refresh = g_btn_text = g_btn_clip = g_btn_full = g_btn_disc = NULL;
+        g_btn_quality = g_btn_zoom = g_btn_refresh = g_btn_clip = g_btn_full = g_btn_disc = NULL;
     }
     if (g_ui_font) {
         DeleteObject(g_ui_font);

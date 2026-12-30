@@ -150,16 +150,28 @@ priv fn multiplex(fd: std.os.Fd, server: std.sys.SocketAddr, listener: std.os.Fd
     defer std.sync.Channel.release(move queue)
     let verified = std.sync.Atomic.new(std.perf.now_ns())
     defer { let _ = std.sync.Atomic.into_inner(move verified) }
+    let probes = ScreenProbes {}
+    defer dispose_screen_probes(move probes)
     scope {
         let worker = fork { maintain_link(s, sk, queue, verified) }
-        let result = try pump_link(fd, server, listener, s, mut l, attached, queue, verified)
+        let result = if s.screen != 0 && s.sending {
+            let tx = l.tx.clone()
+            let rx = l.rx.clone()
+            let dialer = fork { probe_screen_routes(probes, tx, rx) }
+            let outcome = try pump_link(fd, server, listener, s, mut l, attached, queue, verified, probes)
+            probes.requests.close()
+            std.tasks.Task.join_ok(move dialer)
+            Sodium.clear(mut tx)
+            Sodium.clear(mut rx)
+            outcome
+        } else { try pump_link(fd, server, listener, s, mut l, attached, queue, verified, probes) }
         queue.close()
         std.tasks.Task.join_ok(move worker)
         result?
     }
 }
 
-priv fn pump_link(fd: std.os.Fd, server: std.sys.SocketAddr, listener: std.os.Fd, s: PeerSession, mut l: Link, attached: bool, queue: std.sync.Channel<LinkSample>, verified: std.sync.Atomic<u64>) needs { Interfaces, Screen, Windows, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, Sodium } fails { std.sys.IoError } {
+priv fn pump_link(fd: std.os.Fd, server: std.sys.SocketAddr, listener: std.os.Fd, s: PeerSession, mut l: Link, attached: bool, queue: std.sync.Channel<LinkSample>, verified: std.sync.Atomic<u64>, retries: ScreenProbes) needs { Interfaces, Screen, Windows, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, Sodium } fails { std.sys.IoError } {
     let udp: Option<std.os.Fd> = .None
     defer { if move udp is .Some(sock) { std.sys.Net.close_quiet(move sock) } }
     let udp_started = false
@@ -201,7 +213,10 @@ priv fn pump_link(fd: std.os.Fd, server: std.sys.SocketAddr, listener: std.os.Fd
             local_count = lan_offer(fd,mut l,mut listeners,mut offers)?
             advertised = now
         }
-        if (!l.lan_active || l.ipv6) && s.sending && !l.lan_candidates.is_empty() { next_ipv6 = lan_connect(mut l,mut lan) }
+        if (!l.lan_active || l.ipv6) && s.sending {
+            if ready && s.screen != 0 { next_ipv6 = screen_route_tick(retries,mut l,mut lan) }
+            else if !l.lan_candidates.is_empty() { next_ipv6 = lan_connect(mut l,mut lan) }
+        }
         if lan.len_linear() > (if l.lan_active { 1u64 } else { 0u64 }) {
             if l.lan_active { close_at(mut lan,0) }
             if !l.window.pending.is_empty() { fallback(mut l,fd)? }
@@ -265,7 +280,7 @@ priv fn pump_link(fd: std.os.Fd, server: std.sys.SocketAddr, listener: std.os.Fd
             }
         }
         events.clear()
-        let _ = std.sys.Poll.wait(mut poll, mut events, .Some(if screen.shard != 0 { 1000000 } else if s.screen != 0 { 6000000 } else if l.window.pending.is_empty() { 150000000 } else { 20000000 }))?
+        let _ = std.sys.Poll.wait(mut poll, mut events, .Some(if screen.shard != 0 || now < screen.typing_until { 1000000 } else if s.screen != 0 { 6000000 } else if l.window.pending.is_empty() { 150000000 } else { 20000000 }))?
         for event in events {
             let token = event.token.raw
             if token == 3 { return }
@@ -312,16 +327,22 @@ priv fn pump_link(fd: std.os.Fd, server: std.sys.SocketAddr, listener: std.os.Fd
                     continue
                 }
                 let lan_ack = token == 70 && l.plain[4] <= transport.RESET
+                if token == 1 && s.screen != 0 && !screen.viewer && screen.caps != 0 && l.plain[4] == transport.ACK {
+                    confirm_relay_video(mut screen.relay_video,l.realtime_seq,l.window.next,std.perf.now_ns())
+                }
+                let relay_ack = false
                 loop {
                     let .Some(item) = l.window.take() else { break }
                     if s.screen != 0 {
                         let first = !screen.received_frame
                         screen_receive(mut screen, item.body)?
+                        if screen.viewer && screen.offered != 0 && screen.inbox.size == 0 && !l.lan_active && l.direct.is_none() { relay_ack = true }
                         if first && screen.received_frame { std.sys.Stdio.write_out("screen\n")? }
                         l.measure.down += item.body.len()-9
                     } else { deliver(mut l, fd, udp, lan, s, mut rows, mut apps, item.body)? }
                 }
                 if lan_ack && l.lan_active && (try control(mut l,lan.view_linear()[0],transport.ACK,"")).is_err() { fallback(mut l,fd)? }
+                if relay_ack { control(mut l,fd,transport.ACK,"")? }
                 if ack is .Some(source) && udp is .Some(sock) {
                     let cursor = l.window.expected
                     let n = pack(mut l, transport.ACK, 0, cursor, "")?

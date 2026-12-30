@@ -112,7 +112,7 @@ fn open_logged_out_app(env: vein.Env) -> vein.Probe<State, Msg> needs { std.test
         }
     }
     if t.waiting("swift") {
-        t.answer("swift", 0, "0.5.0\t1")
+        t.answer("swift", 0, "0.5.1\t1")
     }
     // Drain secret.keep for newly generated device seed + silent update manifest check
     if t.waiting("secret.keep") { t.answer("secret.keep", 0, []) }
@@ -981,7 +981,7 @@ test "mobile updater SemVer, beta channel filtering, and manifest round-trip" {
 
 test "vein.Probe end-to-end mobile auto-update flow on iOS and Android" {
     let sha = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-    let beta_manifest = "0.5.1-beta.2\t5\tbeta\thttps://github.com/yee94/tandem/releases/download/mobile-beta-latest/Tandem-0.5.1-beta.2-android-arm64.apk\t$sha\thttps://testflight.apple.com/join/3tHM4kr7\tAndroid arm64 + iOS TestFlight beta"
+    let beta_manifest = "0.5.2-beta.2\t5\tbeta\thttps://github.com/yee94/tandem/releases/download/mobile-beta-latest/Tandem-0.5.2-beta.2-android-arm64.apk\t$sha\thttps://testflight.apple.com/join/3tHM4kr7\tAndroid arm64 + iOS TestFlight beta"
 
     let ios = open_logged_in_app(IOS_PHONE)
     assert ios.state().updater.channel == .Stable
@@ -1006,7 +1006,7 @@ test "vein.Probe end-to-end mobile auto-update flow on iOS and Android" {
     droid.scroll_to("page-tools", "update-card")
     droid.tap("upd-check-btn")
     assert droid.waiting("http")
-    let stable_manifest = "0.5.1\t20\tstable\thttps://github.com/yee94/tandem/releases/download/v0.5.1/Tandem-0.5.1-android-arm64.apk\t$sha\thttps://testflight.apple.com/join/3tHM4kr7"
+    let stable_manifest = "0.5.2\t20\tstable\thttps://github.com/yee94/tandem/releases/download/v0.5.2/Tandem-0.5.2-android-arm64.apk\t$sha\thttps://testflight.apple.com/join/3tHM4kr7"
     droid.answer("http", 0, make_http_reply(200, update_manifest_url(.Stable), stable_manifest).view_of())
     assert droid.state().updater.phase == .Available
     droid.tap("upd-apply-btn")

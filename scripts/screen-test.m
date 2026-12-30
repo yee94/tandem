@@ -12,6 +12,105 @@ static unsigned drainAcks(void);
 - (void)restorePhysicalDisplays {}
 @end
 
+static NSEvent *fixtureKey(NSEventType type, uint16_t code, NSString *text, NSEventModifierFlags mods, BOOL repeat) {
+    return [NSEvent keyEventWithType:type location:NSZeroPoint modifierFlags:mods timestamp:NSProcessInfo.processInfo.systemUptime windowNumber:window.windowNumber context:nil characters:text charactersIgnoringModifiers:text isARepeat:repeat keyCode:code];
+}
+
+static void testRemoteTyping(void) {
+    uint8_t b[16];
+    assert(window.firstResponder == ((TDCanvas *)window.contentView).input);
+    // Focus returned while Command was held. Its first event here is a release.
+    [window.contentView flagsChanged:fixtureKey(NSEventTypeFlagsChanged,55,@"",0,NO)];
+    if (td_screen_take(b,sizeof b)) assert(b[0]==12 && !b[1] && b[2]==55);
+    [window.contentView flagsChanged:fixtureKey(NSEventTypeFlagsChanged,55,@"",NSEventModifierFlagCommand,NO)];
+    assert(td_screen_take(b,sizeof b)==5 && b[1]==1 && b[2]==55 && b[3]==8);
+    // A missed modifier release is reconciled before the next ordinary key.
+    [window.contentView keyDown:fixtureKey(NSEventTypeKeyDown,49,@" ",0,NO)];
+    [window.contentView keyUp:fixtureKey(NSEventTypeKeyUp,49,@" ",0,NO)];
+    assert(td_screen_take(b,sizeof b)==5 && b[1]==0 && b[2]==55);
+    CGEventSourceRef source = CGEventSourceCreate(kCGEventSourceStatePrivate);
+    assert(tandem_rd_key_tap(0)==kCGHIDEventTap);
+    for (int down=1;down>=0;--down) {
+        assert(td_screen_take(b,sizeof b)==5 && b[1]==down && b[2]==49 && !b[3]);
+        assert(tandem_rd_key_tap(b[2])==kCGSessionEventTap);
+        CGEventRef ev = tandem_rd_keyboard_event(source,b[1],b[2],b[3],b[4]);
+        assert(ev && CGEventGetType(ev)==(down?kCGEventKeyDown:kCGEventKeyUp));
+        assert(CGEventGetIntegerValueField(ev,kCGKeyboardEventKeycode)==49 && !CGEventGetFlags(ev));
+        assert(CGEventGetIntegerValueField(ev,kCGEventSourceUserData)==TANDEM_RD_INJECTED_EVENT_TAG);
+        CFRelease(ev);
+    }
+    CFRelease(source);
+    for (int i=0;i<3;i++) {
+        uint8_t code = ((uint8_t[]){51,49,36})[i];
+        NSString *text = @[@"\x7f",@" ",@"\r"][i];
+        assert(dispatchCanvasKey(fixtureKey(NSEventTypeKeyDown,code,text,0,NO)));
+        if (code==49) assert(dispatchCanvasKey(fixtureKey(NSEventTypeKeyDown,code,text,0,YES)));
+        assert(dispatchCanvasKey(fixtureKey(NSEventTypeKeyUp,code,text,0,NO)));
+        assert(td_screen_take(b,sizeof b)==5 && !memcmp(b,(uint8_t[]){12,1,code,0,0},5));
+        if (code==49) {
+            assert(td_screen_take(b,sizeof b)==5 && !memcmp(b,(uint8_t[]){12,1,49,0,1},5));
+            assert(tandem_rd_key_tap(b[2])==kCGSessionEventTap);
+        }
+        assert(td_screen_take(b,sizeof b)==5 && !memcmp(b,(uint8_t[]){12,0,code,0,0},5));
+    }
+    TDCanvas *canvas=(TDCanvas *)window.contentView;
+    assert(canvas.input.inputContext);
+    assert([window makeFirstResponder:canvas]);
+    [canvas windowDidBecomeKey:[NSNotification notificationWithName:NSWindowDidBecomeKeyNotification object:window]];
+    assert(window.firstResponder==canvas.input);
+    NSRange none=NSMakeRange(NSNotFound,0);
+    [canvas.input setMarkedText:@"nihao" selectedRange:NSMakeRange(5,0) replacementRange:none];
+    assert(canvas.input.hasMarkedText && !queue.count);
+    [canvas.input insertText:@"你好" replacementRange:none];
+    assert(!canvas.input.hasMarkedText && td_screen_take(b,sizeof b)==7 && b[0]==14 && !memcmp(b+1,"你好",6));
+    assert(dispatchCanvasKey(fixtureKey(NSEventTypeKeyUp,49,@" ",0,NO)) && !queue.count);
+    for (int i=0;i<3;i++) {
+        [canvas.input setMarkedText:@"ni" selectedRange:NSMakeRange(2,0) replacementRange:none];
+        [canvas.input setMarkedText:@"nihao" selectedRange:NSMakeRange(5,0) replacementRange:none];
+        assert(canvas.input.hasMarkedText && [canvas.input.string isEqualToString:@"nihao"] && !queue.count);
+        [canvas.input insertText:@"你好" replacementRange:none];
+        assert(!canvas.input.string.length && td_screen_take(b,sizeof b)==7 && !memcmp(b+1,"你好",6) && !queue.count);
+    }
+    [canvas.input setMarkedText:@"ni" selectedRange:NSMakeRange(2,0) replacementRange:none];
+    [canvas releaseInput];
+    assert(!canvas.input.hasMarkedText && td_screen_take(b,sizeof b)==1 && b[0]==15 && !queue.count);
+    uint8_t sei[TD_CARET_LINE_SIZE+5]={0};
+    uint32_t point;
+    uint16_t height;
+    td_write_caret(sei,0x40008000);
+    assert(!td_parse_caret(sei,TD_CARET_SIZE,&point,&height));
+    assert(td_parse_caret(sei,sizeof sei,&point,&height)==TD_CARET_SIZE && point==0x40008000 && !height);
+    [canvas updateCaret:point height:height];
+    NSRect frame=AVMakeRectWithAspectRatioInsideRect(picture,canvas.bounds);
+    [canvas.input setMarkedText:@"zhe" selectedRange:NSMakeRange(3,0) replacementRange:none];
+    NSRect initial=canvas.compositionRect;
+    assert(fabs(NSMinX(initial)-NSMinX(frame)-NSWidth(frame)/4)<5);
+    assert(fabs(NSMidY(initial)-NSMidY(frame)-9)<2);
+    [canvas updateCaret:0 height:0];
+    TDMarkedText *overlay=nil;
+    for (NSView *view in canvas.subviews) if ([view isKindOfClass:TDMarkedText.class]) overlay=(TDMarkedText *)view;
+    assert(overlay && overlay==window.firstResponder && ![overlay hitTest:NSZeroPoint]);
+    [canvas.input setMarkedText:@"" selectedRange:NSMakeRange(0,0) replacementRange:none];
+    assert(!canvas.input.hasMarkedText && !overlay.string.length);
+    [canvas.input setMarkedText:@"zhe'y" selectedRange:NSMakeRange(5,0) replacementRange:none];
+    assert([overlay.string isEqualToString:@"zhe'y"] && !overlay.hidden);
+    assert(NSMinX(canvas.compositionRect)==NSMinX(initial) && NSMidY(canvas.compositionRect)==NSMidY(initial));
+    td_write_caret_line(sei,0xc0004000,2048);
+    assert(td_parse_caret(sei,sizeof sei,&point,&height)==TD_CARET_LINE_SIZE && point==0xc0004000 && height==2048);
+    [canvas updateCaret:point height:height];
+    assert(NSMinX(canvas.compositionRect)==NSMinX(initial));
+    NSSize original=canvas.bounds.size;
+    [canvas setBoundsSize:NSMakeSize(original.width*0.75,original.height*0.75)];
+    assert(fabs(NSMidY(canvas.compositionRect)-NSMidY(initial)*0.75)<1);
+    [canvas setBoundsSize:original];
+    [canvas.input cancelComposition];
+    assert(!overlay.string.length && !overlay.layer.backgroundColor);
+    assert(NSMinX(canvas.compositionRect)>NSMidX(frame));
+    assert(fabs(NSMidY(canvas.compositionRect)-(NSMaxY(frame)-NSHeight(frame)*(0.25-1.0/64)))<1);
+    [canvas releaseInput];
+    assert(td_screen_take(b,sizeof b)==1 && b[0]==15);
+}
+
 static void testInputPriority(void) {
     assert(role == 4 && !queue.count);
     uint8_t b[32];
@@ -252,9 +351,12 @@ static void testH264StaticHDRecovery(void) {
     assert(td_screen_take(p, pkt.length) == 0);
 
     // Drain backpressure and verify automatic static HD refinement timer fires cleanly.
+    [host setRelayVideo:YES];
     [host setVideoPending:NO delay:0.01];
+    usleep(500000);
+    assert(td_screen_take(p,pkt.length) == 0);
     size_t nRef = 0;
-    for (int i = 0; i < 40 && !nRef; i++) {
+    for (int i = 0; i < 65 && !nRef; i++) {
         usleep(20000);
         nRef = td_screen_take(p, pkt.length);
     }
@@ -666,6 +768,7 @@ int main(void) {
         assert(drainAcks()==1);
         assert(!td_screen_apply((uint8_t[]){1,0,1},3));
         assert(drainAcks()==0);
+        testRemoteTyping();
         NSEvent *click = [NSEvent mouseEventWithType:NSEventTypeLeftMouseDown location:NSMakePoint(NSMidX(window.contentView.bounds),NSMidY(window.contentView.bounds)) modifierFlags:0 timestamp:0 windowNumber:window.windowNumber context:nil eventNumber:1 clickCount:1 pressure:1];
         for (int i=0;i<180;i++) enqueue((uint8_t[]){13,0,0,1,0,128,0,0,0,128,0,0},12);
         [window.contentView mouseDown:click];

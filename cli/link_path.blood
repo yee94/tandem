@@ -169,7 +169,7 @@ priv fn ingest(mut l: Link, udp: Option<std.os.Fd>, packet: [u8], source: Option
             if l.direct.is_none() { l.direct = .Some(addr); std.sys.Stdio.write_out("udp\n")? }
             if l.direct == .Some(addr) { l.seen = now }
         }
-    } else if kind == transport.ACK { l.window.ack(seq, now, l.lan_active) }
+    } else if kind == transport.ACK { l.realtime_seq = seq; l.window.ack(seq, now, l.lan_active) }
     else if kind <= transport.RESET {
         l.window.hold(seq, l.plain[0..n])
     }

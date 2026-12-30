@@ -1,0 +1,90 @@
+namespace tandem
+
+// On relay TCP a successful write only means that the kernel accepted it.
+// Count complete frames until the viewer confirms delivery. Keep the latest
+// capture in the encoder while the network drains, before it becomes a delta.
+@derive(Copy)
+priv struct RelayFrame { end: u64, sent_at: u64 }
+priv struct RelayVideo {
+    cursor: u64 = 0
+    pending: Vec<RelayFrame> = []
+    limit: u64 = 3
+    blocked: u64 = 0
+}
+
+priv fn confirm_relay_video(mut r: RelayVideo, cursor: u64, sent: u64, now: u64) {
+    if cursor <= r.cursor || cursor > sent { return }
+    r.cursor = cursor
+    while !r.pending.is_empty() && r.pending[0].end <= cursor {
+        let delay = now-r.pending[0].sent_at
+        if delay > 120_000_000 { r.limit = 1 }
+        else if delay < 60_000_000 { r.limit = 3 }
+        let _ = r.pending.try_remove(0)
+        r.blocked = 0
+    }
+}
+
+priv fn relay_video_full(mut r: RelayVideo, direct: bool, now: u64) -> bool {
+    if direct || (r.blocked != 0 && now >= r.blocked+1_500_000_000) {
+        r.cursor = 0; r.pending.clear(); r.blocked = 0; r.limit = 3
+    }
+    if r.pending.len() >= r.limit && r.blocked == 0 { r.blocked = now }
+    r.pending.len() >= r.limit
+}
+
+priv struct ScreenRoute { socket: std.os.Fd, remote: str, ipv6: bool }
+priv struct ScreenProbes {
+    requests: std.sync.Channel<Vec<std.sys.SocketAddr>> = std.sync.Channel.new<Vec<std.sys.SocketAddr>>(1)
+    replies: std.sync.Channel<ScreenRoute> = std.sync.Channel.new<ScreenRoute>(1)
+}
+
+priv fn dispose_screen_probes(move p: ScreenProbes) needs { std.sys.Net } {
+    std.sync.Channel.release(move p.requests)
+    Vec.drain_with<ScreenRoute>(std.sync.Channel.into_vec(move p.replies), |move route: ScreenRoute| { std.sys.Net.close_quiet(move route.socket) })
+}
+
+// The worker dials and verifies both session keys with private scratch buffers.
+// Only the pump can promote a socket or change the reliable transfer window.
+priv fn probe_screen_routes(p: ScreenProbes, tx: Vec<u8>, rx: Vec<u8>) needs { Sodium, std.sys.Net, std.sys.Poll } {
+    let probe = Link { tx: tx.clone(), rx: rx.clone() }
+    defer Sodium.clear(mut probe.tx)
+    defer Sodium.clear(mut probe.rx)
+    defer Sodium.clear(mut probe.plain)
+    let sockets = Vec.new_linear<std.os.Fd>()
+    defer Vec.drain_with<std.os.Fd>(move sockets, |move f: std.os.Fd| { std.sys.Net.close_quiet(move f) })
+    loop {
+        let .Ok(addresses) = try p.requests.recv() else { return }
+        probe.lan_candidates = move addresses
+        let ipv6 = lan_connect(mut probe,mut sockets)
+        if sockets.len_linear() == 0 { continue }
+        let .Ok(socket) = try sockets.swap_remove(0) else { return }
+        let route = ScreenRoute { socket: move socket, remote: probe.lan_remote.clone(), ipv6 }
+        let sent = p.replies.try_send(move route)
+        if move sent is .Err(err) {
+            match move err {
+                .Closed { item } => { close_screen_route(move item) }
+                .Full { item } => { close_screen_route(move item) }
+            }
+        }
+    }
+}
+
+priv fn close_screen_route(move route: ScreenRoute) needs { std.sys.Net } {
+    std.sys.Net.close_quiet(move route.socket)
+}
+
+priv fn screen_route_tick(p: ScreenProbes, mut l: Link, mut lan: Vec<std.os.Fd>) -> bool needs { std.sys.Net } {
+    if !l.lan_candidates.is_empty() {
+        let addresses = std.mem.replace(mut l.lan_candidates,[])
+        let _ = p.requests.try_send(move addresses)
+    }
+    let result = p.replies.try_recv()
+    if move result is .Ok(route) {
+        let ScreenRoute { socket, remote, ipv6 } = move route
+        if l.lan_active && (!l.ipv6 || ipv6) { std.sys.Net.close_quiet(move socket); return false }
+        l.lan_remote = move remote
+        lan.push_linear(move socket)
+        return ipv6
+    }
+    false
+}

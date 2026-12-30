@@ -15,6 +15,7 @@
 #import <math.h>
 #import <os/lock.h>
 #import <stdint.h>
+#import <stdatomic.h>
 #import <stdlib.h>
 #import <string.h>
 #import <unistd.h>
@@ -753,6 +754,8 @@ API_AVAILABLE(macos(12.3))
     BOOL _needsVideoSync;
     NSTimeInterval _lastVideoTime;
     BOOL _staticRefinePending;
+    BOOL _relayVideo;
+    NSTimeInterval _lastTypingTime;
     BOOL _hadRecoveryBlur;
     uint64_t _contentSeq;
     uint64_t _refineContentSeq;
@@ -793,6 +796,8 @@ API_AVAILABLE(macos(12.3))
     BOOL _hasSleepAssertion;
     IOPMAssertionID _wakeAssertion;
     NSTimeInterval _nextWakeAttempt;
+    NSTimeInterval _nextCaretSample;
+    atomic_bool _samplingCaret;
     BOOL _displayBlank; // Owned by _captureQueue.
 
     // Quartz input state (owned exclusively on _inputQueue).
@@ -1483,7 +1488,15 @@ static CGEventRef tandem_rd_local_exit_event_tap_cb(
     uint32_t effLogicalH = logicalH & ~(uint32_t)1;
 
     // Wait briefly for WindowServer to publish the requested HiDPI mode on the new virtual display.
-    usleep(250000);
+    // Process display reconfiguration notifications before querying the new ID.
+    NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:0.8];
+    do {
+        if (NSThread.isMainThread) {
+            [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.03]];
+        } else {
+            usleep(30000);
+        }
+    } while (!CGDisplayIsOnline(vid) && deadline.timeIntervalSinceNow > 0);
     [self activatePublishedVirtualModeOnDisplay:vid logicalW:effLogicalW logicalH:effLogicalH hiDPI:effectiveHiDPI];
 
     BOOL didBlackout = NO;
@@ -1555,10 +1568,12 @@ static CGEventRef tandem_rd_local_exit_event_tap_cb(
                 didMirror = YES;
             }
         }
-        if (didMirror) {
-            usleep(280000);
-            [self activatePublishedVirtualModeOnDisplay:vid logicalW:effLogicalW logicalH:effLogicalH hiDPI:effectiveHiDPI];
+        if (!didMirror) {
+            NSLog(@"Tandem: mirror setup failed for virtual display %u",vid);
+            return NO;
         }
+        usleep(280000);
+        [self activatePublishedVirtualModeOnDisplay:vid logicalW:effLogicalW logicalH:effLogicalH hiDPI:effectiveHiDPI];
     } else if (mode == TANDEM_RD_VDISP_EXTEND || savedCount == 0) {
         CGDisplayConfigRef extCfg = NULL;
         if (CGBeginDisplayConfiguration(&extCfg) != kCGErrorSuccess || !extCfg) return NO;
@@ -1665,10 +1680,33 @@ static CGEventRef tandem_rd_local_exit_event_tap_cb(
     }
 }
 
+- (void)applyKeyframeInterval:(VTCompressionSessionRef)session fps:(int32_t)fps {
+    [_stateLock lock];
+    // Ordered relay delivery does not need a full desktop every 60 small edits.
+    // Explicit loss recovery, resize and viewer refresh still force an IDR.
+    int seconds = _relayVideo ? 6 : 1;
+    [_stateLock unlock];
+    VTSessionSetProperty(session,kVTCompressionPropertyKey_MaxKeyFrameInterval,(__bridge CFTypeRef)@(fps*seconds));
+    VTSessionSetProperty(session,kVTCompressionPropertyKey_MaxKeyFrameIntervalDuration,(__bridge CFTypeRef)@(seconds));
+}
+
+- (void)setRelayVideo:(BOOL)relay {
+    [_stateLock lock];
+    _relayVideo = relay;
+    int32_t fps = tandem_rd_fps_for_quality(_qualityPreset);
+    [_stateLock unlock];
+    dispatch_async(_encodeQueue, ^{
+        if (self->_vtSession) [self applyKeyframeInterval:self->_vtSession fps:fps];
+    });
+}
+
 - (void)armStaticRefineTimerWithDelay:(NSTimeInterval)delay {
     if (delay < 0.05) delay = 0.05;
     [_stateLock lock];
     BOOL active = !_stopped && _streaming;
+    // On a relay a full-resolution IDR can occupy several input round trips.
+    // Do not enqueue one during every short pause in typing or scrolling.
+    if (_relayVideo && _useH264) delay = fmax(delay, 1.2);
     [_stateLock unlock];
     if (!active) return;
 
@@ -1762,8 +1800,6 @@ static CGEventRef tandem_rd_local_exit_event_tap_cb(
 
     int32_t fps = tandem_rd_fps_for_quality(quality);
     int32_t bitrate = overrideBitrate > 0 ? overrideBitrate : [self normalBitrateForWidth:width height:height quality:quality];
-    int32_t gop = fps;
-    double gopDuration = 1.0;
     int32_t maxDelay = 1;
 
     VTSessionSetProperty(session, kVTCompressionPropertyKey_RealTime, kCFBooleanTrue);
@@ -1771,8 +1807,7 @@ static CGEventRef tandem_rd_local_exit_event_tap_cb(
     VTSessionSetProperty(session, kVTCompressionPropertyKey_ProfileLevel,
         lowLatency ? kVTProfileLevel_H264_High_AutoLevel : kVTProfileLevel_H264_Main_AutoLevel);
     VTSessionSetProperty(session, kVTCompressionPropertyKey_ExpectedFrameRate, (__bridge CFTypeRef)@(fps));
-    VTSessionSetProperty(session, kVTCompressionPropertyKey_MaxKeyFrameInterval, (__bridge CFTypeRef)@(gop));
-    VTSessionSetProperty(session, kVTCompressionPropertyKey_MaxKeyFrameIntervalDuration, (__bridge CFTypeRef)@(gopDuration));
+    [self applyKeyframeInterval:session fps:fps];
     VTSessionSetProperty(session, kVTCompressionPropertyKey_AverageBitRate, (__bridge CFTypeRef)@(bitrate));
     VTSessionSetProperty(session, kVTCompressionPropertyKey_MaxFrameDelayCount, (__bridge CFTypeRef)@(maxDelay));
     NSArray *limits = @[@(bitrate / 8), @(1.0)];
@@ -2177,6 +2212,19 @@ static CGEventRef tandem_rd_local_exit_event_tap_cb(
     }];
 }
 
+- (BOOL)prepareDesktopWidth:(uint32_t)w height:(uint32_t)h hiDPI:(BOOL)hiDPI {
+    for (int attempt=0; attempt<2; ++attempt) {
+        @autoreleasepool {
+            if ([self createVirtualDisplayWithLogicalW:w logicalH:h hiDPI:hiDPI]) return YES;
+        }
+        // Only retry a failed creation before takeover. Never start an
+        // unshielded physical capture or tear down an active mirror here.
+        if (_virtualDisplayMode != TANDEM_RD_VDISP_CURTAIN || _virtualDisplayActive || attempt) break;
+        usleep(350000);
+    }
+    return NO;
+}
+
 - (void)start {
     if (!CGPreflightScreenCaptureAccess() || !AXIsProcessTrusted()) {
         [self notifyEnded:"permission_required"];
@@ -2199,7 +2247,7 @@ static CGEventRef tandem_rd_local_exit_event_tap_cb(
         uint32_t lh = _requestedLogicalH;
         BOOL hiDPI = _requestedHiDPI;
         [_stateLock unlock];
-        if (![self createVirtualDisplayWithLogicalW:lw logicalH:lh hiDPI:hiDPI]) {
+        if (![self prepareDesktopWidth:lw height:lh hiDPI:hiDPI]) {
             [self notifyEnded:"virtual_display_unavailable"];
             return;
         }
@@ -2997,6 +3045,12 @@ static CGEventRef tandem_rd_local_exit_event_tap_cb(
 
         [_stateLock lock];
         useH264 = _useH264;
+        NSTimeInterval quiet = NSProcessInfo.processInfo.systemUptime - _lastTypingTime;
+        if (_relayVideo && _lastTypingTime > 0 && quiet < 2.0 && !_needsVideoSync) {
+            [_stateLock unlock];
+            [self armStaticRefineTimerWithDelay:2.0-quiet];
+            return;
+        }
         if (!_stopped && _streaming && !_encoding && _latestBuffer == NULL) {
             if (_useH264) {
                 if (_staticRefinePending && !_videoPending && !_needsVideoSync && _lastEncodedBuffer != NULL &&
@@ -3495,6 +3549,12 @@ didOutputSampleBuffer:(CMSampleBufferRef)sampleBuffer
     CFRelease(ev);
 }
 
+// Dual-role Space utilities can replace HID events with untagged events,
+// which the curtain must reject. Keep both edges in the same session tap.
+static CGEventTapLocation tandem_rd_key_tap(uint16_t keyCode) {
+    return keyCode == 49 ? kCGSessionEventTap : kCGHIDEventTap;
+}
+
 - (void)releaseAllOnInputQueue {
     if (_leftHeld) {
         [self postMouseType:kCGEventLeftMouseUp button:kCGMouseButtonLeft clicks:1 modifiers:0];
@@ -3515,7 +3575,7 @@ didOutputSampleBuffer:(CMSampleBufferRef)sampleBuffer
             CGEventRef up = CGEventCreateKeyboardEvent(_eventSource, (CGKeyCode)[num unsignedShortValue], false);
             if (up) {
                 CGEventSetIntegerValueField(up, kCGEventSourceUserData, TANDEM_RD_INJECTED_EVENT_TAG);
-                CGEventPost(kCGHIDEventTap, up);
+                CGEventPost(tandem_rd_key_tap(num.unsignedShortValue), up);
                 CFRelease(up);
             }
         }
@@ -3675,31 +3735,39 @@ didOutputSampleBuffer:(CMSampleBufferRef)sampleBuffer
         CGEventRef down = CGEventCreateKeyboardEvent(self->_eventSource, (CGKeyCode)keyCode, true);
         if (down) {
             CGEventSetIntegerValueField(down, kCGEventSourceUserData, TANDEM_RD_INJECTED_EVENT_TAG);
-            CGEventPost(kCGHIDEventTap, down);
+            CGEventPost(tandem_rd_key_tap(keyCode), down);
             CFRelease(down);
         }
         CGEventRef up = CGEventCreateKeyboardEvent(self->_eventSource, (CGKeyCode)keyCode, false);
         if (up) {
             CGEventSetIntegerValueField(up, kCGEventSourceUserData, TANDEM_RD_INJECTED_EVENT_TAG);
-            CGEventPost(kCGHIDEventTap, up);
+            CGEventPost(tandem_rd_key_tap(keyCode), up);
             CFRelease(up);
         }
     });
 }
 
+static CGEventRef tandem_rd_keyboard_event(CGEventSourceRef source, BOOL down, uint16_t keyCode, uint8_t modifiers, BOOL repeat) {
+    CGEventRef ev = CGEventCreateKeyboardEvent(source, (CGKeyCode)keyCode, down);
+    if (!ev) return NULL;
+    CGEventSetIntegerValueField(ev, kCGEventSourceUserData, TANDEM_RD_INJECTED_EVENT_TAG);
+    // Zero is an explicit modifier snapshot, including after focus changes.
+    CGEventSetFlags(ev, tandem_rd_modifier_flags(modifiers));
+    if (repeat) CGEventSetIntegerValueField(ev, kCGKeyboardEventAutorepeat, 1);
+    return ev;
+}
+
 - (void)injectKeyEventDown:(BOOL)down keyCode:(uint16_t)keyCode modifiers:(uint8_t)modifiers repeat:(BOOL)repeat {
+    if (down) {
+        [_stateLock lock];
+        _lastTypingTime = NSProcessInfo.processInfo.systemUptime;
+        [_stateLock unlock];
+    }
     dispatch_async(_inputQueue, ^{
         if (![self canInjectInput]) return;
-        CGEventRef ev = CGEventCreateKeyboardEvent(self->_eventSource, (CGKeyCode)keyCode, down ? true : false);
+        CGEventRef ev = tandem_rd_keyboard_event(self->_eventSource,down,keyCode,modifiers,repeat);
         if (!ev) return;
-        CGEventSetIntegerValueField(ev, kCGEventSourceUserData, TANDEM_RD_INJECTED_EVENT_TAG);
-        if (modifiers != 0) {
-            CGEventSetFlags(ev, tandem_rd_modifier_flags(modifiers));
-        }
-        if (repeat) {
-            CGEventSetIntegerValueField(ev, kCGKeyboardEventAutorepeat, 1);
-        }
-        CGEventPost(kCGHIDEventTap, ev);
+        CGEventPost(tandem_rd_key_tap(keyCode), ev);
         CFRelease(ev);
         if (down) {
             [self->_heldKeyCodes addObject:@(keyCode)];
@@ -3709,8 +3777,57 @@ didOutputSampleBuffer:(CMSampleBufferRef)sampleBuffer
     });
 }
 
+static uint64_t tandem_rd_caret(CGRect screen) {
+    if (CGRectIsEmpty(screen)) return 0;
+    AXUIElementRef system=AXUIElementCreateSystemWide();
+    AXUIElementSetMessagingTimeout(system,0.06);
+    CFTypeRef focus=NULL, selection=NULL, bounds=NULL;
+    CFRange range;
+    CGRect rect;
+    uint64_t point=0;
+    if (AXUIElementCopyAttributeValue(system,kAXFocusedUIElementAttribute,&focus)==kAXErrorSuccess &&
+        CFGetTypeID(focus)==AXUIElementGetTypeID()) {
+        AXUIElementRef element=(AXUIElementRef)focus;
+        AXUIElementSetMessagingTimeout(element,0.06);
+        if (AXUIElementCopyAttributeValue(element,kAXSelectedTextRangeAttribute,&selection)==kAXErrorSuccess &&
+            CFGetTypeID(selection)==AXValueGetTypeID() && AXValueGetValue(selection,kAXValueCFRangeType,&range) && !range.length &&
+            AXUIElementCopyParameterizedAttributeValue(element,kAXBoundsForRangeParameterizedAttribute,selection,&bounds)==kAXErrorSuccess &&
+            CFGetTypeID(bounds)==AXValueGetTypeID() && AXValueGetValue(bounds,kAXValueCGRectType,&rect) && rect.size.height>0) {
+            CGFloat x=(CGRectGetMinX(rect)-screen.origin.x)/screen.size.width;
+            CGFloat y=(CGRectGetMaxY(rect)-screen.origin.y)/screen.size.height;
+            CGFloat height=rect.size.height/screen.size.height;
+            if (x>=0 && x<=1 && y>=0 && y<=1 && height<=1) {
+                point=((uint64_t)lround(height*65535)<<32)|((uint32_t)lround(x*65535)<<16)|(uint32_t)lround(y*65535);
+            }
+        }
+    }
+    if (bounds) CFRelease(bounds);
+    if (selection) CFRelease(selection);
+    if (focus) CFRelease(focus);
+    CFRelease(system);
+    return point;
+}
+
+// AX calls may block on the foreground app. Never wait for them on the
+// keyboard, capture or network queues, and never request document contents.
+- (void)sampleCaret:(atomic_uint_fast64_t *)result {
+    double now=CACurrentMediaTime();
+    if (now<_nextCaretSample || atomic_exchange(&_samplingCaret,true)) return;
+    _nextCaretSample=now+0.12;
+    [_stateLock lock];
+    CGDirectDisplayID display=_displayID;
+    [_stateLock unlock];
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY,0),^{
+        atomic_store(result,tandem_rd_caret(CGDisplayBounds(display)));
+        atomic_store(&self->_samplingCaret,false);
+    });
+}
+
 - (void)injectUnicodeText:(const uint16_t *)utf16 len:(size_t)len {
     if (!utf16 || len == 0 || len > 1024) return;
+    [_stateLock lock];
+    _lastTypingTime = NSProcessInfo.processInfo.systemUptime;
+    [_stateLock unlock];
     NSData *copy = [NSData dataWithBytes:utf16 length:len * sizeof(uint16_t)];
     dispatch_async(_inputQueue, ^{
         if (![self canInjectInput]) return;
@@ -3719,15 +3836,17 @@ didOutputSampleBuffer:(CMSampleBufferRef)sampleBuffer
         CGEventRef down = CGEventCreateKeyboardEvent(self->_eventSource, 0, true);
         if (down) {
             CGEventSetIntegerValueField(down, kCGEventSourceUserData, TANDEM_RD_INJECTED_EVENT_TAG);
+            CGEventSetFlags(down,0);
             CGEventKeyboardSetUnicodeString(down, count, chars);
-            CGEventPost(kCGHIDEventTap, down);
+            CGEventPost(kCGSessionEventTap, down);
             CFRelease(down);
         }
         CGEventRef up = CGEventCreateKeyboardEvent(self->_eventSource, 0, false);
         if (up) {
             CGEventSetIntegerValueField(up, kCGEventSourceUserData, TANDEM_RD_INJECTED_EVENT_TAG);
+            CGEventSetFlags(up,0);
             CGEventKeyboardSetUnicodeString(up, count, chars);
-            CGEventPost(kCGHIDEventTap, up);
+            CGEventPost(kCGSessionEventTap, up);
             CFRelease(up);
         }
     });

@@ -23,16 +23,21 @@ int32_t td_screen_resize(uint32_t w,uint32_t h,uint32_t scale,uint32_t pw,uint32
     return w==1280 && h==720 && scale==1 && pw==1280 && ph==720 && quality==0;
 }
 int32_t td_screen_apply(const uint8_t *p,size_t n) {
+    if (!viewer && n==2 && p[0]==26) return 1;
     if (pair_test) {
         if (viewer) {
             if (n!=12288 || p[0]!=2 || p[14]!=p[n-1] || p[14]!=++received) return 0;
             if (received==2) ready=1;
-            if (received==3 && sent==4) { puts("pair-ok"); fflush(stdout); }
+            if (received==3 && sent==12) { puts("pair-ok"); fflush(stdout); }
             return 1;
         }
         if (sent==1 && n==1 && p[0]==24) { ready=1; return 1; }
-        if (keys<2 && n==5 && p[0]==12 && p[1]==1-keys && p[2]==7) { ++keys; return 1; }
-        if (keys==2 && n==1 && p[0]==15) { ready=1; return 1; }
+        const uint8_t expected[]={0,49,11};
+        if (keys<6 && n==5 && p[0]==12 && p[1]==1-keys%2 && p[2]==expected[keys/2] && !p[3] && !p[4]) { ++keys; return 1; }
+        if (keys==6 && n==7 && p[0]==14 && !memcmp(p+1,"你好",6)) { ++keys; return 1; }
+        if ((keys==7 || keys==8) && n==5 && p[0]==12 && p[1]==8-keys && p[2]==49 && !p[3] && !p[4]) { ++keys; return 1; }
+        if (keys==9 && n==2 && p[0]==14 && p[1]=='b') { ++keys; return 1; }
+        if (keys==10 && n==1 && p[0]==15) { ready=1; return 1; }
         return 0;
     }
     return ready=(n==1 && p[0]==17);
@@ -47,8 +52,11 @@ uint64_t td_screen_take(uint8_t *out,size_t cap) {
                 memcpy(out,size,sizeof size);
                 return sizeof size;
             }
-            if (sent==4) { out[0]=15; return 1; }
-            const uint8_t key[]={12,sent==2,7,0,0};
+            if (sent==8) { out[0]=14; memcpy(out+1,"你好",6); ready=1; return 7; }
+            if (sent==9 || sent==10) { memcpy(out,(uint8_t[]){12,sent==9,49,0,0},5); ready=1; return 5; }
+            if (sent==11) { out[0]=14; out[1]='b'; ready=1; return 2; }
+            if (sent==12) { out[0]=15; return 1; }
+            const uint8_t key[]={12,sent%2==0,sent<4?0:sent<6?49:11,0,0};
             ready=1;
             memcpy(out,key,sizeof key);
             return sizeof key;

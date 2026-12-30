@@ -47,6 +47,7 @@ priv fn screen_realtime(mut s: ScreenSession, seq: u64, packet: [u8]) needs { Sc
     if s.viewer {
         if !s.jpeg && packet[4] == transport.MEDIA && seq > s.decoder.sequence { s.media.push(seq,b,std.perf.now_ns()) }
     } else if packet[4] == transport.INPUT {
+        if b.len > transport.INPUT_HEADER && b[transport.INPUT_HEADER] == 12 { s.typing_until = std.perf.now_ns()+400_000_000 }
         if std.os.macos() || std.os.windows() { receive_input(mut s.input,seq,b)? }
     } else if packet[4] == transport.FEEDBACK && seq > s.report {
         s.report = seq

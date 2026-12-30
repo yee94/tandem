@@ -1,0 +1,79 @@
+namespace tandem
+
+priv fn accept_test_route(listener: std.os.Fd) needs { std.sys.Net, std.sys.Poll, Sodium } fails { std.sys.IoError } {
+    wait_socket(listener,.Readable,std.perf.now_ns()+HELLO_LIMIT)?
+    let socket = std.sys.Net.accept_nonblocking(listener)?
+    defer std.sys.Net.close_quiet(move socket)
+    let peer = Link { tx: Vec.filled<u8>(32,2), rx: Vec.filled<u8>(32,1) }
+    lan_auth(socket,mut peer,false)?
+}
+
+test "a background desktop retry promotes the authenticated connection on the next tick" {
+    provide { std.tasks.PoolTasks, std.sys.Host, Sodium } {
+        assert Sodium.init() >= 0
+        let ip = std.sys.Ipv4Addr { addr: 0x7f000001 }
+        let listener = std.sys.Net.listen(.V4 { ip, port: 0 },std.sys.ListenOptions { backlog: 2 })?
+        defer std.sys.Net.close_quiet(move listener)
+        let link = Link { tx: Vec.filled<u8>(32,1), rx: Vec.filled<u8>(32,2) }
+        let addr: std.sys.SocketAddr = .V4 { ip,port: std.sys.Net.local_port(listener)? }
+        link.lan_candidates.push(addr)
+        let lan = Vec.new_linear<std.os.Fd>()
+        defer Vec.drain_with<std.os.Fd>(move lan, |move f: std.os.Fd| { std.sys.Net.close_quiet(move f) })
+        let probes = ScreenProbes {}
+        defer dispose_screen_probes(move probes)
+        scope {
+            let worker = fork { probe_screen_routes(probes,Vec.filled<u8>(32,1),Vec.filled<u8>(32,2)) }
+            let _ = screen_route_tick(probes,mut link,mut lan)
+            let result = try accept_test_route(listener)
+            probes.requests.close()
+            std.tasks.Task.join_ok(move worker)
+            result?
+        }
+        assert !screen_route_tick(probes,mut link,mut lan)
+        assert lan.len_linear() == 1 && link.lan_remote == addr.text()
+    }
+}
+
+test "relay video bounds complete frames without stalling legacy or migrated sessions" {
+    let r = RelayVideo {}
+    for end in [8u64,10u64,12u64] { r.pending.push(RelayFrame { end, sent_at: 1 }) }
+    assert relay_video_full(mut r,false,1)
+    confirm_relay_video(mut r,7,12,2)
+    confirm_relay_video(mut r,13,12,2)
+    assert relay_video_full(mut r,false,2)
+    confirm_relay_video(mut r,8,12,3)
+    assert !relay_video_full(mut r,false,3) && r.pending.len() == 2
+    r.pending.push(RelayFrame { end: 15, sent_at: 4 })
+    assert relay_video_full(mut r,false,4)
+    assert !relay_video_full(mut r,false,1_500_000_004) && r.cursor == 0
+    for end in [16u64,17u64,18u64] { r.pending.push(RelayFrame { end, sent_at: 1 }) }
+    confirm_relay_video(mut r,17,18,200_000_000)
+    assert r.limit == 1 && relay_video_full(mut r,false,200_000_000)
+    assert !relay_video_full(mut r,true,1_500_000_005) && r.pending.is_empty()
+}
+
+test "a peer accepting TCP but withholding its LAN proof cannot pause an active desktop" {
+    provide { std.tasks.PoolTasks, std.sys.Host, Sodium } {
+        assert Sodium.init() >= 0
+        let ip = std.sys.Ipv4Addr { addr: 0x7f000001 }
+        let listener = std.sys.Net.listen(.V4 { ip, port: 0 },std.sys.ListenOptions { backlog: 2 })?
+        defer std.sys.Net.close_quiet(move listener)
+        let link = Link { tx: Vec.filled<u8>(32,1), rx: Vec.filled<u8>(32,2) }
+        link.lan_candidates.push(.V4 { ip,port: std.sys.Net.local_port(listener)? })
+        let lan = Vec.new_linear<std.os.Fd>()
+        defer Vec.drain_with<std.os.Fd>(move lan, |move f: std.os.Fd| { std.sys.Net.close_quiet(move f) })
+        let probes = ScreenProbes {}
+        defer dispose_screen_probes(move probes)
+        scope {
+            let worker = fork { probe_screen_routes(probes,Vec.filled<u8>(32,1),Vec.filled<u8>(32,2)) }
+            let start = std.perf.now_ns()
+            let _ = screen_route_tick(probes,mut link,mut lan)
+            let elapsed = std.perf.now_ns()-start
+            probes.requests.close()
+            std.tasks.Task.join_ok(move worker)
+            assert elapsed < 100_000_000
+            assert std.perf.now_ns()-start >= DIRECT_AUTH_NS/2
+        }
+        assert lan.len_linear() == 0
+    }
+}
