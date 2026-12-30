@@ -3,6 +3,7 @@ namespace tandem_ui
 priv const FILTER_KEYS: [str; 6] = ["all", "lan", "ipv6", "udp", "relay", "failed"]
 
 priv fn sync_rename_sheet(mut s: AppState) -> bool needs { MenuBar } {
+    if !std.os.macos() { return false }
     let .RenameDevice { card } = s.modal else {
         let empty = Vec.new<u8>()
         let _ = MenuBar.rename_sheet("", mut empty)
