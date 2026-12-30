@@ -1,7 +1,7 @@
 /// Tandem Mobile: iOS and Android Split-Tunnel client in Blood on Vein.
 Package {
     name: "tandem_mobile"
-    version: "0.5.2"
+    version: "0.5.3"
     deps: [
         Dep { name: "vein", allow_ffi: true }
         Dep { name: "native", allow_ffi: true }

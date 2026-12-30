@@ -112,7 +112,7 @@ fn open_logged_out_app(env: vein.Env) -> vein.Probe<State, Msg> needs { std.test
         }
     }
     if t.waiting("swift") {
-        t.answer("swift", 0, "0.5.2\t1")
+        t.answer("swift", 0, "0.5.3\t1")
     }
     // Drain secret.keep for newly generated device seed + silent update manifest check
     if t.waiting("secret.keep") { t.answer("secret.keep", 0, []) }
