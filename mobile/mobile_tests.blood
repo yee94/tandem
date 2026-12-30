@@ -781,6 +781,10 @@ test "vein.Probe end-to-end mobile auto-update flow on iOS and Android" {
     droid.answer("http", 0, make_http_reply(200, update_manifest_url(.Beta), beta_manifest).view_of())
     assert droid.state().updater.phase == .Available
     droid.tap("upd-apply-btn")
-    assert droid.waiting("open")
-    droid.answer("open", 0, "")
+    assert droid.waiting("swift") && droid.state().updater.phase == .Downloading
+    droid.answer("swift", 127, "digest_mismatch")
+    assert droid.state().updater.phase == .Failed && droid.state().updater.has_offer
+    droid.tap("upd-apply-btn")
+    droid.answer("swift", 0, "ok:android")
+    assert !droid.state().updater.has_offer
 }
