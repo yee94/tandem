@@ -40,7 +40,7 @@ priv fn path_badge_colors(path: PathKind, pal: Palette) -> (vein.Color, vein.Col
 /// Recessed smooth-corner pill input field with leading icon, optional prefix/suffix,
 /// borderless native `plain: true` text entry, and Ocean Blue `within` focus ring.
 @inline
-priv fn styled_field(
+pub fn styled_field(
     mut v: vein.View<Msg>
     pal: Palette
     wrap_key: str
@@ -112,6 +112,45 @@ priv fn styled_field(
 
 pub fn devices_page(s: State, pal: Palette, mut v: vein.View<Msg>) {
     page_heading(mut v, pal, tr(s.lang, "设备", "Devices"), "devices-refresh", tr(s.lang, "刷新", "Refresh"), true, .RefreshDevices)
+
+    // Current local device identity card
+    v.col("this-device-card", vein.Style {
+        w: .Fill
+        pad: vein.Insets { l: 20.0, t: 16.0, r: 20.0, b: 16.0 }
+        gap: 8.0
+        bg: pal.card
+        border: pal.card_border
+        border_w: 1.0
+        radius: CARD_RADIUS
+    }) { mut v =>
+        smooth_card(mut v, CARD_RADIUS)
+        v.row("this-dev-head", vein.Style { w: .Fill, justify: .Between, align: .Center }) { mut v =>
+            v.row("left", vein.Style { gap: 8.0, align: .Center }) { mut v =>
+                v.icon("iphone", vein.Style { font: vein.font(16.0, 600), fg: pal.accent })
+                v.text(tr(s.lang, "本机设备", "This Device"), vein.Style { font: vein.font(15.0, 700), fg: pal.text })
+            }
+            v.row("this-dev-badge", vein.Style { pad: vein.xy(8.0, 3.0), bg: pal.ok_fill, radius: 10.0 }) { mut v =>
+                v.text(tr(s.lang, "已授权", "Trusted"), vein.Style { font: vein.font(11.0, 700), fg: pal.ok_fg })
+            }
+        }
+        let my_fqdn = qualified(s.auth.hostname, s.zone)
+        v.row("this-dev-body", vein.Style { w: .Fill, justify: .Between, align: .Center, gap: 8.0 }) { mut v =>
+            v.col("meta", vein.Style { w: .Fill, gap: 2.0 }) { mut v =>
+                v.text(s.auth.hostname, vein.Style { font: vein.font(15.0, 700), fg: pal.text, lines: 1 })
+                v.text("$my_fqdn · ${short_fp(s.auth.pk_hex)}", vein.Style {
+                    font: vein.Font { size: 11.0, weight: 500, mono: true }
+                    fg: pal.muted
+                    lines: 1
+                })
+            }
+            v.row("copy-my-card", vein.Style { pad: vein.xy(9.0, 6.0), bg: pal.block, radius: 10.0 }) { mut v =>
+                smooth_card(mut v, 10.0)
+                v.on_press(.CopyText(s.auth.my_card.clone()))
+                v.access(tr(s.lang, "复制本机名片", "Copy device card"), vein.Access { role: .Button })
+                v.text(tr(s.lang, "复制名片", "Copy"), vein.Style { font: vein.font(11.0, 600), fg: pal.accent })
+            }
+        }
+    }
 
     // Pending approval requests card
     if s.pending.len() > 0 {
@@ -200,6 +239,24 @@ pub fn devices_page(s: State, pal: Palette, mut v: vein.View<Msg>) {
             v.text("${s.devices.len()}", vein.Style { font: vein.font(13.0, 700), fg: pal.muted })
         }
 
+        if s.devices.is_empty() {
+            v.col("devices-empty", vein.Style {
+                w: .Fill
+                pad: vein.xy(16.0, 18.0)
+                gap: 6.0
+                align: .Center
+                bg: pal.block
+                radius: BLOCK_RADIUS
+            }) { mut v =>
+                smooth_card(mut v, BLOCK_RADIUS)
+                v.text(tr(s.lang, "暂无其他同账号设备", "No other trusted devices yet"), vein.Style { font: vein.font(14.0, 600), fg: pal.text })
+                v.text(
+                    tr(s.lang, "在电脑或其他设备上使用同一登录口令加入后，将自动出现在这里。", "Sign in with the same account on your desktop or another device to connect.")
+                    vein.Style { font: vein.font(12.0, 400), fg: pal.muted, lines: 0 }
+                )
+            }
+        }
+
         for d in s.devices {
             let fqdn = qualified(d.host_label, s.zone)
             let vip = domain_ip_str(fqdn)
@@ -231,7 +288,15 @@ pub fn devices_page(s: State, pal: Palette, mut v: vein.View<Msg>) {
                     v.row("top", vein.Style { w: .Fill, justify: .Between, align: .Center }) { mut v =>
                         v.text(d.name, vein.Style { font: vein.font(15.0, 700), fg: pal.text, lines: 1 })
                         v.text(
-                            if d.online { "${d.latency_ms} ms" } else { tr(s.lang, "离线", "Offline") }
+                            if !d.online {
+                                tr(s.lang, "离线", "Offline")
+                            } else if d.latency_ms > 0 {
+                                "${d.latency_ms} ms"
+                            } else if !d.check_code.is_empty() {
+                                "#${d.check_code[0..6]}"
+                            } else {
+                                tr(s.lang, "已授权", "Trusted")
+                            }
                             vein.Style { font: vein.Font { size: 12.0, weight: 600, mono: true }, fg: if d.online { pal.ok_fg } else { pal.tertiary } }
                         )
                     }
@@ -242,7 +307,7 @@ pub fn devices_page(s: State, pal: Palette, mut v: vein.View<Msg>) {
                                 v.text(d.path.label(s.lang), vein.Style { font: vein.font(11.0, 600), fg: badge_fg, lines: 1 })
                             }
                             v.row("state-pill", vein.Style { pad: vein.xy(8.0, 2.0), bg: if d.online { pal.ok_fill } else { pal.idle_fill }, radius: 8.0 }) { mut v =>
-                                v.text(if d.online { tr(s.lang, "在线", "Online") } else { tr(s.lang, "离线", "Offline") }, vein.Style { font: vein.font(11.0, 600), fg: if d.online { pal.ok_fg } else { pal.idle_fg }, lines: 1 })
+                                v.text(if d.online { tr(s.lang, "已信任", "Trusted") } else { tr(s.lang, "离线", "Offline") }, vein.Style { font: vein.font(11.0, 600), fg: if d.online { pal.ok_fg } else { pal.idle_fg }, lines: 1 })
                             }
                         }
                         if d.online {
@@ -387,8 +452,33 @@ pub fn domains_page(s: State, pal: Palette, mut v: vein.View<Msg>) {
             v.text("${s.routes.len()}", vein.Style { font: vein.font(13.0, 700), fg: pal.accent })
         }
 
+        if s.routes.is_empty() {
+            v.col("routes-empty", vein.Style {
+                w: .Fill
+                pad: vein.xy(16.0, 16.0)
+                gap: 4.0
+                align: .Center
+                bg: pal.block
+                radius: 18.0
+            }) { mut v =>
+                smooth_card(mut v, 18.0)
+                v.text(tr(s.lang, "暂无已同步的域名记录", "No published domains yet"), vein.Style { font: vein.font(13.5, 600), fg: pal.text })
+                v.text(
+                    tr(s.lang, "新增服务别名或接入其他设备后，将自动加密同步并分配虚拟 IP。", "Add a service alias or connect another device to assign virtual IPs.")
+                    vein.Style { font: vein.font(12.0, 400), fg: pal.muted, lines: 0 }
+                )
+            }
+        }
+
         for i in 0..s.routes.len() {
             let r = s.routes[i]
+            let alias_rec_id = ""
+            for a in s.aliases {
+                if qualified(a.label, s.zone) == r.domain && !a.record_id.is_empty() {
+                    alias_rec_id = a.record_id.clone()
+                    break
+                }
+            }
             v.row("route-row-$i", vein.Style {
                 w: .Fill
                 pad: vein.xy(14.0, 10.0)
@@ -408,6 +498,13 @@ pub fn domains_page(s: State, pal: Palette, mut v: vein.View<Msg>) {
                     })
                 }
                 v.row("acts", vein.Style { gap: 6.0 }) { mut v =>
+                    if !alias_rec_id.is_empty() {
+                        v.row("del-route-$i", vein.Style { pad: vein.xy(8.0, 6.0), bg: pal.danger_fill, radius: 10.0 }) { mut v =>
+                            v.on_press(.RemoveAlias(alias_rec_id.clone()))
+                            v.access(tr(s.lang, "删除别名", "Remove alias"), vein.Access { role: .Button })
+                            v.text(tr(s.lang, "删除", "Del"), vein.Style { font: vein.font(11.0, 600), fg: pal.danger_fg })
+                        }
+                    }
                     v.row("copy-route-$i", vein.Style { pad: vein.xy(8.0, 6.0), bg: pal.track, radius: 10.0 }) { mut v =>
                         v.on_press(.CopyText(r.domain.clone()))
                         v.access(tr(s.lang, "复制", "Copy"), vein.Access { role: .Button })
@@ -498,7 +595,7 @@ priv fn dns_tester_card(s: State, pal: Palette, mut v: vein.View<Msg>) {
 pub fn tools_page(s: State, pal: Palette, mut v: vein.View<Msg>) {
     page_heading(mut v, pal, tr(s.lang, "工具", "Tools"), "tools-noop", "", false, .RefreshDevices)
 
-    // Account Connection Panel
+    // Authenticated Account Panel (real session info, sync & sign out)
     v.col("account-card", vein.Style {
         w: .Fill
         pad: vein.Insets { l: 20.0, t: 18.0, r: 20.0, b: 18.0 }
@@ -509,46 +606,67 @@ pub fn tools_page(s: State, pal: Palette, mut v: vein.View<Msg>) {
         radius: CARD_RADIUS
     }) { mut v =>
         smooth_card(mut v, CARD_RADIUS)
-        v.row("acc-head", vein.Style { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
-            v.icon("person.crop.circle.badge.checkmark", vein.Style { font: vein.font(16.0, 600), fg: pal.accent })
-            v.text(tr(s.lang, "账号接入", "Account Connection"), vein.Style { font: vein.font(16.0, 700), fg: pal.text })
+        v.row("acc-head", vein.Style { w: .Fill, justify: .Between, align: .Center }) { mut v =>
+            v.row("left", vein.Style { gap: 8.0, align: .Center }) { mut v =>
+                v.icon("person.crop.circle.badge.checkmark", vein.Style { font: vein.font(16.0, 600), fg: pal.accent })
+                v.text(tr(s.lang, "当前账号", "Signed-in Account"), vein.Style { font: vein.font(16.0, 700), fg: pal.text })
+            }
+            v.row("acc-verified-pill", vein.Style { pad: vein.xy(8.0, 3.0), bg: pal.ok_fill, radius: 10.0 }) { mut v =>
+                v.text(tr(s.lang, "已验证", "Verified"), vein.Style { font: vein.font(11.0, 700), fg: pal.ok_fg })
+            }
         }
-        v.text(s.account, vein.Style { font: vein.Font { size: 12.0, weight: 600, mono: true }, fg: pal.accent, lines: 0 })
-        styled_field(
-            mut v, pal, "account-input-box", "account-input"
-            "key.fill", "", "", s.account_draft, tr(s.lang, "粘贴登录口令或 relay 地址", "Paste login line or relay endpoint")
-            16.0, .Fill, true, .Ascii, .Go
-        ) { move t => .EditAccount(move t) }
-        v.row("acc-btns", vein.Style { w: .Fill, gap: 8.0 }) { mut v =>
-            v.row("account-connect", vein.Style {
+        diag_row(mut v, pal, "acc-name", tr(s.lang, "账号名", "Account"), s.auth.session.account)
+        diag_row(mut v, pal, "acc-host", tr(s.lang, "授权服务器", "Authority"), authority_host_only(s.auth.session.url))
+        diag_row(mut v, pal, "acc-dev", tr(s.lang, "本机名称", "This Device"), s.auth.hostname)
+        diag_row(mut v, pal, "acc-key", tr(s.lang, "公钥指纹", "Key ID"), short_fp(s.auth.pk_hex))
+        diag_row(mut v, pal, "acc-rev", tr(s.lang, "域名同步版本", "Domain Revision"), "rev #${s.auth.domain_revision}")
+
+        if !s.auth.sync_error.is_empty() {
+            v.row("acc-sync-err", vein.Style {
                 w: .Fill
-                h: .Fixed(44.0)
+                pad: vein.xy(12.0, 8.0)
+                gap: 6.0
+                align: .Center
+                bg: pal.warn_fill
+                radius: 12.0
+            }) { mut v =>
+                smooth_card(mut v, 12.0)
+                v.icon("exclamationmark.triangle.fill", vein.Style { font: vein.font(13.0, 600), fg: pal.warn_fg })
+                v.text(s.auth.sync_error, vein.Style { w: .Fill, font: vein.font(11.5, 500), fg: pal.warn_fg, lines: 0 })
+            }
+        }
+
+        v.row("acc-btns", vein.Style { w: .Fill, gap: 8.0 }) { mut v =>
+            v.row("account-sync-btn", vein.Style {
+                w: .Fill
+                h: .Fixed(42.0)
                 align: .Center
                 justify: .Center
                 bg: pal.accent
-                radius: 16.0
+                radius: 15.0
             }) { mut v =>
-                smooth_card(mut v, 16.0)
-                v.on_press(.ConnectAccount)
+                smooth_card(mut v, 15.0)
+                v.on_press(.SyncAccount)
                 v.states(vein.States { pressed: vein.Look { scale: 0.96, opacity: 0.88 }, fade: 0.1 })
-                v.access(tr(s.lang, "接入账号", "Connect account"), vein.Access { role: .Button })
-                v.text(tr(s.lang, "接入账号", "Connect"), vein.Style { font: vein.font(14.0, 700), fg: pal.accent_fg })
+                v.access(tr(s.lang, "同步账号与域名", "Sync account and domains"), vein.Access { role: .Button })
+                v.text(
+                    if s.auth.busy { tr(s.lang, "同步中…", "Syncing…") } else { tr(s.lang, "立即同步", "Sync Now") }
+                    vein.Style { font: vein.font(13.5, 700), fg: pal.accent_fg }
+                )
             }
-            v.row("account-trial", vein.Style {
+            v.row("account-logout-btn", vein.Style {
                 w: .Fill
-                h: .Fixed(44.0)
+                h: .Fixed(42.0)
                 align: .Center
                 justify: .Center
-                bg: pal.block
-                border: pal.input_border
-                border_w: 1.0
-                radius: 16.0
+                bg: pal.danger_fill
+                radius: 15.0
             }) { mut v =>
-                smooth_card(mut v, 16.0)
-                v.on_press(.JoinTrial)
+                smooth_card(mut v, 15.0)
+                v.on_press(.SignOut)
                 v.states(vein.States { pressed: vein.Look { scale: 0.96, opacity: 0.85 }, fade: 0.1 })
-                v.access(tr(s.lang, "试用节点一键接入", "Join trial relay"), vein.Access { role: .Button })
-                v.text(tr(s.lang, "试用节点一键接入", "Trial Relay"), vein.Style { font: vein.font(13.0, 600), fg: pal.text })
+                v.access(tr(s.lang, "退出登录", "Sign out"), vein.Access { role: .Button })
+                v.text(tr(s.lang, "退出登录", "Sign Out"), vein.Style { font: vein.font(13.5, 700), fg: pal.danger_fg })
             }
         }
     }

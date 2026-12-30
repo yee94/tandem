@@ -1,11 +1,32 @@
-/// Tandem Mobile entrypoint: state, messages, host bridge wiring, and Vein FFI exports.
+/// Tandem Mobile entrypoint: state, real auth/authority state machine, host bridge wiring, and Vein FFI exports.
 namespace tandem_mobile
 
 pub const HISTORY_LEN: u64 = 24
 
 pub enum Msg {
+    // Boot & Persistence
+    SettingsLoaded
+    IdentitySeedLoaded
+    DomainKeyLoaded
+    AboutLoaded
+    SecretSaved
     SharedLoaded
     SharedChanged
+    // Real Tandem Auth & Authority Protocol
+    EditLoginLine(str)
+    EditHostname(str)
+    PasteLoginLine
+    LoginClipboardReplied
+    SubmitLogin
+    OpenTrialWeb
+    OpenSelfHostDocs
+    AuthRpcReplied
+    DomainRpcReplied
+    PollAdmission
+    SyncAccount
+    CancelAdmission
+    SignOut
+    // Split-Tunnel VPN & Bridge
     TunnelStatusReplied
     TunnelStartReplied
     TunnelStopReplied
@@ -26,10 +47,8 @@ pub enum Msg {
     EditAliasHost(str)
     EditAliasPort(str)
     AddAlias
+    RemoveAlias(str)
     EditDnsQuery(str)
-    EditAccount(str)
-    ConnectAccount
-    JoinTrial
     SetLogFilter(u64)
     SetTheme(ThemeMode)
     ToggleGlass
@@ -83,11 +102,11 @@ pub struct State {
     mode: RouteMode = .Split
     zone: str = DEFAULT_ZONE
     zone_draft: str = DEFAULT_ZONE
-    account: str = "trial@tandem.net · relay.tandem.dev"
-    account_draft: str = ""
+    account: str = ""
     theme: ThemeMode = .Dark
     liquid_glass: bool = true
     lang: Lang = .Zh
+    auth: AuthState = AuthState {}
     devices: Vec<DeviceEntry> = []
     pending: Vec<PendingDevice> = []
     aliases: Vec<AliasEntry> = []
@@ -98,42 +117,19 @@ pub struct State {
     up_history: Vec<u64> = []
     down_history: Vec<u64> = []
     alias_label_draft: str = ""
-    alias_host_draft: str = "macbook"
+    alias_host_draft: str = ""
     alias_port_draft: str = "3000"
-    dns_query: str = "macbook.tandem"
+    dns_query: str = ""
     toast: str = ""
     next_id: u64 = 100
     external_stats_seen: bool = false
     tick_seq: u64 = 0
+    about_model: str = ""
     rd: RdSession = RdSession {}
     updater: UpdaterState = UpdaterState {}
 }
 
-pub fn initial_state() -> State {
-    let devices: Vec<DeviceEntry> = [
-        DeviceEntry { id: 1, name: "MacBook Pro", host_label: "macbook", path: .Lan, online: true, latency_ms: 2, os: "macOS" }
-        DeviceEntry { id: 2, name: "Linux Dev Box", host_label: "linux-dev", path: .Ipv6, online: true, latency_ms: 14, os: "Linux" }
-        DeviceEntry { id: 3, name: "Home NAS", host_label: "nas", path: .Udp, online: true, latency_ms: 26, os: "Linux" }
-        DeviceEntry { id: 4, name: "Cloud Relay Node", host_label: "edge", path: .Relay, online: true, latency_ms: 42, os: "Linux" }
-    ]
-    let pending: Vec<PendingDevice> = [
-        PendingDevice { id: 10, name: "iPad Pro", fingerprint: "ED25519:7A9C-4E1F", os: "iPadOS" }
-    ]
-    let aliases: Vec<AliasEntry> = [
-        AliasEntry { id: 1, label: "ai", device_host: "macbook", target_port: 3000 }
-        AliasEntry { id: 2, label: "dev", device_host: "linux-dev", target_port: 8080 }
-    ]
-    let routes = build_route_table(DEFAULT_ZONE, devices, aliases)
-    let mac_ip = domain_ip_str("macbook.tandem")
-    let ai_ip = domain_ip_str("ai.tandem")
-    let dev_ip = domain_ip_str("dev.tandem")
-    let edge_ip = domain_ip_str("edge.tandem")
-    let logs: Vec<TrafficLog> = [
-        TrafficLog { time: "23:10:42", domain: "ai.tandem", path: .Lan, detail: "${ai_ip}:3000" }
-        TrafficLog { time: "23:10:15", domain: "dev.tandem", path: .Ipv6, detail: "${dev_ip}:8080" }
-        TrafficLog { time: "23:09:50", domain: "macbook.tandem", path: .Lan, detail: "${mac_ip}:80" }
-        TrafficLog { time: "23:09:12", domain: "edge.tandem", path: .Relay, detail: "${edge_ip}:443" }
-    ]
+pub fn initial_state_with_rng(rng: Drbg) -> State {
     let up_history: Vec<u64> = []
     let down_history: Vec<u64> = []
     for _ in 0..HISTORY_LEN {
@@ -141,14 +137,20 @@ pub fn initial_state() -> State {
         down_history.push(0)
     }
     State {
-        devices: move devices
-        pending: move pending
-        aliases: move aliases
-        routes: move routes
-        logs: move logs
+        auth: AuthState { rng }
         up_history: move up_history
         down_history: move down_history
     }
+}
+
+pub fn initial_state() -> State {
+    let test_seed: [u8; 32] = [
+        0x54, 0x61, 0x6e, 0x64, 0x65, 0x6d, 0x4d, 0x6f,
+        0x62, 0x69, 0x6c, 0x65, 0x54, 0x65, 0x73, 0x74,
+        0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08,
+        0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f, 0x10
+    ]
+    initial_state_with_rng(drbg_from_seed(test_seed[..]))
 }
 
 priv fn push_sample(mut ring: Vec<u64>, val: u64) {
@@ -160,6 +162,9 @@ priv fn push_sample(mut ring: Vec<u64>, val: u64) {
 
 priv fn rebuild_routes(mut s: State) {
     s.routes = build_route_table(s.zone, s.devices, s.aliases)
+    if s.dns_query.is_empty() && !s.routes.is_empty() {
+        s.dns_query = s.routes[0].domain.clone()
+    }
 }
 
 priv fn sync_all(s: State, mut c: vein.Cmds<Msg>) {
@@ -179,6 +184,261 @@ priv fn fetch_update_manifest(ch: UpdateChannel, mut c: vein.Cmds<Msg>) {
     system.fetch(mut c, "updater-manifest", req, [("User-Agent", "TandemMobile/1.0")], .UpdateCheckReplied)
 }
 
+priv fn send_authority_rpc(
+    mut s: State
+    mut c: vein.Cmds<Msg>
+    op: AuthorityOp
+    sess: AuthSession
+    wire_op: str
+    target: str
+    target_card: str
+) {
+    let now_ns = next_issued_ns(mut s.auth, c.env.now_ms)
+    let challenge = hex_encode(drbg_bytes(mut s.auth.rng, 32, c.env.now_ms).view_of())
+    let .Some(built) = build_authority_request(sess.pin, s.auth.my_card, s.auth.sk_hex, wire_op, target, now_ns, challenge, .None, mut s.auth.rng) else {
+        s.auth.busy = false
+        s.auth.error = tr(s.lang, "构造加密授权请求失败", "Failed to build signed authority request")
+        return
+    }
+    s.auth.pending_rpc = PendingRpc {
+        op
+        request_text: built.request_text
+        session: sess.clone()
+        domain_key_hex: s.auth.domain_key_hex.clone()
+        target_card: target_card.clone()
+    }
+    let req = system.Request {
+        url: sess.url
+        verb: "POST"
+        body: built.body.view_of()
+        patience_ms: 10000
+        follow: false
+    }
+    system.fetch(mut c, "auth-rpc", req, [("Content-Type", "application/octet-stream")], .AuthRpcReplied)
+}
+
+priv fn start_inbox_sync(mut s: State, mut c: vein.Cmds<Msg>) {
+    if !s.auth.has_session || s.auth.phase != .LoggedIn { return }
+    let sess = s.auth.session.clone()
+    send_authority_rpc(mut s, mut c, .Inbox, sess, "inbox:${s.auth.session.account}", "-", "")
+}
+
+priv fn start_admission_poll(mut s: State, mut c: vein.Cmds<Msg>) {
+    if !s.auth.has_waiting { return }
+    s.auth.busy = true
+    let sess = s.auth.waiting.clone()
+    send_authority_rpc(mut s, mut c, .PollAdmission, sess, "admission:${s.auth.waiting.account}", "-", "")
+}
+
+priv fn start_domains_sync(mut s: State, mut c: vein.Cmds<Msg>) {
+    if !s.auth.has_session || s.auth.phase != .LoggedIn || s.auth.domain_key_hex.len() != 64 { return }
+    let sess = s.auth.session.clone()
+    let now_ns = next_issued_ns(mut s.auth, c.env.now_ms)
+    let challenge = hex_encode(drbg_bytes(mut s.auth.rng, 32, c.env.now_ms).view_of())
+    let .Some(built) = build_authority_request(
+        sess.pin, s.auth.my_card, s.auth.sk_hex,
+        "domains:${sess.account}", "${s.auth.domain_revision}",
+        now_ns, challenge, .None, mut s.auth.rng
+    ) else { return }
+    s.auth.domain_rpc_req = built.request_text
+    s.auth.domain_rpc_op = .Domains
+    let req = system.Request {
+        url: sess.url
+        verb: "POST"
+        body: built.body.view_of()
+        patience_ms: 10000
+        follow: false
+    }
+    system.fetch(mut c, "auth-domains", req, [("Content-Type", "application/octet-stream")], .DomainRpcReplied)
+}
+
+priv fn start_domains_publish(mut s: State, mut c: vein.Cmds<Msg>, next_zone: str, next_rows: Vec<str>) -> bool {
+    if !s.auth.has_session || s.auth.phase != .LoggedIn || s.auth.domain_key_hex.len() != 64 {
+        s.toast = tr(s.lang, "缺少域名加密密钥，请重新登录后同步", "Missing domain encryption key; sign in again")
+        return false
+    }
+    let next_rev = s.auth.domain_revision + 1
+    let .Some(snapshot) = encrypt_domain_snapshot(
+        next_zone, next_rows, next_rev,
+        s.auth.domain_key_hex, s.auth.session.pin, s.auth.session.account, .None, mut s.auth.rng, c.env.now_ms
+    ) else {
+        s.toast = tr(s.lang, "加密域名配置失败", "Failed to encrypt domain snapshot")
+        return false
+    }
+    let sess = s.auth.session.clone()
+    let now_ns = next_issued_ns(mut s.auth, c.env.now_ms)
+    let challenge = hex_encode(drbg_bytes(mut s.auth.rng, 32, c.env.now_ms).view_of())
+    let .Some(built) = build_authority_request(
+        sess.pin, s.auth.my_card, s.auth.sk_hex,
+        "putdomains:${sess.account}", snapshot.clone(),
+        now_ns, challenge, .None, mut s.auth.rng
+    ) else {
+        s.toast = tr(s.lang, "构造域名同步请求失败", "Failed to build domain publish request")
+        return false
+    }
+    s.auth.domain_rpc_req = built.request_text
+    s.auth.domain_rpc_op = .PutDomains
+    s.auth.domain_rpc_zone = next_zone.clone()
+    s.auth.domain_rpc_rows = next_rows.clone()
+    s.auth.domain_rpc_revision = next_rev
+    s.auth.domain_rpc_snapshot = snapshot
+    let req = system.Request {
+        url: sess.url
+        verb: "POST"
+        body: built.body.view_of()
+        patience_ms: 10000
+        follow: false
+    }
+    system.fetch(mut c, "auth-domains", req, [("Content-Type", "application/octet-stream")], .DomainRpcReplied)
+    true
+}
+
+priv fn apply_cached_domains(mut s: State) {
+    if !s.auth.has_session || s.auth.domain_cache.is_empty() || s.auth.domain_key_hex.len() != 64 { return }
+    let .Some(cfg) = decrypt_domain_snapshot(
+        s.auth.domain_cache, s.auth.domain_key_hex,
+        s.auth.session.pin, s.auth.session.account
+    ) else { return }
+    s.zone = cfg.zone.clone()
+    s.zone_draft = cfg.zone.clone()
+    s.auth.domain_revision = cfg.revision
+    s.auth.domain_raw_rows = cfg.rows.clone()
+    s.aliases = aliases_from_domain_rows(cfg.rows, cfg.zone)
+    rebuild_routes(mut s)
+}
+
+priv fn enter_logged_in(mut s: State, sess: AuthSession, mut c: vein.Cmds<Msg>) {
+    s.auth.session = sess.clone()
+    s.auth.has_session = true
+    s.auth.has_waiting = false
+    s.auth.waiting = AuthSession {}
+    s.auth.phase = .LoggedIn
+    s.auth.busy = false
+    s.auth.busy_label = ""
+    s.auth.error = ""
+    s.auth.sync_error = ""
+    s.auth.login_input = ""
+    s.auth.captured_url = ""
+    s.auth.captured_pin = ""
+    s.auth.captured_account = ""
+    s.auth.captured_secret = ""
+    s.account = "${sess.account} · ${authority_host_only(sess.url)}"
+    if s.alias_host_draft.is_empty() {
+        s.alias_host_draft = s.auth.hostname.clone()
+    }
+    s.auth.founders.insert(sess.issuer.clone(), sess.anchor.clone())
+    system.set(mut c, "auth.session", session_to_line(sess))
+    system.unset(mut c, "auth.waiting")
+    system.set(mut c, "auth.founders", serialize_kv_map(s.auth.founders))
+    system.set_shared(mut c, "tandem.account", s.account)
+    apply_cached_domains(mut s)
+    start_inbox_sync(mut s, mut c)
+    start_domains_sync(mut s, mut c)
+}
+
+priv fn clear_session_to_logged_out(mut s: State, mut c: vein.Cmds<Msg>, reason: str) {
+    if s.running || s.starting {
+        s.running = false
+        s.starting = false
+        s.stats = StatsSnapshot {}
+        system.ask_swift(mut c, "tunnel.stop", "", .TunnelStopReplied)
+    }
+    s.auth.phase = .LoggedOut
+    s.auth.has_session = false
+    s.auth.session = AuthSession {}
+    s.auth.has_waiting = false
+    s.auth.waiting = AuthSession {}
+    s.auth.domain_key_hex = ""
+    s.auth.domain_revision = 0
+    s.auth.domain_raw_rows = []
+    s.auth.domain_cache = ""
+    s.auth.busy = false
+    s.auth.busy_label = ""
+    s.auth.sync_error = ""
+    s.auth.error = reason.clone()
+    s.auth.pending_rpc = PendingRpc {}
+    s.auth.domain_rpc_op = .None
+    s.auth.domain_rpc_req = ""
+    s.account = ""
+    s.zone = DEFAULT_ZONE
+    s.zone_draft = DEFAULT_ZONE
+    s.devices = []
+    s.pending = []
+    s.aliases = []
+    s.routes = []
+    s.logs = []
+    s.dns_query = ""
+    s.tab = 0
+    s.rd.open = false
+    system.unset(mut c, "auth.session")
+    system.unset(mut c, "auth.waiting")
+    system.unset(mut c, "auth.domain_cache")
+    system.forget_secret(mut c, SECRET_DOMAIN_KEY, .SecretSaved)
+    sync_all(s, mut c)
+}
+
+priv fn finalize_boot(mut s: State, mut c: vein.Cmds<Msg>) {
+    if s.auth.phase != .Booting { return }
+    if !s.auth.boot_settings_done || !s.auth.boot_seed_done || !s.auth.boot_domain_key_done || !s.auth.boot_about_done {
+        return
+    }
+    let default_host = if !s.auth.hostname.is_empty() {
+        s.auth.hostname.clone()
+    } else if !s.about_model.is_empty() {
+        s.about_model.clone()
+    } else if c.env.platform == .Android {
+        "android"
+    } else if c.env.platform == .Ios {
+        "iphone"
+    } else {
+        "tandem-mobile"
+    }
+
+    if s.auth.seed_hex.len() == 64 {
+        if hex_decode(s.auth.seed_hex) is .Some(seed) && seed.len() == 32 {
+            let _ = init_identity_from_seed(mut s.auth, seed.view_of(), default_host)
+        }
+    }
+    if s.auth.pk_hex.len() != 64 {
+        let fresh_seed = drbg_bytes(mut s.auth.rng, 32, c.env.now_ms)
+        let _ = init_identity_from_seed(mut s.auth, fresh_seed.view_of(), default_host)
+        system.keep_secret(mut c, SECRET_IDENTITY_SEED, fresh_seed.view_of(), .Started, .SecretSaved)
+        system.set(mut c, "auth.hostname", s.auth.hostname)
+    }
+
+    if s.auth.has_session {
+        let sess = s.auth.session.clone()
+        if authentic_sig(sess.issuer, grant_body(sess.pin, "join:${sess.account}", s.auth.my_card), sess.certificate) {
+            s.auth.phase = .LoggedIn
+            s.account = "${sess.account} · ${authority_host_only(sess.url)}"
+            if s.alias_host_draft.is_empty() {
+                s.alias_host_draft = s.auth.hostname.clone()
+            }
+            apply_cached_domains(mut s)
+            sync_all(s, mut c)
+            start_inbox_sync(mut s, mut c)
+            start_domains_sync(mut s, mut c)
+            return
+        }
+        s.auth.has_session = false
+        s.auth.session = AuthSession {}
+    }
+
+    if s.auth.has_waiting {
+        let wait_sess = s.auth.waiting.clone()
+        if authentic_sig(wait_sess.issuer, grant_body(wait_sess.pin, "join:${wait_sess.account}", s.auth.my_card), wait_sess.certificate) {
+            s.auth.phase = .AwaitingApproval
+            start_admission_poll(mut s, mut c)
+            return
+        }
+        s.auth.has_waiting = false
+        s.auth.waiting = AuthSession {}
+    }
+
+    s.auth.phase = .LoggedOut
+    s.account = ""
+}
+
 pub fn init(mut s: State, mut c: vein.Cmds<Msg>) {
     if c.env.platform == .Android { s.backend = "android" }
     let app: system.Appearance = match s.theme {
@@ -188,6 +448,10 @@ pub fn init(mut s: State, mut c: vein.Cmds<Msg>) {
         .System => .System
     }
     system.appear_kept(mut c, app)
+    system.get_settings(mut c, .SettingsLoaded)
+    system.get_secret(mut c, SECRET_IDENTITY_SEED, "", .IdentitySeedLoaded)
+    system.get_secret(mut c, SECRET_DOMAIN_KEY, "", .DomainKeyLoaded)
+    system.get_about(mut c, .AboutLoaded)
     system.get_shared(mut c, .SharedLoaded)
     system.ask_swift(mut c, "tunnel.status", "", .TunnelStatusReplied)
     if c.env.platform == .Ios || c.env.platform == .Mac {
@@ -198,10 +462,29 @@ pub fn init(mut s: State, mut c: vein.Cmds<Msg>) {
 pub fn view(s: State, mut v: vein.View<Msg>) {
     system.on_shared(mut v, .SharedChanged)
     system.on_host(mut v) { name, text => .HostEvent(name.clone(), text.clone()) }
-    if s.running { v.every("tick", 1000, .Tick) }
 
     let e = v.env
     let pal = palette(s.theme, e.dark)
+
+    // Strict authentication gate: never show Dashboard / VPN / Devices until logged in.
+    if s.auth.phase == .Booting {
+        booting_page(s, pal, mut v)
+        return
+    }
+    if s.auth.phase == .LoggedOut {
+        login_page(s, pal, mut v)
+        return
+    }
+    if s.auth.phase == .AwaitingApproval {
+        v.every("auth-poll", 4000, .PollAdmission)
+        awaiting_approval_page(s, pal, mut v)
+        return
+    }
+
+    // LoggedIn: enable live tunnel ticker & periodic authority sync
+    if s.running { v.every("tick", 1000, .Tick) }
+    v.every("auth-sync", 15000, .SyncAccount)
+
     if s.rd.open {
         let kb_h: f32 = if s.rd.keyboard_open { 104.0 + std.f32.max(e.safe.b, 10.0) } else { 0.0 }
         let stage_w = std.f32.max(200.0, e.w)
@@ -231,21 +514,7 @@ pub fn view(s: State, mut v: vein.View<Msg>) {
         }
 
         if s.toast.len() > 0 {
-            v.row("toast", vein.Style {
-                pad: vein.xy(16.0, 10.0)
-                gap: 8.0
-                align: .Center
-                bg: pal.card
-                border: pal.accent
-                border_w: 1.0
-                radius: 20.0
-            }) { mut v =>
-                v.pin(vein.PIN_L | vein.PIN_R | vein.PIN_T, vein.Insets { l: side + 12.0, t: e.safe.t + 8.0, r: side + 12.0 })
-                smooth_card(mut v, 20.0)
-                v.on_press(.DismissToast)
-                v.icon("checkmark.circle.fill", vein.Style { font: vein.font(14.0, 600), fg: pal.accent })
-                v.text(s.toast, vein.Style { w: .Fill, font: vein.font(13.0, 600), fg: pal.text, lines: 1 })
-            }
+            toast_pill(s, pal, side, e.safe.t, mut v)
         }
 
         navigation_dock(s, pal, mut v)
@@ -254,19 +523,79 @@ pub fn view(s: State, mut v: vein.View<Msg>) {
 
 pub fn on(mut s: State, move msg: Msg, mut c: vein.Cmds<Msg>) {
     match move msg {
+        .SettingsLoaded => {
+            if system.done(c.reply) {
+                let all = system.settings(c.reply)
+                if all.get_view("auth.hostname") is .Some(h) && valid_host_label(h.trim()) {
+                    s.auth.hostname = h.trim().clone()
+                    s.auth.hostname_draft = h.trim().clone()
+                }
+                if all.get_view("auth.founders") is .Some(raw) {
+                    s.auth.founders = parse_kv_map(raw)
+                }
+                if all.get_view("auth.blocked") is .Some(raw) {
+                    s.auth.blocked = parse_kv_map(raw)
+                }
+                if all.get_view("auth.domain_cache") is .Some(raw) {
+                    s.auth.domain_cache = raw.to_owned()
+                }
+                if all.get_view("auth.session") is .Some(line) {
+                    if parse_session_line(line) is .Some(sess) {
+                        s.auth.session = move sess
+                        s.auth.has_session = true
+                    }
+                }
+                if all.get_view("auth.waiting") is .Some(line) {
+                    if parse_session_line(line) is .Some(sess) {
+                        s.auth.waiting = move sess
+                        s.auth.has_waiting = true
+                    }
+                }
+                if all.get_view("tandem.lang") is .Some(l) {
+                    s.lang = if l == "en" { .En } else { .Zh }
+                }
+                if all.get_view("tandem.theme") is .Some(t) {
+                    s.theme = if t == "light" { .Light } else if t == "black" { .PureBlack } else if t == "system" { .System } else { .Dark }
+                }
+                if all.get_view("tandem.glass") is .Some(g) {
+                    s.liquid_glass = g != "0"
+                }
+                if all.get_view("tandem.mode") is .Some(m) {
+                    s.mode = parse_route_mode(m)
+                }
+            }
+            s.auth.boot_settings_done = true
+            finalize_boot(mut s, mut c)
+        }
+        .IdentitySeedLoaded => {
+            if system.done(c.reply) && c.reply.body.len() == 32 {
+                s.auth.seed_hex = hex_encode(c.reply.body.view_of())
+            }
+            s.auth.boot_seed_done = true
+            finalize_boot(mut s, mut c)
+        }
+        .DomainKeyLoaded => {
+            if system.done(c.reply) && c.reply.body.len() == 32 {
+                s.auth.domain_key_hex = hex_encode(c.reply.body.view_of())
+            }
+            s.auth.boot_domain_key_done = true
+            finalize_boot(mut s, mut c)
+        }
+        .AboutLoaded => {
+            if system.done(c.reply) {
+                let info = system.about(c.reply)
+                if !info.model.is_empty() {
+                    s.about_model = info.model
+                }
+            }
+            s.auth.boot_about_done = true
+            finalize_boot(mut s, mut c)
+        }
+        .SecretSaved => {}
         .SharedLoaded => {
             if system.done(c.reply) {
                 let all = system.settings(c.reply)
-                if all.get_view("tandem.zone") is .Some(z) {
-                    let clean = valid_zone(z)
-                    if !clean.is_empty() {
-                        s.zone = clean.clone()
-                        s.zone_draft = clean
-                        rebuild_routes(mut s)
-                    }
-                }
                 if all.get_view("tandem.mode") is .Some(m) { s.mode = parse_route_mode(m) }
-                if all.get_view("tandem.account") is .Some(a) { if !a.trim().is_empty() { s.account = a.to_owned() } }
                 if all.get_view("tandem.status") is .Some(st) {
                     if st == "running" { s.running = true; s.starting = false }
                     else if st == "stopped" { s.running = false; s.starting = false }
@@ -287,6 +616,374 @@ pub fn on(mut s: State, move msg: Msg, mut c: vein.Cmds<Msg>) {
             }
         }
         .SharedChanged => system.get_shared(mut c, .SharedLoaded)
+        .EditLoginLine(raw) => {
+            capture_login_line(mut s.auth, raw)
+        }
+        .EditHostname(raw) => {
+            s.auth.hostname_draft = move raw
+            s.auth.error = ""
+        }
+        .PasteLoginLine => {
+            system.haptic(mut c, .Light)
+            system.paste_text(mut c, .LoginClipboardReplied)
+        }
+        .LoginClipboardReplied => {
+            if system.done(c.reply) {
+                let txt = c.reply.text().trim()
+                if txt.is_empty() {
+                    s.toast = tr(s.lang, "剪贴板为空", "Clipboard is empty")
+                    return
+                }
+                capture_login_line(mut s.auth, txt)
+                let preview = preview_login_state(s.auth)
+                if preview.valid {
+                    system.haptic(mut c, .Success)
+                    s.toast = tr(s.lang, "已识别账号 ${preview.account}，点击登录即可接入", "Parsed account ${preview.account}")
+                } else {
+                    system.haptic(mut c, .Warning)
+                }
+            } else {
+                s.toast = tr(s.lang, "未能读取剪贴板内容", "Unable to read clipboard")
+            }
+        }
+        .OpenTrialWeb => {
+            system.haptic(mut c, .Light)
+            system.open(mut c, TRIAL_URL, .OpenWebReplied)
+        }
+        .OpenSelfHostDocs => {
+            system.haptic(mut c, .Light)
+            system.open(mut c, DEPLOYMENT_URL, .OpenWebReplied)
+        }
+        .SubmitLogin => {
+            if s.auth.busy { return }
+            let host_clean = s.auth.hostname_draft.trim()
+            if !valid_host_label(host_clean) {
+                s.auth.error = tr(s.lang, "本机设备名无效（仅允许字母、数字与连字符，不可用连字符开头或结尾）", "Invalid device name (letters, digits, and hyphens only)")
+                system.haptic(mut c, .Error)
+                return
+            }
+            if !update_local_hostname(mut s.auth, host_clean) {
+                s.auth.error = tr(s.lang, "设备身份尚未就绪，请重试", "Device identity not ready")
+                system.haptic(mut c, .Error)
+                return
+            }
+            system.set(mut c, "auth.hostname", s.auth.hostname)
+
+            let url = s.auth.captured_url.clone()
+            let pin = s.auth.captured_pin.clone()
+            let account = s.auth.captured_account.clone()
+            let secret = s.auth.captured_secret.clone()
+            if secret.len() != 64 {
+                let parts = split_ascii_tokens(s.auth.login_input)
+                if parts.len() == 4 {
+                    url = parts[0].clone()
+                    pin = std.text.lower(parts[1])
+                    account = std.text.lower(parts[2])
+                    secret = std.text.lower(parts[3])
+                }
+            }
+            let now_ns = next_issued_ns(mut s.auth, c.env.now_ms)
+            let .Some(built) = build_join_request(url, pin, account, secret, s.auth.my_card, s.auth.sk_hex, now_ns, mut s.auth.rng) else {
+                s.auth.error = tr(s.lang, "登录口令无效，请确认 4 段内容完整无误", "Invalid login line; check all 4 fields")
+                system.haptic(mut c, .Error)
+                return
+            }
+            // Immediately wipe account secret from visible input & captured field
+            s.auth.captured_secret = ""
+            s.auth.login_input = "$url $pin"
+            s.auth.busy = true
+            s.auth.busy_label = tr(s.lang, "正在向授权服务器验证…", "Verifying with authority…")
+            s.auth.error = ""
+            system.haptic(mut c, .Medium)
+
+            s.auth.pending_rpc = PendingRpc {
+                op: .Join
+                request_text: built.request_text
+                session: AuthSession {
+                    url: url.clone()
+                    pin: pin.clone()
+                    account: account.clone()
+                    issuer: built.issuer
+                    certificate: built.certificate
+                    anchor: ""
+                }
+                domain_key_hex: built.domain_key_hex
+            }
+            let req = system.Request {
+                url
+                verb: "POST"
+                body: built.body.view_of()
+                patience_ms: 10000
+                follow: false
+            }
+            system.fetch(mut c, "auth-rpc", req, [("Content-Type", "application/octet-stream")], .AuthRpcReplied)
+        }
+        .PollAdmission => {
+            if s.auth.phase != .AwaitingApproval || s.auth.busy { return }
+            start_admission_poll(mut s, mut c)
+        }
+        .SyncAccount => {
+            if s.auth.phase != .LoggedIn || s.auth.busy { return }
+            start_inbox_sync(mut s, mut c)
+            start_domains_sync(mut s, mut c)
+        }
+        .CancelAdmission => {
+            system.haptic(mut c, .Warning)
+            if s.auth.has_waiting {
+                let sess = s.auth.waiting.clone()
+                send_authority_rpc(mut s, mut c, .Leave, sess, "leave:${s.auth.waiting.account}", "-", "")
+            }
+            clear_session_to_logged_out(mut s, mut c, "")
+            s.toast = tr(s.lang, "已取消加入申请", "Join request cancelled")
+        }
+        .SignOut => {
+            system.haptic(mut c, .Medium)
+            if s.auth.has_session {
+                let sess = s.auth.session.clone()
+                send_authority_rpc(mut s, mut c, .Leave, sess, "leave:${s.auth.session.account}", "-", "")
+            }
+            clear_session_to_logged_out(mut s, mut c, "")
+            s.toast = tr(s.lang, "已退出当前账号", "Signed out")
+        }
+        .AuthRpcReplied => {
+            let rpc = s.auth.pending_rpc.clone()
+            let op = rpc.op
+            s.auth.pending_rpc = PendingRpc {}
+            s.auth.busy = false
+            s.auth.busy_label = ""
+            if op == .None || op == .Leave { return }
+
+            if !system.done(c.reply) {
+                let reason = system.words(c.reply)
+                let msg = if reason.len() > 0 {
+                    tr(s.lang, "无法连接授权服务器：$reason", "Cannot reach authority: $reason")
+                } else {
+                    tr(s.lang, "无法连接授权服务器，请检查网络或地址", "Cannot reach authority server")
+                }
+                if op == .Join || op == .JoinVerifyAdmission || op == .PollAdmission {
+                    s.auth.error = msg
+                } else {
+                    s.auth.sync_error = msg
+                }
+                return
+            }
+
+            let ans = system.answer(c.reply)
+            if !ans.ok() {
+                let msg = if ans.status == 403 {
+                    tr(s.lang, "授权服务器拒绝请求（账号名、密钥或设备名可能冲突或未生效）", "Authority rejected request (check login line, account key, or device name conflict)")
+                } else {
+                    tr(s.lang, "授权服务器返回 HTTP ${ans.status}", "Authority returned HTTP ${ans.status}")
+                }
+                if op == .Join || op == .JoinVerifyAdmission {
+                    s.auth.error = msg
+                    system.haptic(mut c, .Error)
+                } else if op == .PollAdmission {
+                    s.auth.error = msg
+                } else {
+                    s.auth.sync_error = msg
+                }
+                return
+            }
+
+            let .Some((reply_account, reply_state)) = verify_authority_reply(
+                ans.text(), rpc.request_text, rpc.session.pin, rpc.session.account, s.auth.sk_hex
+            ) else {
+                let msg = tr(s.lang, "授权服务器响应签名校验失败（疑似中间人或公钥不匹配）", "Authority reply signature verification failed")
+                if op == .Join || op == .JoinVerifyAdmission || op == .PollAdmission {
+                    s.auth.error = msg
+                    system.haptic(mut c, .Error)
+                } else {
+                    s.auth.sync_error = msg
+                }
+                return
+            }
+
+            if op == .Join {
+                let parts = reply_state.split(" ")
+                if parts.len() != 2 || !valid_ed_key(parts[1]) {
+                    s.auth.error = tr(s.lang, "授权服务器返回了无效的账号状态", "Invalid join reply from authority")
+                    system.haptic(mut c, .Error)
+                    return
+                }
+                let status_word = parts[0]
+                let anchor = parts[1].clone()
+                if s.auth.founders.get_view(rpc.session.issuer) is .Some(pinned) {
+                    if pinned != anchor {
+                        s.auth.error = tr(s.lang, "检测到账号创始设备锚点被篡改，已中止登录", "Account founder anchor mismatch; login aborted")
+                        system.haptic(mut c, .Error)
+                        return
+                    }
+                }
+                // Persist derived domain encryption key in Keychain/Keystore
+                if rpc.domain_key_hex.len() == 64 {
+                    s.auth.domain_key_hex = rpc.domain_key_hex.clone()
+                    if hex_decode(rpc.domain_key_hex) is .Some(dk_bytes) && dk_bytes.len() == 32 {
+                        system.keep_secret(mut c, SECRET_DOMAIN_KEY, dk_bytes.view_of(), .Started, .SecretSaved)
+                    }
+                }
+                let full_sess = AuthSession {
+                    url: rpc.session.url.clone()
+                    pin: rpc.session.pin.clone()
+                    account: reply_account
+                    issuer: rpc.session.issuer.clone()
+                    certificate: rpc.session.certificate.clone()
+                    anchor: anchor.clone()
+                }
+                if status_word == "pending" {
+                    s.auth.waiting = full_sess.clone()
+                    s.auth.has_waiting = true
+                    s.auth.phase = .AwaitingApproval
+                    s.auth.error = ""
+                    system.set(mut c, "auth.waiting", session_to_line(full_sess))
+                    system.haptic(mut c, .Success)
+                    s.toast = tr(s.lang, "已提交加入申请，请在已有设备上批准", "Join request submitted; approve from a trusted device")
+                } else if status_word == "ok" {
+                    if anchor == s.auth.pk_hex {
+                        // First device (account founder) — directly admitted with zero server forgery risk
+                        enter_logged_in(mut s, full_sess, mut c)
+                        system.haptic(mut c, .Success)
+                        s.toast = tr(s.lang, "已登录账号 ${s.auth.session.account}", "Signed in as ${s.auth.session.account}")
+                    } else {
+                        // Re-joining previously approved device: verify signed approval chain before entering app
+                        s.auth.busy = true
+                        s.auth.busy_label = tr(s.lang, "正在校验设备信任链…", "Verifying device trust chain…")
+                        send_authority_rpc(mut s, mut c, .JoinVerifyAdmission, full_sess, "admission:${full_sess.account}", "-", "")
+                    }
+                } else {
+                    s.auth.error = tr(s.lang, "未知的授权状态：$status_word", "Unexpected join state: $status_word")
+                    system.haptic(mut c, .Error)
+                }
+            } else if op == .JoinVerifyAdmission || op == .PollAdmission {
+                if reply_state == "pending" {
+                    s.auth.error = ""
+                    return
+                }
+                if reply_state == "rejected" {
+                    clear_session_to_logged_out(mut s, mut c, tr(s.lang, "加入申请已被同账号已有设备拒绝", "Join request was rejected by a trusted device"))
+                    system.haptic(mut c, .Warning)
+                    return
+                }
+                let .Some(res) = verify_trust_ledger(rpc.session, s.auth.my_card, "admission", reply_state, mut s.auth.blocked) else {
+                    s.auth.error = tr(s.lang, "设备信任链验证未通过，拒绝接入", "Device trust chain verification failed")
+                    system.haptic(mut c, .Error)
+                    return
+                }
+                if res.blocked_updated {
+                    system.set(mut c, "auth.blocked", serialize_kv_map(s.auth.blocked))
+                }
+                enter_logged_in(mut s, rpc.session, mut c)
+                system.haptic(mut c, .Success)
+                s.toast = tr(s.lang, "设备已获批准，欢迎进入 Tandem", "Device approved; signed in")
+            } else if op == .Inbox {
+                let .Some(res) = verify_trust_ledger(rpc.session, s.auth.my_card, "inbox", reply_state, mut s.auth.blocked) else {
+                    s.auth.sync_error = tr(s.lang, "设备目录签名校验失败或本机已被撤销", "Device directory verification failed or device revoked")
+                    return
+                }
+                if res.blocked_updated {
+                    system.set(mut c, "auth.blocked", serialize_kv_map(s.auth.blocked))
+                }
+                s.auth.sync_error = ""
+                s.devices = devices_from_cards(res.ready_cards, s.auth.my_card)
+                s.pending = pending_from_cards(res.pending_cards, s.auth.my_card)
+                if s.alias_host_draft.is_empty() && !s.devices.is_empty() {
+                    s.alias_host_draft = s.devices[0].host_label.clone()
+                }
+                rebuild_routes(mut s)
+                sync_all(s, mut c)
+            } else if op == .Approve {
+                if reply_state == "ok" {
+                    system.haptic(mut c, .Success)
+                    s.toast = tr(s.lang, "已签名批准设备加入账号", "Device cryptographically approved")
+                    start_inbox_sync(mut s, mut c)
+                } else {
+                    s.auth.sync_error = tr(s.lang, "批准设备失败：$reply_state", "Failed to approve device: $reply_state")
+                    system.haptic(mut c, .Error)
+                }
+            } else if op == .Reject {
+                if reply_state == "ok" {
+                    system.haptic(mut c, .Warning)
+                    s.toast = tr(s.lang, "已拒绝该设备的加入申请", "Device request rejected")
+                    start_inbox_sync(mut s, mut c)
+                } else {
+                    s.auth.sync_error = tr(s.lang, "拒绝请求失败：$reply_state", "Failed to reject request: $reply_state")
+                    system.haptic(mut c, .Error)
+                }
+            }
+        }
+        .DomainRpcReplied => {
+            let op = s.auth.domain_rpc_op
+            let req_text = s.auth.domain_rpc_req.clone()
+            let next_zone = s.auth.domain_rpc_zone.clone()
+            let next_rows = s.auth.domain_rpc_rows.clone()
+            let next_rev = s.auth.domain_rpc_revision
+            let next_snap = s.auth.domain_rpc_snapshot.clone()
+            s.auth.domain_rpc_op = .None
+            s.auth.domain_rpc_req = ""
+            if op == .None || !s.auth.has_session { return }
+
+            if !system.done(c.reply) {
+                if op == .PutDomains {
+                    s.toast = tr(s.lang, "域名同步失败，请检查网络", "Domain sync failed")
+                }
+                return
+            }
+            let ans = system.answer(c.reply)
+            if !ans.ok() {
+                if op == .PutDomains {
+                    s.toast = tr(s.lang, "域名保存被服务器拒绝 (HTTP ${ans.status})", "Domain save rejected (HTTP ${ans.status})")
+                }
+                return
+            }
+            let .Some((_, reply_state)) = verify_authority_reply(
+                ans.text(), req_text, s.auth.session.pin, s.auth.session.account, s.auth.sk_hex
+            ) else {
+                s.auth.sync_error = tr(s.lang, "域名同步响应签名校验失败", "Domain sync reply verification failed")
+                return
+            }
+
+            if op == .Domains {
+                if reply_state == "same" || reply_state == "empty" { return }
+                let .Some(cfg) = decrypt_domain_snapshot(
+                    reply_state, s.auth.domain_key_hex,
+                    s.auth.session.pin, s.auth.session.account
+                ) else {
+                    s.auth.sync_error = tr(s.lang, "端到端域名快照解密失败（密钥可能已轮换）", "Failed to decrypt E2E domain snapshot")
+                    return
+                }
+                if cfg.revision <= s.auth.domain_revision { return }
+                s.zone = cfg.zone.clone()
+                s.zone_draft = cfg.zone.clone()
+                s.auth.domain_revision = cfg.revision
+                s.auth.domain_raw_rows = cfg.rows.clone()
+                s.auth.domain_cache = reply_state.clone()
+                s.aliases = aliases_from_domain_rows(cfg.rows, cfg.zone)
+                system.set(mut c, "auth.domain_cache", reply_state)
+                rebuild_routes(mut s)
+                sync_all(s, mut c)
+            } else if op == .PutDomains {
+                if reply_state == "saved" {
+                    s.zone = next_zone.clone()
+                    s.zone_draft = next_zone.clone()
+                    s.auth.domain_revision = next_rev
+                    s.auth.domain_raw_rows = next_rows.clone()
+                    s.auth.domain_cache = next_snap.clone()
+                    s.aliases = aliases_from_domain_rows(next_rows, next_zone)
+                    system.set(mut c, "auth.domain_cache", next_snap)
+                    rebuild_routes(mut s)
+                    sync_all(s, mut c)
+                    system.haptic(mut c, .Success)
+                    s.toast = tr(s.lang, "域名配置已加密同步 (rev #$next_rev)", "Domains encrypted & synced (rev #$next_rev)")
+                } else if reply_state == "conflict" {
+                    system.haptic(mut c, .Warning)
+                    s.toast = tr(s.lang, "云端域名版本已更新，正在拉取最新配置…", "Domain revision conflict; refreshing…")
+                    start_domains_sync(mut s, mut c)
+                } else {
+                    system.haptic(mut c, .Error)
+                    s.toast = tr(s.lang, "域名保存未确认：$reply_state", "Domain save unconfirmed: $reply_state")
+                }
+            }
+        }
         .TunnelStatusReplied => {
             if system.done(c.reply) {
                 let cols = c.reply.text().trim().split("\t")
@@ -305,6 +1002,7 @@ pub fn on(mut s: State, move msg: Msg, mut c: vein.Cmds<Msg>) {
             }
         }
         .ToggleTunnel => {
+            if s.auth.phase != .LoggedIn { return }
             system.haptic(mut c, .Medium)
             if s.running || s.starting {
                 s.running = false
@@ -338,7 +1036,6 @@ pub fn on(mut s: State, move msg: Msg, mut c: vein.Cmds<Msg>) {
                 s.running = true
                 s.starting = false
             } else if system.outcome(c.reply) == .Unsupported {
-                // Android or desktop stand-in without Swift host bridge keeps local split-tunnel simulation active.
                 s.backend = if c.env.platform == .Android { "android" } else { "sim" }
                 s.running = true
                 s.starting = false
@@ -386,17 +1083,8 @@ pub fn on(mut s: State, move msg: Msg, mut c: vein.Cmds<Msg>) {
             s.tick_seq += 1
             s.stats.uptime_sec += 1
             if !s.external_stats_seen {
-                // Smooth deterministic telemetry wave while local/sim tunnel is active without host stats pushes.
-                let wave = (s.tick_seq * 7 + 3) % 11
-                let up: u64 = 1800 + wave * 640
-                let dn: u64 = 6400 + ((s.tick_seq * 13 + 5) % 17) * 1450
-                s.stats.up_bps = up
-                s.stats.down_bps = dn
-                s.stats.up_total += up
-                s.stats.down_total += dn
-                s.stats.active_conns = std.num.max<u64>(s.devices.len(), 1)
-                push_sample(mut s.up_history, up)
-                push_sample(mut s.down_history, dn)
+                push_sample(mut s.up_history, s.stats.up_bps)
+                push_sample(mut s.down_history, s.stats.down_bps)
             }
             system.set_shared(mut c, "tandem.stats", serialize_stats_tsv(s.stats))
         }
@@ -413,6 +1101,7 @@ pub fn on(mut s: State, move msg: Msg, mut c: vein.Cmds<Msg>) {
         .SetMode(mode) => {
             s.mode = mode
             system.haptic(mut c, .Selection)
+            system.set(mut c, "tandem.mode", mode.wire())
             system.set_shared(mut c, "tandem.mode", mode.wire())
             if s.running {
                 system.ask_swift(mut c, "tunnel.start", "${s.zone}\t${s.mode.wire()}", .TunnelStartReplied)
@@ -420,40 +1109,33 @@ pub fn on(mut s: State, move msg: Msg, mut c: vein.Cmds<Msg>) {
         }
         .RefreshDevices => {
             system.haptic(mut c, .Light)
-            rebuild_routes(mut s)
-            sync_all(s, mut c)
-            s.toast = tr(s.lang, "已同步 ${s.routes.len()} 条分流路由", "Synced ${s.routes.len()} split routes")
+            start_inbox_sync(mut s, mut c)
+            start_domains_sync(mut s, mut c)
+            s.toast = tr(s.lang, "正在从授权服务器同步设备与域名…", "Syncing devices & domains…")
         }
         .ApprovePending(id) => {
-            let found_idx: u64 = s.pending.len()
-            for i in 0..s.pending.len() {
-                if s.pending[i].id == id { found_idx = i; break }
+            if !s.auth.has_session { return }
+            let target_card = ""
+            for p in s.pending {
+                if p.id == id { target_card = p.card.clone(); break }
             }
-            if found_idx < s.pending.len() {
-                let p = s.pending[found_idx]
-                let label = std.text.lower(p.name.trim()).replace(" ", "-")
-                if !valid_dns_name(label) { label = "device-$id" }
-                s.devices.push(DeviceEntry {
-                    id: s.next_id
-                    name: p.name.clone()
-                    host_label: label
-                    path: .Lan
-                    online: true
-                    latency_ms: 8
-                    os: p.os.clone()
-                })
-                s.next_id += 1
-                let _ = s.pending.try_remove(found_idx)
-                rebuild_routes(mut s)
-                sync_all(s, mut c)
-                system.haptic(mut c, .Success)
-                s.toast = tr(s.lang, "已批准设备加入账号", "Device approved")
+            if !valid_device_card(target_card) { return }
+            let .Some(signed_target) = build_approve_target(s.auth.session, s.auth.sk_hex, target_card) else {
+                s.toast = tr(s.lang, "生成设备批准签名失败", "Failed to sign approval")
+                return
             }
+            let sess = s.auth.session.clone()
+            send_authority_rpc(mut s, mut c, .Approve, sess, "approve:${s.auth.session.account}", signed_target, target_card)
         }
         .RejectPending(id) => {
-            s.pending.retain { p => p.id != id }
-            system.haptic(mut c, .Warning)
-            s.toast = tr(s.lang, "已拒绝接入请求", "Device request rejected")
+            if !s.auth.has_session { return }
+            let target_card = ""
+            for p in s.pending {
+                if p.id == id { target_card = p.card.clone(); break }
+            }
+            if !valid_device_card(target_card) { return }
+            let sess = s.auth.session.clone()
+            send_authority_rpc(mut s, mut c, .Reject, sess, "reject:${s.auth.session.account}", target_card.clone(), target_card)
         }
         .EditZone(t) => s.zone_draft = move t
         .SaveZone => {
@@ -463,61 +1145,48 @@ pub fn on(mut s: State, move msg: Msg, mut c: vein.Cmds<Msg>) {
                 s.toast = tr(s.lang, "根域名无效（禁用 local / arpa 等保留后缀）", "Invalid root zone")
                 return
             }
-            s.zone = clean.clone()
-            s.zone_draft = clean
-            s.dns_query = "macbook.${s.zone}"
-            rebuild_routes(mut s)
-            sync_all(s, mut c)
-            system.haptic(mut c, .Success)
-            s.toast = tr(s.lang, "根域名已更新为 .${s.zone}", "Root zone updated to .${s.zone}")
+            let .Some(rebased) = rebase_domain_rows(s.auth.domain_raw_rows, s.zone, clean) else {
+                system.haptic(mut c, .Error)
+                s.toast = tr(s.lang, "已有别名无法迁移到 .${clean}", "Existing aliases cannot migrate to .${clean}")
+                return
+            }
+            let _ = start_domains_publish(mut s, mut c, clean, rebased)
         }
         .EditAliasLabel(t) => s.alias_label_draft = move t
         .EditAliasHost(t) => s.alias_host_draft = move t
         .EditAliasPort(t) => s.alias_port_draft = move t
         .AddAlias => {
             let label = normalize_domain(s.alias_label_draft)
-            let host = normalize_domain(s.alias_host_draft)
             let port = (std.num.parse_u64(s.alias_port_draft.trim()) ?? 80).to_u16()
-            if label.is_empty() || !valid_dns_name(label) || host.is_empty() || port == 0 {
+            let target_card = resolve_device_card(s.alias_host_draft, s.devices, s.auth.my_card, s.auth.hostname)
+            if label.is_empty() || !valid_dns_name(label) || port == 0 {
                 system.haptic(mut c, .Error)
-                s.toast = tr(s.lang, "请填写有效的别名、目标设备与端口", "Enter a valid alias, host, and port")
+                s.toast = tr(s.lang, "请填写有效的别名前缀与端口", "Enter a valid alias prefix and port")
                 return
             }
-            s.aliases.push(AliasEntry {
-                id: s.next_id
-                label: label.clone()
-                device_host: host
-                target_port: port
-            })
-            s.next_id += 1
-            s.alias_label_draft = ""
-            rebuild_routes(mut s)
-            let fqdn = qualified(label, s.zone)
-            s.dns_query = fqdn.clone()
-            sync_all(s, mut c)
-            system.haptic(mut c, .Success)
-            s.toast = tr(s.lang, "已添加 $fqdn", "Added $fqdn")
+            if target_card.is_empty() {
+                system.haptic(mut c, .Error)
+                s.toast = tr(s.lang, "目标设备不在当前账号中（请填写同账号设备名或本机名）", "Target host not found in this account")
+                return
+            }
+            let .Some(new_row) = build_domain_row(label, target_card, port, s.zone, s.auth.domain_raw_rows, mut s.auth.rng, c.env.now_ms) else {
+                system.haptic(mut c, .Error)
+                s.toast = tr(s.lang, "别名重复或格式无效", "Alias already exists or is invalid")
+                return
+            }
+            let next_rows = s.auth.domain_raw_rows.clone()
+            next_rows.push(new_row)
+            if start_domains_publish(mut s, mut c, s.zone.clone(), next_rows) {
+                s.alias_label_draft = ""
+                s.dns_query = qualified(label, s.zone)
+            }
+        }
+        .RemoveAlias(record_id) => {
+            let next_rows = remove_domain_row(s.auth.domain_raw_rows, record_id)
+            if next_rows.len() == s.auth.domain_raw_rows.len() { return }
+            let _ = start_domains_publish(mut s, mut c, s.zone.clone(), next_rows)
         }
         .EditDnsQuery(t) => s.dns_query = move t
-        .EditAccount(t) => s.account_draft = move t
-        .ConnectAccount => {
-            let line = s.account_draft.trim()
-            if line.is_empty() {
-                system.haptic(mut c, .Error)
-                return
-            }
-            s.account = line
-            s.account_draft = ""
-            system.set_shared(mut c, "tandem.account", s.account)
-            system.haptic(mut c, .Success)
-            s.toast = tr(s.lang, "账号已更新并同步", "Account connected")
-        }
-        .JoinTrial => {
-            s.account = "trial@tandem.net · relay.tandem.dev"
-            system.set_shared(mut c, "tandem.account", s.account)
-            system.haptic(mut c, .Success)
-            s.toast = tr(s.lang, "已接入 Tandem 试用中继节点", "Connected to Tandem trial relay")
-        }
         .SetLogFilter(idx) => {
             s.log_filter = idx
             system.haptic(mut c, .Selection)
@@ -525,6 +1194,8 @@ pub fn on(mut s: State, move msg: Msg, mut c: vein.Cmds<Msg>) {
         .SetTheme(mode) => {
             s.theme = mode
             system.haptic(mut c, .Selection)
+            let wire = match mode { .Light => "light", .Dark => "dark", .PureBlack => "black", .System => "system" }
+            system.set(mut c, "tandem.theme", wire)
             let app: system.Appearance = match mode {
                 .Light => .Light
                 .Dark => .Dark
@@ -535,10 +1206,12 @@ pub fn on(mut s: State, move msg: Msg, mut c: vein.Cmds<Msg>) {
         }
         .ToggleGlass => {
             s.liquid_glass = !s.liquid_glass
+            system.set(mut c, "tandem.glass", if s.liquid_glass { "1" } else { "0" })
             system.haptic(mut c, .Selection)
         }
         .SetLang(lang) => {
             s.lang = lang
+            system.set(mut c, "tandem.lang", if lang == .En { "en" } else { "zh" })
             system.haptic(mut c, .Selection)
         }
         .CopyText(txt) => {
@@ -1019,7 +1692,10 @@ priv fn handle_rd_host_event(mut s: State, text: str) {
     }
 }
 
-@export("vein_open") pub fn vein_open() -> u64 { vein.open<State, Msg>(initial_state()) }
+@export("vein_open") pub fn vein_open() -> u64 {
+    let rng = provide { OsRandom } { drbg_from_os() }
+    vein.open<State, Msg>(initial_state_with_rng(rng))
+}
 @export("vein_take") pub fn vein_take(app: u64, mut out: [u8]) -> u64 { vein.take<State, Msg>(app, mut out) }
 @export("vein_send") pub fn vein_send(app: u64, events: [u8]) -> u64 {
     provide { vein.HostText, vein.Measure.Native } { vein.send<State, Msg>(app, events, init, view, on) }

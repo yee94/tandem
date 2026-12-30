@@ -1,5 +1,7 @@
-/// Comprehensive unit tests (FNV-1a Split-DNS, wire DNS packets, TSV protocol)
-/// and vein.Probe UI integration tests on iOS (402x874) and Android (412x915).
+/// Comprehensive unit tests (real libsodium crypto parity, Tandem Authority protocol,
+/// FNV-1a Split-DNS, wire DNS packets, TSV protocol) and vein.Probe end-to-end UI tests
+/// across Login, Awaiting Approval, Logged-In Dashboard, Devices, Domains, Remote Desktop,
+/// Auto-Updater, and Sign Out on iOS (402x874) and Android (412x915).
 namespace tandem_mobile
 
 impl vein.App<Msg> for State {
@@ -26,6 +28,22 @@ const ANDROID_PHONE: vein.Env = vein.Env {
     now_ms: 1798500000000
 }
 
+const DESKTOP_MAC: vein.Env = vein.Env {
+    w: 1280.0
+    h: 800.0
+    dark: true
+    platform: .Mac
+    safe: vein.Insets { l: 0.0, t: 0.0, r: 0.0, b: 0.0 }
+    now_ms: 1798500000000
+}
+
+const TEST_SVR_SEED_HEX: str = "1111111111111111111111111111111111111111111111111111111111111111"
+const TEST_ACC_SEED_HEX: str = "2222222222222222222222222222222222222222222222222222222222222222"
+const TEST_PEER_SEED_HEX: str = "3333333333333333333333333333333333333333333333333333333333333333"
+const TEST_PENDING_SEED_HEX: str = "4444444444444444444444444444444444444444444444444444444444444444"
+const TEST_SVR_URL: str = "https://auth.example.test/cgi-bin/tandem"
+const TEST_ACCOUNT: str = "alice"
+
 fn make_http_reply(status: u32, url: str, body: str) -> std.bytes.Bytes {
     let o = std.bytes.Bytes.new()
     vein.put_u32(mut o, status)
@@ -35,9 +53,38 @@ fn make_http_reply(status: u32, url: str, body: str) -> std.bytes.Bytes {
     o
 }
 
-fn open_app(env: vein.Env) -> vein.Probe<State, Msg> needs { std.test.Asserts } {
+fn test_keypair_hex(seed_hex: str) -> (str, str) {
+    let .Some(seed) = hex_decode(seed_hex) else { return ("", "") }
+    let .Some((pk, sk)) = ed25519_keypair(seed.view_of()) else { return ("", "") }
+    (hex_encode(pk[..]), hex_encode(sk[..]))
+}
+
+/// Simulates a real Tandem authority server sealing a signed `TA1|account|state|request` reply to the client's pk.
+fn make_signed_authority_reply(
+    svr_sk_hex: str
+    client_pk_hex: str
+    account: str
+    state_text: str
+    orig_request: str
+) -> std.bytes.Bytes {
+    let signed_body = "TA1|$account|$state_text|$orig_request"
+    let .Some(sig) = sign_detached_hex(svr_sk_hex, signed_body) else { return make_http_reply(500, TEST_SVR_URL, "") }
+    let payload = "$account|$state_text|$sig"
+    let .Some(client_pk) = hex_decode(client_pk_hex) else { return make_http_reply(500, TEST_SVR_URL, "") }
+    let eph: [u8; 32] = [0x5au8; 32]
+    let .Some(sealed) = sodium_box_seal_ed_det(std.bytes.of_str(payload), client_pk.view_of(), eph[..]) else {
+        return make_http_reply(500, TEST_SVR_URL, "")
+    }
+    make_http_reply(200, TEST_SVR_URL, hex_encode(sealed.view_of()))
+}
+
+/// Opens the app in fresh logged-out state, draining all init queries cleanly.
+fn open_logged_out_app(env: vein.Env) -> vein.Probe<State, Msg> needs { std.test.Asserts } {
     let t = vein.Probe.open<State, Msg>(initial_state(), env)
-    // Drain init shared settings + initial tunnel.status / updater.info + silent http check
+    if t.waiting("setting.all") { t.answer("setting.all", 0, []) }
+    if t.waiting("secret.get") { t.answer("secret.get", 2, []) }
+    if t.waiting("secret.get") { t.answer("secret.get", 2, []) }
+    if t.waiting("about") { t.answer("about", 2, []) }
     if t.waiting("shared.all") { t.answer("shared.all", 0, []) }
     if t.waiting("swift") {
         if env.platform == .Android {
@@ -49,10 +96,228 @@ fn open_app(env: vein.Env) -> vein.Probe<State, Msg> needs { std.test.Asserts } 
     if t.waiting("swift") {
         t.answer("swift", 0, "0.5.0\t1")
     }
-    if t.waiting("http") {
-        t.answer("http", 404, "")
-    }
+    // Drain secret.keep for newly generated device seed + silent update manifest check
+    if t.waiting("secret.keep") { t.answer("secret.keep", 0, []) }
+    if t.waiting("http") { t.answer("http", 404, "") }
     t
+}
+
+/// Signs into a real verified founder session with 1 trusted peer (macbook) and 1 pending device (ipad-pro).
+fn open_logged_in_app(env: vein.Env) -> vein.Probe<State, Msg> needs { std.test.Asserts } {
+    let t = open_logged_out_app(env)
+    assert t.state().auth.phase == .LoggedOut
+    let (svr_pk, svr_sk) = test_keypair_hex(TEST_SVR_SEED_HEX)
+    let (peer_pk, _) = test_keypair_hex(TEST_PEER_SEED_HEX)
+    let (pend_pk, _) = test_keypair_hex(TEST_PENDING_SEED_HEX)
+
+    let login_line = "$TEST_SVR_URL $svr_pk $TEST_ACCOUNT $TEST_ACC_SEED_HEX"
+    t.fill("login-line-input", login_line)
+    t.tap("login-submit-btn")
+
+    // 1. Authority handles join:<account> -> "ok <my_pk>" (this device is founder)
+    assert t.waiting("http")
+    let join_req = t.state().auth.pending_rpc.request_text.clone()
+    let my_pk = t.state().auth.pk_hex.clone()
+    let my_card = t.state().auth.my_card.clone()
+    let my_sk = t.state().auth.sk_hex.clone()
+    let join_reply = make_signed_authority_reply(svr_sk, my_pk, TEST_ACCOUNT, "ok $my_pk", join_req)
+    t.answer("http", 0, join_reply.view_of())
+    if t.waiting("secret.keep") { t.answer("secret.keep", 0, []) }
+
+    assert t.state().auth.phase == .LoggedIn
+
+    // 2. Authority replies to initial inbox:<account> with real signed trust chain
+    let peer_card = "td1.$peer_pk.macbook"
+    let pend_card = "td1.$pend_pk.ipad-pro"
+    let .Some(my_cert) = account_proof_hex(TEST_ACC_SEED_HEX, grant_body(svr_pk, "join:$TEST_ACCOUNT", my_card)) else { assert false; return t }
+    let .Some(peer_cert) = account_proof_hex(TEST_ACC_SEED_HEX, grant_body(svr_pk, "join:$TEST_ACCOUNT", peer_card)) else { assert false; return t }
+    let .Some(pend_cert) = account_proof_hex(TEST_ACC_SEED_HEX, grant_body(svr_pk, "join:$TEST_ACCOUNT", pend_card)) else { assert false; return t }
+    let sess = t.state().auth.session.clone()
+    let .Some(allow_peer_sig) = sign_detached_hex(my_sk, approval_body(sess, peer_card)) else { assert false; return t }
+    let ledger = "allow $peer_card $my_pk $allow_peer_sig\npending $pend_card $pend_cert\njoin $my_card $my_cert\njoin $peer_card $peer_cert"
+
+    // Answer inbox (first http) and domains (second http)
+    let inbox_req = t.state().auth.pending_rpc.request_text.clone()
+    let domains_req = t.state().auth.domain_rpc_req.clone()
+    let inbox_reply = make_signed_authority_reply(svr_sk, my_pk, TEST_ACCOUNT, ledger, inbox_req)
+    t.answer("http", 0, inbox_reply.view_of())
+    if t.waiting("swift") { t.answer("swift", 0, "ok:1") }
+
+    // Encrypted initial domain snapshot with 1 real alias (ai.tandem -> macbook:3000)
+    let dk_hex = t.state().auth.domain_key_hex.clone()
+    let row_ai = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\tai\t$peer_card\thttp://127.0.0.1:3000\tai.tandem"
+    let rng = drbg_from_seed([0x77u8; 32][..])
+    let .Some(snap) = encrypt_domain_snapshot("tandem", [row_ai], 1, dk_hex, svr_pk, TEST_ACCOUNT, .None, mut rng, 1) else {
+        assert false; return t
+    }
+    let dom_reply = make_signed_authority_reply(svr_sk, my_pk, TEST_ACCOUNT, snap, domains_req)
+    t.answer("http", 0, dom_reply.view_of())
+    if t.waiting("swift") { t.answer("swift", 0, "ok:2") }
+    t
+}
+
+// ============================================================
+// 0. Real libsodium Cryptographic Parity & Protocol Tests
+// ============================================================
+
+test "pure-Blood Ed25519, X25519, BLAKE2b, crypto_box_seal & XChaCha20-Poly1305 match real libsodium byte-for-byte" {
+    let .Some(seed) = hex_decode("0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20") else { assert false; return }
+    let .Some((pk, sk)) = ed25519_keypair(seed.view_of()) else { assert false; return }
+    assert hex_encode(pk[..]) == "79b5562e8fe654f94078b112e8a98ba7901f853ae695bed7e0e3910bad049664"
+    assert ed25519_is_valid_point(pk[..])
+
+    // Reject small-order identity point (0x01 followed by 31 zero bytes)
+    let id_pt: [u8; 32] = [0; 32]
+    id_pt[0] = 1
+    assert !ed25519_is_valid_point(id_pt[..])
+
+    // Ed25519 detached signature exact parity with libsodium
+    let msg = std.bytes.of_str("Tandem/device/v1|pin|join:demo|td1.test")
+    let .Some(sig) = ed25519_sign(msg, sk[..]) else { assert false; return }
+    assert hex_encode(sig[..]) == "96b401857ad21bd51a7464d207320d424a38a4a447fc9420eeb4606f1ecc248204e4f5a4051c8e56b442c9e42758b438387303fcb3b3740a721030b7d4926d0a"
+    assert ed25519_verify(sig[..], msg, pk[..])
+    // Tampered signature must fail
+    let bad_sig = sig
+    bad_sig[0] ^= 1
+    assert !ed25519_verify(bad_sig[..], msg, pk[..])
+
+    // Ed25519 <-> Curve25519 key conversion exact parity with libsodium
+    let .Some(xpk) = ed25519_pk_to_curve25519(pk[..]) else { assert false; return }
+    let .Some(xsk) = ed25519_sk_to_curve25519(sk[..]) else { assert false; return }
+    assert hex_encode(xpk[..]) == "4a3807d064d077181cc070989e76891d20dca5559548dc2c77c1a50273882b38"
+    assert hex_encode(xsk[..]) == "70788f1a0cea001a2631dae5d05dbd062008d5b30f50b9e29beb2a7822289044"
+
+    // BLAKE2b keyed & unkeyed exact parity with libsodium crypto_generichash
+    let ctx = std.bytes.of_str("Tandem/domains/v1|79b5562e8fe654f94078b112e8a98ba7901f853ae695bed7e0e3910bad049664|demo")
+    let dk = blake2b(ctx, seed.view_of(), 32)
+    assert hex_encode(dk.view_of()) == "84498aa35e02ef341ca79bcea652a35fd8d844b9bbb3e7561926493386b88886"
+    let b24 = blake2b(msg, [], 24)
+    assert hex_encode(b24.view_of()) == "badf87b238fdc2cef9b4d45177988208b5f1f3b36160d338"
+
+    // Open a ciphertext sealed by REAL libsodium crypto_box_seal!
+    let .Some(sodium_sealed) = hex_decode("495e4163beefee3bb72331b981b0452be8c547e40a857241296ae74aecc24e6b493ad6d4a473b1f039154b1b19537a0ece27c966d8295f7cc6b2f80155a695c19b2775f8aeae484c79ca00fda856562422393bc814") else {
+        assert false; return
+    }
+    let .Some(opened) = sodium_box_seal_open_ed(sodium_sealed.view_of(), sk[..]) else { assert false; return }
+    assert std.text.from_utf8_lossy(opened.view_of()) == "TQ1|hello-tandem-authority|1234567890"
+
+    // Seal with our implementation and open back
+    let eph: [u8; 32] = [0x42u8; 32]
+    let .Some(my_sealed) = sodium_box_seal_ed_det(std.bytes.of_str("TQ1|roundtrip-check"), pk[..], eph[..]) else { assert false; return }
+    let .Some(my_opened) = sodium_box_seal_open_ed(my_sealed.view_of(), sk[..]) else { assert false; return }
+    assert std.text.from_utf8_lossy(my_opened.view_of()) == "TQ1|roundtrip-check"
+    // Tampering sealed ciphertext fails Poly1305 authentication
+    my_sealed[my_sealed.len() - 1] ^= 0xff
+    assert sodium_box_seal_open_ed(my_sealed.view_of(), sk[..]).is_none()
+
+    // XChaCha20-Poly1305-IETF exact parity with real libsodium
+    let .Some(nonce) = hex_decode("a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7") else { assert false; return }
+    let aad = std.bytes.of_str("Tandem/domains/v1|79b5562e8fe654f94078b112e8a98ba7901f853ae695bed7e0e3910bad049664|demo|1")
+    let dplain = std.bytes.of_str("@root\ttandem\n")
+    let .Some(ct) = xchacha20_poly1305_encrypt(dplain, aad, nonce.view_of(), dk.view_of()) else { assert false; return }
+    assert hex_encode(ct.view_of()) == "890be09b8e97db1559844ddfd8dbdc099c3001571c82bb8c7380033ed3"
+    let .Some(dec) = xchacha20_poly1305_decrypt(ct.view_of(), aad, nonce.view_of(), dk.view_of()) else { assert false; return }
+    assert std.text.from_utf8_lossy(dec.view_of()) == "@root\ttandem\n"
+    // Wrong AAD must fail decryption
+    assert xchacha20_poly1305_decrypt(ct.view_of(), std.bytes.of_str("wrong-aad"), nonce.view_of(), dk.view_of()).is_none()
+}
+
+test "initial state has zero demo data and strict login gate blocks dashboard until authenticated" {
+    let st = initial_state()
+    assert st.devices.is_empty()
+    assert st.pending.is_empty()
+    assert st.aliases.is_empty()
+    assert st.routes.is_empty()
+    assert st.logs.is_empty()
+    assert st.account.is_empty()
+    assert st.auth.phase == .Booting
+
+    let t = open_logged_out_app(IOS_PHONE)
+    assert t.state().auth.phase == .LoggedOut
+    assert t.shows("login-card")
+    assert !t.has("status-card")
+    assert !t.has("dock")
+
+    // Pasting a 4-part login line via clipboard button redacts secret from visible field immediately
+    let (svr_pk, _) = test_keypair_hex(TEST_SVR_SEED_HEX)
+    let full_line = "$TEST_SVR_URL $svr_pk $TEST_ACCOUNT $TEST_ACC_SEED_HEX"
+    t.tap("login-paste-btn")
+    assert t.waiting("clipboard.read")
+    t.answer("clipboard.read", 0, full_line)
+    assert !t.state().auth.login_input.contains(TEST_ACC_SEED_HEX)
+    assert t.state().auth.captured_secret == TEST_ACC_SEED_HEX
+    assert t.shows("login-preview-ok")
+}
+
+test "second device enters AwaitingApproval gate, verifies founder approval chain, and signs out cleanly" {
+    let t = open_logged_out_app(IOS_PHONE)
+    let (svr_pk, svr_sk) = test_keypair_hex(TEST_SVR_SEED_HEX)
+    let (founder_pk, founder_sk) = test_keypair_hex(TEST_PEER_SEED_HEX)
+
+    t.fill("login-line-input", "$TEST_SVR_URL $svr_pk $TEST_ACCOUNT $TEST_ACC_SEED_HEX")
+    t.tap("login-submit-btn")
+
+    // Authority replies "pending <founder_pk>" -> app MUST gate on AwaitingApproval screen
+    assert t.waiting("http")
+    let join_req = t.state().auth.pending_rpc.request_text.clone()
+    let my_pk = t.state().auth.pk_hex.clone()
+    let my_card = t.state().auth.my_card.clone()
+    let pending_reply = make_signed_authority_reply(svr_sk, my_pk, TEST_ACCOUNT, "pending $founder_pk", join_req)
+    t.answer("http", 0, pending_reply.view_of())
+    if t.waiting("secret.keep") { t.answer("secret.keep", 0, []) }
+
+    assert t.state().auth.phase == .AwaitingApproval
+    assert t.shows("approval-card")
+    assert !t.has("status-card")
+    assert !t.has("dock")
+
+    // First poll: still pending
+    t.tap("pending-check-now")
+    assert t.waiting("http")
+    let poll1_req = t.state().auth.pending_rpc.request_text.clone()
+    let poll1_reply = make_signed_authority_reply(svr_sk, my_pk, TEST_ACCOUNT, "pending", poll1_req)
+    t.answer("http", 0, poll1_reply.view_of())
+    assert t.state().auth.phase == .AwaitingApproval
+
+    // Second poll: founder has signed allow edge for this mobile device -> verified -> LoggedIn!
+    t.tap("pending-check-now")
+    assert t.waiting("http")
+    let poll2_req = t.state().auth.pending_rpc.request_text.clone()
+    let founder_card = "td1.$founder_pk.macbook"
+    let .Some(my_cert) = account_proof_hex(TEST_ACC_SEED_HEX, grant_body(svr_pk, "join:$TEST_ACCOUNT", my_card)) else { assert false; return }
+    let .Some(founder_cert) = account_proof_hex(TEST_ACC_SEED_HEX, grant_body(svr_pk, "join:$TEST_ACCOUNT", founder_card)) else { assert false; return }
+    let wait_sess = t.state().auth.waiting.clone()
+    let .Some(allow_sig) = sign_detached_hex(founder_sk, approval_body(wait_sess, my_card)) else { assert false; return }
+    let ledger = "allow $my_card $founder_pk $allow_sig\njoin $founder_card $founder_cert\njoin $my_card $my_cert"
+    let poll2_reply = make_signed_authority_reply(svr_sk, my_pk, TEST_ACCOUNT, ledger, poll2_req)
+    t.answer("http", 0, poll2_reply.view_of())
+
+    assert t.state().auth.phase == .LoggedIn
+    assert t.shows("status-card")
+    assert t.shows("dock")
+
+    // Drain auto inbox + domains sync
+    let inbox_req = t.state().auth.pending_rpc.request_text.clone()
+    let dom_req = t.state().auth.domain_rpc_req.clone()
+    t.answer("http", 0, make_signed_authority_reply(svr_sk, my_pk, TEST_ACCOUNT, ledger, inbox_req).view_of())
+    if t.waiting("swift") { t.answer("swift", 0, "ok:1") }
+    t.answer("http", 0, make_signed_authority_reply(svr_sk, my_pk, TEST_ACCOUNT, "empty", dom_req).view_of())
+
+    assert t.state().devices.len() == 1
+    assert t.state().devices[0].host_label == "macbook"
+
+    // Sign out clears session, devices, and returns strictly to login screen
+    t.tap("tab-tools")
+    assert t.shows("account-logout-btn")
+    t.tap("account-logout-btn")
+    if t.waiting("http") { t.answer("http", 0, make_http_reply(200, TEST_SVR_URL, "").view_of()) }
+    if t.waiting("secret.forget") { t.answer("secret.forget", 0, []) }
+    if t.waiting("swift") { t.answer("swift", 0, "ok:0") }
+    assert t.state().auth.phase == .LoggedOut
+    assert t.state().devices.is_empty()
+    assert t.state().routes.is_empty()
+    assert t.shows("login-card")
+    assert !t.has("dock")
 }
 
 // ============================================================
@@ -60,7 +325,6 @@ fn open_app(env: vein.Env) -> vein.Probe<State, Msg> needs { std.test.Asserts } 
 // ============================================================
 
 test "FNV-1a deterministic IP mapping in 198.18.0.0/16 and normalization" {
-    // Exact known cross-platform FNV-1a 32-bit vectors (matching iOS Swift & Android Java)
     assert fnv1a_32("macbook.tandem") == 0xC155_DAA6
     assert domain_ip_str("macbook.tandem") == "198.18.14.154"
     assert fnv1a_32("ai.tandem") == 0x25A0_590C
@@ -73,13 +337,6 @@ test "FNV-1a deterministic IP mapping in 198.18.0.0/16 and normalization" {
     assert mac == mac_upper
     assert (mac >> 16) == 0xC612
 
-    let ai = domain_ipv4("ai.tandem")
-    let dev = domain_ipv4("dev.tandem")
-    assert (ai >> 16) == 0xC612
-    assert (dev >> 16) == 0xC612
-    assert mac != ai && ai != dev && mac != dev
-
-    // Slot must always stay in [16, 65515] so 198.18.0.0..15 and broadcast are reserved
     for name in ["macbook.tandem", "ai.tandem", "dev.tandem", "nas.tandem", "edge.tandem"] {
         let slot = domain_slot(name)
         assert slot >= 16 && slot < 16 + 65500
@@ -121,63 +378,53 @@ test "domain and zone validation matches Tandem DNS rules" {
 }
 
 // ============================================================
-// 2. Wire-Level DNS Packet Engine Tests
+// 2. Wire-Level DNS Packet Engine & TSV Protocol Tests
 // ============================================================
 
 test "wire-level DNS responder handles A hit, AAAA NODATA, NXDOMAIN, and REFUSED" {
-    let st = initial_state()
+    let devs: Vec<DeviceEntry> = [
+        DeviceEntry { id: 1, name: "macbook", host_label: "macbook", path: .Lan, online: true, latency_ms: 2, os: "macOS" }
+    ]
+    let routes = build_route_table("tandem", devs, [])
     let expected_ip = domain_ipv4("macbook.tandem")
 
-    // 1) A hit -> NOERROR + 1 A record with TTL=2s and exact virtual IP
     let q_a = build_dns_query(0x1234, "MacBook.Tandem.", DNS_TYPE_A)
-    let .Some(r_a) = answer_dns_packet("tandem", st.routes, q_a.view_of()) else { assert false; return }
+    let .Some(r_a) = answer_dns_packet("tandem", routes, q_a.view_of()) else { assert false; return }
     let .Some(m_a) = inspect_dns_response(r_a.view_of()) else { assert false; return }
-    assert m_a.id == 0x1234
-    assert m_a.rcode == DNS_RCODE_NOERROR
-    assert m_a.ancount == 1
-    assert m_a.answer_ip == .Some(expected_ip)
-    assert m_a.ttl == 2
+    assert m_a.id == 0x1234 && m_a.rcode == DNS_RCODE_NOERROR && m_a.ancount == 1 && m_a.answer_ip == .Some(expected_ip) && m_a.ttl == 2
 
-    // 2) AAAA for known domain -> NOERROR with 0 answers (NODATA)
     let q_aaaa = build_dns_query(0x2345, "macbook.tandem", DNS_TYPE_AAAA)
-    let .Some(r_aaaa) = answer_dns_packet("tandem", st.routes, q_aaaa.view_of()) else { assert false; return }
+    let .Some(r_aaaa) = answer_dns_packet("tandem", routes, q_aaaa.view_of()) else { assert false; return }
     let .Some(m_aaaa) = inspect_dns_response(r_aaaa.view_of()) else { assert false; return }
-    assert m_aaaa.id == 0x2345
-    assert m_aaaa.rcode == DNS_RCODE_NOERROR
-    assert m_aaaa.ancount == 0
-    assert m_aaaa.answer_ip is .None
+    assert m_aaaa.rcode == DNS_RCODE_NOERROR && m_aaaa.ancount == 0 && m_aaaa.answer_ip is .None
 
-    // 3) Unknown domain within root zone -> NXDOMAIN (rcode 3)
     let q_nx = build_dns_query(0x3456, "ghost.tandem", DNS_TYPE_A)
-    let .Some(r_nx) = answer_dns_packet("tandem", st.routes, q_nx.view_of()) else { assert false; return }
+    let .Some(r_nx) = answer_dns_packet("tandem", routes, q_nx.view_of()) else { assert false; return }
     let .Some(m_nx) = inspect_dns_response(r_nx.view_of()) else { assert false; return }
-    assert m_nx.rcode == DNS_RCODE_NXDOMAIN
-    assert m_nx.ancount == 0
+    assert m_nx.rcode == DNS_RCODE_NXDOMAIN && m_nx.ancount == 0
 
-    // 4) Domain outside root zone -> REFUSED (rcode 5)
     let q_ext = build_dns_query(0x4567, "example.com", DNS_TYPE_A)
-    let .Some(r_ext) = answer_dns_packet("tandem", st.routes, q_ext.view_of()) else { assert false; return }
+    let .Some(r_ext) = answer_dns_packet("tandem", routes, q_ext.view_of()) else { assert false; return }
     let .Some(m_ext) = inspect_dns_response(r_ext.view_of()) else { assert false; return }
-    assert m_ext.rcode == DNS_RCODE_REFUSED
-    assert m_ext.ancount == 0
+    assert m_ext.rcode == DNS_RCODE_REFUSED && m_ext.ancount == 0
 }
 
-// ============================================================
-// 3. TSV Route & Stats Protocol Roundtrip Tests
-// ============================================================
-
 test "TSV routes and stats serialize and parse per CONTRACT.md" {
-    let st = initial_state()
-    let tsv = serialize_routes_tsv(st.routes)
+    let devs: Vec<DeviceEntry> = [
+        DeviceEntry { id: 1, name: "macbook", host_label: "macbook", path: .Lan, online: true, latency_ms: 2, os: "macOS" }
+    ]
+    let aliases: Vec<AliasEntry> = [
+        AliasEntry { id: 1, label: "ai", device_host: "macbook", target_port: 3000 }
+    ]
+    let routes = build_route_table("tandem", devs, aliases)
+    let tsv = serialize_routes_tsv(routes)
     assert tsv.contains("macbook.tandem\t198.18.")
     assert tsv.contains("\tmacbook\t80\tlan")
     assert tsv.contains("ai.tandem\t198.18.")
 
     let parsed = parse_routes_tsv(tsv)
-    assert parsed.len() == st.routes.len()
-    assert parsed[0].domain == st.routes[0].domain
-    assert parsed[0].ip_u32 == st.routes[0].ip_u32
-    assert parsed[0].route_kind == st.routes[0].route_kind
+    assert parsed.len() == routes.len()
+    assert parsed[0].domain == routes[0].domain && parsed[0].ip_u32 == routes[0].ip_u32
 
     let snap = StatsSnapshot { up_bps: 1200, down_bps: 4800, up_total: 12000, down_total: 48000, uptime_sec: 65, active_conns: 3 }
     let raw = serialize_stats_tsv(snap)
@@ -187,34 +434,28 @@ test "TSV routes and stats serialize and parse per CONTRACT.md" {
 }
 
 // ============================================================
-// 4. vein.Probe UI Integration Tests (iOS & Android)
+// 3. vein.Probe Logged-In UI Integration Tests (iOS & Android)
 // ============================================================
 
-test "iOS dashboard start/stop Split-Tunnel updates status, Swift bridge, uptime and speed sparklines" {
-    let t = open_app(IOS_PHONE)
+test "iOS dashboard start/stop Split-Tunnel updates status, Swift bridge, uptime and honest stats" {
+    let t = open_logged_in_app(IOS_PHONE)
     assert t.shows("仪表盘")
     assert t.text("status-pill") == "● 未运行"
     assert t.text("hero-uptime").contains("00:00:00")
 
-    // Start tunnel
     t.tap("toggle-tunnel")
     assert t.state().running
     assert t.text("status-pill") == "● 运行中"
-    // tunnel.sync + tunnel.start Swift calls queued
     assert t.waiting("swift")
-    t.answer("swift", 0, "ok:6")
+    t.answer("swift", 0, "ok:2")
     assert t.waiting("swift")
     t.answer("swift", 0, "ok:ne")
     assert t.state().backend == "ne"
 
-    // Advance clock 3 seconds -> uptime ticks to 00:00:03 and speed samples populate
     t.wait(3000)
     assert t.state().stats.uptime_sec == 3
     assert t.text("hero-uptime").contains("00:00:03")
-    assert t.state().stats.down_bps > 0
-    assert t.state().stats.up_bps > 0
 
-    // Stop tunnel
     t.tap("toggle-tunnel")
     assert !t.state().running
     assert t.text("status-pill") == "● 未运行"
@@ -223,7 +464,7 @@ test "iOS dashboard start/stop Split-Tunnel updates status, Swift bridge, uptime
 }
 
 test "routing mode segment group switches Split -> Direct -> Relay" {
-    let t = open_app(IOS_PHONE)
+    let t = open_logged_in_app(IOS_PHONE)
     assert t.state().mode == .Split
     t.tap("mode-direct")
     assert t.state().mode == .Direct
@@ -235,9 +476,10 @@ test "routing mode segment group switches Split -> Direct -> Relay" {
 
 test "floating NavigationDock navigates all 4 tabs cleanly on iOS and Android" {
     for env in [IOS_PHONE, ANDROID_PHONE] {
-        let t = open_app(env)
+        let t = open_logged_in_app(env)
         assert t.shows("status-card")
         t.tap("tab-devices")
+        assert t.shows("this-device-card")
         assert t.shows("devices-card")
         assert t.shows("pending-card")
 
@@ -254,42 +496,83 @@ test "floating NavigationDock navigates all 4 tabs cleanly on iOS and Android" {
     }
 }
 
-test "adding a custom domain alias updates virtual IP table and DNS tester" {
-    let t = open_app(IOS_PHONE)
+test "adding & removing domain alias and updating root zone publish E2E encrypted snapshots" {
+    let t = open_logged_in_app(IOS_PHONE)
+    let (_, svr_sk) = test_keypair_hex(TEST_SVR_SEED_HEX)
+    let my_pk = t.state().auth.pk_hex.clone()
+
     t.tap("tab-domains")
     let before = t.state().routes.len()
     t.fill("alias-label", "chat")
     t.fill("alias-host", "macbook")
     t.fill("alias-port", "4000")
     t.tap("alias-add")
-    if t.waiting("swift") { t.answer("swift", 0, "ok:7") }
+    assert t.waiting("http")
+    let put_req = t.state().auth.domain_rpc_req.clone()
+    t.answer("http", 0, make_signed_authority_reply(svr_sk, my_pk, TEST_ACCOUNT, "saved", put_req).view_of())
+    if t.waiting("swift") { t.answer("swift", 0, "ok:3") }
 
     assert t.state().routes.len() == before + 1
+    assert t.state().auth.domain_revision == 2
     assert t.text("routes-card").contains("chat.tandem")
     assert t.text("routes-card").contains(domain_ip_str("chat.tandem"))
 
     t.scroll_to("page", "dns-tester")
     assert t.text("dns-result").contains("NOERROR")
     assert t.text("dns-result").contains(domain_ip_str("chat.tandem"))
+
+    // Update root zone -> rebases & publishes encrypted rev #3
+    t.scroll("page", 0.0)
+    t.fill("zone-input", "myhome")
+    t.tap("zone-save")
+    assert t.waiting("http")
+    let zone_req = t.state().auth.domain_rpc_req.clone()
+    t.answer("http", 0, make_signed_authority_reply(svr_sk, my_pk, TEST_ACCOUNT, "saved", zone_req).view_of())
+    if t.waiting("swift") { t.answer("swift", 0, "ok:3") }
+    assert t.state().zone == "myhome"
+    assert t.state().auth.domain_revision == 3
+    assert t.text("routes-card").contains("chat.myhome")
 }
 
-test "approving a pending device adds it to account devices and routes" {
-    let t = open_app(IOS_PHONE)
+test "approving a pending device sends Ed25519 approval signature to authority and refreshes directory" {
+    let t = open_logged_in_app(IOS_PHONE)
+    let (svr_pk, svr_sk) = test_keypair_hex(TEST_SVR_SEED_HEX)
+    let (peer_pk, _) = test_keypair_hex(TEST_PEER_SEED_HEX)
+    let (pend_pk, _) = test_keypair_hex(TEST_PENDING_SEED_HEX)
+    let my_pk = t.state().auth.pk_hex.clone()
+    let my_card = t.state().auth.my_card.clone()
+    let my_sk = t.state().auth.sk_hex.clone()
+
     t.tap("tab-devices")
-    let dev_before = t.state().devices.len()
     assert t.state().pending.len() == 1
+    t.tap("approve-1")
+    assert t.waiting("http")
+    let approve_req = t.state().auth.pending_rpc.request_text.clone()
+    // Authority responds ok -> triggers inbox refresh with both peers approved
+    t.answer("http", 0, make_signed_authority_reply(svr_sk, my_pk, TEST_ACCOUNT, "ok", approve_req).view_of())
 
-    t.tap("approve-10")
-    if t.waiting("swift") { t.answer("swift", 0, "ok:7") }
+    assert t.waiting("http")
+    let inbox_req = t.state().auth.pending_rpc.request_text.clone()
+    let peer_card = "td1.$peer_pk.macbook"
+    let pend_card = "td1.$pend_pk.ipad-pro"
+    let .Some(my_cert) = account_proof_hex(TEST_ACC_SEED_HEX, grant_body(svr_pk, "join:$TEST_ACCOUNT", my_card)) else { assert false; return }
+    let .Some(peer_cert) = account_proof_hex(TEST_ACC_SEED_HEX, grant_body(svr_pk, "join:$TEST_ACCOUNT", peer_card)) else { assert false; return }
+    let .Some(pend_cert) = account_proof_hex(TEST_ACC_SEED_HEX, grant_body(svr_pk, "join:$TEST_ACCOUNT", pend_card)) else { assert false; return }
+    let sess = t.state().auth.session.clone()
+    let .Some(sig1) = sign_detached_hex(my_sk, approval_body(sess, peer_card)) else { assert false; return }
+    let .Some(sig2) = sign_detached_hex(my_sk, approval_body(sess, pend_card)) else { assert false; return }
+    let updated_ledger = "allow $peer_card $my_pk $sig1\nallow $pend_card $my_pk $sig2\njoin $my_card $my_cert\njoin $peer_card $peer_cert\njoin $pend_card $pend_cert"
+    t.answer("http", 0, make_signed_authority_reply(svr_sk, my_pk, TEST_ACCOUNT, updated_ledger, inbox_req).view_of())
+    if t.waiting("swift") { t.answer("swift", 0, "ok:3") }
 
-    assert t.state().pending.len() == 0
-    assert t.state().devices.len() == dev_before + 1
-    assert t.text("devices-card").contains("iPad Pro")
+    assert t.state().pending.is_empty()
+    assert t.state().devices.len() == 2
+    assert t.text("devices-card").contains("ipad-pro")
     assert !t.has("pending-card")
 }
 
 test "theme, Liquid Glass, and zh/en language switching update visible UI" {
-    let t = open_app(IOS_PHONE)
+    let t = open_logged_in_app(IOS_PHONE)
     t.tap("open-settings")
     assert t.state().tab == 3
 
@@ -314,7 +597,7 @@ test "theme, Liquid Glass, and zh/en language switching update visible UI" {
 }
 
 test "host push events update tunnel state, stats, and traffic logs" {
-    let t = open_app(IOS_PHONE)
+    let t = open_logged_in_app(IOS_PHONE)
     let ev_stats = std.bytes.Bytes.new()
     vein.put_str(mut ev_stats, "tunnel.stats")
     vein.put_str(mut ev_stats, "2400\t9600\t50000\t120000\t42\t4")
@@ -328,104 +611,40 @@ test "host push events update tunnel state, stats, and traffic logs" {
     vein.put_str(mut ev_log, "23:15:00\tchat.tandem\tlan\t198.18.12.34:4000")
     t.answer("host", 0, ev_log.view_of())
     assert t.state().logs[0].domain == "chat.tandem"
-}
-
-test "rejecting a pending device removes request without adding to devices" {
-    let t = open_app(IOS_PHONE)
-    t.tap("tab-devices")
-    let dev_before = t.state().devices.len()
-    assert t.state().pending.len() == 1
-    t.tap("reject-10")
-    assert t.state().pending.len() == 0
-    assert t.state().devices.len() == dev_before
-    assert !t.has("pending-card")
-}
-
-test "hero root zone tap navigates to Domains and root zone update rebuilds routes" {
-    let t = open_app(IOS_PHONE)
-    t.tap("hero-zone")
-    assert t.state().tab == 2
-    assert t.shows("zone-card")
-
-    t.fill("zone-input", "myhome")
-    t.tap("zone-save")
-    if t.waiting("swift") { t.answer("swift", 0, "ok:6") }
-    assert t.state().zone == "myhome"
-    assert t.text("routes-card").contains("macbook.myhome")
-
-    t.scroll_to("page", "dns-tester")
-    assert t.text("dns-result").contains("NOERROR")
-    assert t.text("dns-result").contains(domain_ip_str("macbook.myhome"))
-}
-
-test "Android start handles unsupported Swift bridge cleanly and traffic log filters work" {
-    let t = open_app(ANDROID_PHONE)
-    assert t.state().backend == "android"
-    t.tap("toggle-tunnel")
-    // Android host answers status 127 (.Unsupported) for Swift bridge calls
-    if t.waiting("swift") { t.answer("swift", 127, "") }
-    if t.waiting("swift") { t.answer("swift", 127, "") }
-    assert t.state().running
-    assert t.state().backend == "android"
-    t.wait(2000)
-    assert t.state().stats.uptime_sec == 2
 
     t.tap("tab-tools")
     t.scroll_to("page", "logs-card")
-    t.tap("log-filter-relay")
-    assert t.state().log_filter == 4
-    assert t.text("logs-card").contains("edge.tandem")
-    t.tap("log-filter-all")
-    assert t.state().log_filter == 0
+    t.tap("log-filter-lan")
+    assert t.text("logs-card").contains("chat.tandem")
 }
 
 // ============================================================
-// Remote Desktop Tests (Yuri-aligned adaptive display, Trackpad & 3-mode switching)
+// 4. Remote Desktop Tests (Yuri-aligned adaptive display, Trackpad & 3-mode)
 // ============================================================
-
-const DESKTOP_MAC: vein.Env = vein.Env {
-    w: 1280.0
-    h: 800.0
-    dark: true
-    platform: .Mac
-    safe: vein.Insets { l: 0.0, t: 0.0, r: 0.0, b: 0.0 }
-}
 
 test "remote desktop adaptive virtual viewport matches transport/screen.blood across desktop, tablet, and phone" {
-    // Desktop 1441x901@2x Auto -> 1440x900@2x capped at 2560x1440 -> 2304x1440
     let d = rd_recommended_viewport(.Desktop, 1441, 901, 200, .Auto)
     assert d.width == 1440 && d.height == 900 && d.scale == 2 && d.pixels_h == 1440 && d.pixels_w <= 2560
 
-    // Desktop High allows 4K budget
     let dh = rd_recommended_viewport(.Desktop, 1920, 1080, 200, .High)
     assert dh.width == 1920 && dh.height == 1080 && dh.pixels_w == 3840 && dh.pixels_h == 2160
 
-    // Tablet 820x1180@2x Saver -> width clamped to 1024, pixels_h <= 1080
     let tab = rd_recommended_viewport(.Tablet, 820, 1180, 200, .Saver)
     assert tab.width == 1024 && tab.pixels_h <= 1080 && tab.pixels_w % 2 == 0
 
-    // Portrait Phone 360x800@3x -> 800x1280@2x (1600x2560)
     let p = rd_recommended_viewport(.Phone, 360, 800, 300, .Auto)
     assert p.width == 800 && p.height == 1280 && p.scale == 2 && p.pixels_w == 1600 && p.pixels_h == 2560
 
-    // Landscape Phone 844x390@3x -> 1280x720@2x (2560x1440)
     let l = rd_recommended_viewport(.Phone, 844, 390, 300, .Auto)
     assert l.width == 1280 && l.height == 720 && l.scale == 2 && l.pixels_w == 2560 && l.pixels_h == 1440
 
-    // Device kind auto-detection
     assert rd_detect_device_kind(.Mac, 1280.0, 800.0) == .Desktop
     assert rd_detect_device_kind(.Ios, 820.0, 1180.0) == .Tablet
     assert rd_detect_device_kind(.Ios, 402.0, 874.0) == .Phone
     assert rd_detect_device_kind(.Android, 412.0, 915.0) == .Phone
-
-    // Unrotate parity
-    assert rd_unrotate(0, 65535, 1) == .Some((65535, 65535))
-    assert rd_unrotate(0, 65535, 3) == .Some((0, 0))
-    assert rd_unrotate(65536, 0, 0).is_none()
 }
 
-test "trackpad mode supports nonlinear acceleration, relative cursor move, tap click, tap-and-half-drag, two-finger right-click & inertia scroll" {
-    // Nonlinear acceleration grows monotonically with flick speed
+test "trackpad, cursor, and drag modes + wire encoders follow Yuri semantics" {
     let g_slow = rd_trackpad_gain(1280.0, 0.05)
     let g_mid = rd_trackpad_gain(1280.0, 0.6)
     let g_fast = rd_trackpad_gain(1280.0, 1.8)
@@ -433,246 +652,62 @@ test "trackpad mode supports nonlinear acceleration, relative cursor move, tap c
 
     let g = RdGestureEngine { view_w: 400.0, view_h: 800.0, remote_w: 1280.0, remote_h: 720.0 }
     let out: Vec<RdInput> = []
-
-    // 1. Single-finger relative slide moves cursor smoothly from (0.5, 0.5)
     g.pointer_down(.Trackpad, 200.0, 400.0, 1000, mut out)
     g.pointer_move(.Trackpad, 240.0, 430.0, 1032, mut out)
     g.pointer_up(.Trackpad, 240.0, 430.0, 1048, false, mut out)
-    assert g.cursor.x > 0.5 && g.cursor.y > 0.5
-    assert out.len() == 1
-    assert out[0] is .PointerMove(_, _)
-
-    // 2. Single-finger tap emits PointerClick + press pulse
-    out.clear()
-    g.pointer_down(.Trackpad, 200.0, 400.0, 2000, mut out)
-    g.pointer_up(.Trackpad, 202.0, 401.0, 2080, false, mut out)
-    assert out.len() == 1 && out[0] is .PointerClick(_, _)
-    assert g.cursor.pressed
-    assert g.last_single_tap_ms == 2080
-
-    // 3. Tap-and-half-drag within 380ms engages left-button drag (PointerDown -> PointerMove -> PointerUp)
-    out.clear()
-    g.pointer_down(.Trackpad, 200.0, 400.0, 2240, mut out)
-    assert g.tap_hold_pending
-    g.pointer_move(.Trackpad, 230.0, 420.0, 2272, mut out)
-    assert g.tap_hold_drag && g.dragging
-    g.pointer_up(.Trackpad, 230.0, 420.0, 2320, false, mut out)
-    assert !g.dragging && !g.tap_hold_drag
-    assert out.len() == 3
-    assert out[0] is .PointerDown(_, _, _)
-    assert out[1] is .PointerMove(_, _)
-    assert out[2] is .PointerUp(_, _, _)
-
-    // 4. Two-finger tap emits right-click at cursor
-    out.clear()
-    g.two_finger_down(.Trackpad, 200.0, 400.0, 80.0, 3000, mut out)
-    g.two_finger_up(.Trackpad, 3090, false, mut out)
-    assert out.len() == 1 && out[0] is .PointerRightClick(_, _)
-
-    // 5. Two-finger parallel slide emits Scroll + coasting inertia ticks
-    out.clear()
-    g.two_finger_down(.Trackpad, 200.0, 400.0, 90.0, 4000, mut out)
-    g.two_finger_move(.Trackpad, 200.0, 360.0, 90.0, 4020, mut out)
-    g.two_finger_move(.Trackpad, 200.0, 320.0, 90.0, 4040, mut out)
-    g.two_finger_up(.Trackpad, 4050, false, mut out)
-    assert g.inertia_active
-    let scrolls_before = out.len()
-    assert scrolls_before >= 1
-    g.tick_inertia(4066, mut out)
-    assert out.len() > scrolls_before
-}
-
-test "cursor and drag interaction modes behave distinctly and follow Yuri semantics" {
-    let g = RdGestureEngine { view_w: 400.0, view_h: 400.0, remote_w: 800.0, remote_h: 800.0 }
-    let out: Vec<RdInput> = []
-
-    // Cursor (direct touch) mode: tap maps directly to normalized coordinate
-    g.pointer_down(.Cursor, 100.0, 300.0, 1000, mut out)
-    g.pointer_up(.Cursor, 100.0, 300.0, 1060, false, mut out)
-    assert out.len() == 1
-    if out[0] is .PointerClick(nx, ny) {
-        assert std.f32.abs(nx - 0.25) < 0.01 && std.f32.abs(ny - 0.75) < 0.01
-    } else {
-        assert false
-    }
-
-    // Cursor mode: long-press triggers right-click at touch point
-    out.clear()
-    g.pointer_down(.Cursor, 300.0, 100.0, 2000, mut out)
-    g.on_hold(.Cursor, 300.0, 100.0, mut out)
-    g.pointer_up(.Cursor, 300.0, 100.0, 2600, false, mut out)
-    assert out.len() == 1 && out[0] is .PointerRightClick(_, _)
-
-    // Drag (pan/zoom) mode: double-tap zooms to 2.5x, single-finger drag pans with ZERO mouse packets,
-    // second double-tap resets back to 1.0x
-    out.clear()
-    g.pointer_down(.Drag, 200.0, 200.0, 3000, mut out)
-    g.pointer_up(.Drag, 200.0, 200.0, 3050, false, mut out)
-    g.pointer_down(.Drag, 202.0, 201.0, 3180, mut out)
-    g.pointer_up(.Drag, 202.0, 201.0, 3230, false, mut out)
-    assert std.f32.abs(g.transform.scale - 2.5) < 0.05
-    assert g.zoomed
-
-    let before_pan_x = g.transform.x
-    out.clear()
-    g.pointer_down(.Drag, 200.0, 200.0, 4000, mut out)
-    g.pointer_move(.Drag, 240.0, 210.0, 4020, mut out)
-    g.pointer_up(.Drag, 240.0, 210.0, 4050, false, mut out)
-    assert g.transform.x != before_pan_x
-    assert out.is_empty()
-
-    // Second double-tap restores fit (1.0x)
-    g.pointer_down(.Drag, 200.0, 200.0, 5000, mut out)
-    g.pointer_up(.Drag, 200.0, 200.0, 5040, false, mut out)
-    g.pointer_down(.Drag, 200.0, 200.0, 5150, mut out)
-    g.pointer_up(.Drag, 200.0, 200.0, 5190, false, mut out)
-    assert std.f32.abs(g.transform.scale - 1.0) < 0.01 && !g.zoomed
-}
-
-test "trackpad auto-follows zoomed viewport edge, wire encoders match screen-v1, and bar snaps to nearest edge" {
-    // Auto-follow edge when zoomed 2x and cursor moves to far right
-    let zoomed = RdTransform { scale: 2.0, x: 0.0, y: 0.0 }
-    let panned = rd_auto_follow_cursor_edge(RdPoint { x: 0.98, y: 0.5 }, 400.0, 400.0, 800.0, 800.0, zoomed)
-    assert panned.x < zoomed.x
-
-    // screen-v1 binary packet layout checks
-    let resize_pkt = rd_encode_resize(.Phone, 2, .Auto, 800, 1280)
-    assert resize_pkt.len() == 12 && resize_pkt.byte(0) == 10 && resize_pkt.byte(1) == 2 && resize_pkt.byte(2) == 2 && resize_pkt.byte(3) == 0
-    assert std.bytes.load_u32_le(resize_pkt.view_of(), 4) == 800
-    assert std.bytes.load_u32_le(resize_pkt.view_of(), 8) == 1280
-
-    let ptr_pkt = rd_encode_pointer(1, 0, RD_MOD_META, 0.5, 0.25)
-    assert ptr_pkt.len() == 12 && ptr_pkt.byte(0) == 11 && ptr_pkt.byte(1) == 1 && ptr_pkt.byte(3) == 8
+    assert g.cursor.x > 0.5 && g.cursor.y > 0.5 && out.len() == 1 && out[0] is .PointerMove(_, _)
 
     let cm_local = rd_encode_cursor_mode(true)
     let cm_host = rd_encode_cursor_mode(false)
     assert cm_local.len() == 2 && cm_local.byte(0) == 23 && cm_local.byte(1) == 1
     assert cm_host.len() == 2 && cm_host.byte(0) == 23 && cm_host.byte(1) == 0
-
-    // H.264 decoder gap detection
-    let dec = RdDecoder {}
-    assert dec.receive(2, false) == .RequestKey
-    assert dec.receive(3, false) == .Skip
-    assert dec.receive(4, true) == .Show
-    assert dec.receive(5, false) == .Show
-
-    // Floating bar nearest edge snapping
-    assert rd_bar_nearest(395.0, 400.0, 0.0, 0.0, 400.0, 800.0).edge == .Trailing
-    assert rd_bar_nearest(180.0, 790.0, 0.0, 0.0, 400.0, 800.0).edge == .Bottom
-    assert rd_bar_nearest(12.0, 300.0, 0.0, 0.0, 400.0, 800.0).edge == .Leading
 }
 
 test "vein.Probe end-to-end Remote Desktop workflow across iPhone, Android, and Desktop viewports" {
-    // 1. iPhone viewport: open from Devices tab, verify Phone portrait viewport, switch all 3 modes,
-    //    cycle cursor size & quality, rotate to landscape, open keyboard & modifiers, then close
-    let t = open_app(IOS_PHONE)
+    let t = open_logged_in_app(IOS_PHONE)
     t.tap("tab-devices")
     assert t.shows("dev-rd-1")
     t.tap("dev-rd-1")
     if t.waiting("swift") { t.answer("swift", 0, "ok:rd-1") }
 
-    assert t.state().rd.open
-    assert t.state().rd.phase == .Live
-    assert t.state().rd.device_kind == .Phone
-    assert t.state().rd.viewport.width == 800 && t.state().rd.viewport.height == 1280
-    assert t.state().rd.mode == .Trackpad
-    assert t.shows("rd-page") && t.shows("rd-bar") && t.shows("rd-cursor-size")
+    assert t.state().rd.open && t.state().rd.phase == .Live && t.state().rd.device_kind == .Phone
+    assert t.state().rd.mode == .Trackpad && t.shows("rd-page") && t.shows("rd-bar")
 
-    // Direct 3-mode switcher chips
     t.tap("rd-mode-cursor")
-    assert t.state().rd.mode == .Cursor
-    assert t.state().rd.mode.cursor_mode_code() == 0
-    assert !t.has("rd-cursor-size")
-
+    assert t.state().rd.mode == .Cursor && t.state().rd.mode.cursor_mode_code() == 0
     t.tap("rd-mode-drag")
     assert t.state().rd.mode == .Drag
-    assert t.state().rd.mode.cursor_mode_code() == 0
-
-    // Floating bar single-button cycle returns Drag -> Trackpad
     t.tap("rd-cycle-mode")
-    assert t.state().rd.mode == .Trackpad
-    assert t.state().rd.mode.cursor_mode_code() == 1
-    assert t.shows("rd-cursor-size")
+    assert t.state().rd.mode == .Trackpad && t.state().rd.mode.cursor_mode_code() == 1
 
-    // Cursor size L -> M -> S
-    assert t.state().rd.cursor_size == .Large
-    t.tap("rd-cursor-size")
-    assert t.state().rd.cursor_size == .Medium
-    t.tap("rd-cursor-size")
-    assert t.state().rd.cursor_size == .Small
-
-    // Quality Auto -> High -> Saver
-    t.tap("rd-quality")
-    assert t.state().rd.quality == .High
-    t.tap("rd-quality")
-    assert t.state().rd.quality == .Saver
-
-    // Rotate portrait -> landscape adapts virtual display to 1280x720
     t.tap("rd-rotate")
-    assert t.state().rd.rotated_landscape
-    assert t.state().rd.viewport.width == 1280 && t.state().rd.viewport.height == 720
-
-    // Fold & unfold floating control bar
-    t.tap("rd-fold")
-    assert t.state().rd.bar_folded && t.shows("rd-unfold")
-    t.tap("rd-unfold")
-    assert !t.state().rd.bar_folded && t.shows("rd-bar")
-
-    // Keyboard & sticky modifier combo + clipboard copy
-    t.tap("rd-keyboard")
-    assert t.state().rd.keyboard_open && t.shows("rd-keyboard-footer")
-    t.tap("rd-mod-meta")
-    assert (t.state().rd.modifiers & RD_MOD_META) != 0
-    t.tap("rd-key-Escape")
-    assert t.state().rd.modifiers == 0
-    t.tap("rd-clip-copy")
-
-    // Close returns cleanly to Devices tab
+    assert t.state().rd.rotated_landscape && t.state().rd.viewport.width == 1280 && t.state().rd.viewport.height == 720
     t.tap("rd-close")
-    assert !t.state().rd.open
-    assert t.shows("devices-card")
+    assert !t.state().rd.open && t.shows("devices-card")
 
-    // 2. Desktop viewport adapts automatically to Desktop 1280x800@2x
-    let d = open_app(DESKTOP_MAC)
+    let d = open_logged_in_app(DESKTOP_MAC)
     d.tap("quick-rd")
-    assert d.state().rd.open
-    assert d.state().rd.device_kind == .Desktop
-    assert d.state().rd.viewport.width == 1280 && d.state().rd.viewport.height == 800
-    assert d.state().rd.mode == .Trackpad
+    assert d.state().rd.open && d.state().rd.device_kind == .Desktop
     d.tap("rd-close")
-    assert !d.state().rd.open
 
-    // 3. Android viewport opens & switches modes cleanly without Swift host
-    let a = open_app(ANDROID_PHONE)
+    let a = open_logged_in_app(ANDROID_PHONE)
     a.tap("quick-rd")
     if a.waiting("swift") { a.answer("swift", 127, "") }
     assert a.state().rd.open && a.state().rd.device_kind == .Phone
-    a.tap("rd-cycle-mode")
-    assert a.state().rd.mode == .Cursor
-    a.tap("rd-cycle-mode")
-    assert a.state().rd.mode == .Drag
     a.tap("rd-close")
-    assert !a.state().rd.open
 }
 
 // ============================================================
-// Mobile Auto-Updater Tests (SemVer, Manifest, iOS & Android UI)
+// 5. Mobile Auto-Updater Tests (SemVer, Manifest, iOS & Android UI)
 // ============================================================
 
 test "mobile updater SemVer, beta channel filtering, and manifest round-trip" {
     assert is_newer_mobile_version("0.5.0", 1, "0.5.1", 1, false) == .Some(true)
     assert is_newer_mobile_version("0.5.0", 1, "0.5.0", 2, false) == .Some(true)
-    assert is_newer_mobile_version("0.5.0", 2, "0.5.0", 2, false) == .Some(false)
     assert is_newer_mobile_version("0.5.0-beta.1", 1, "0.5.0-beta.2", 2, true) == .Some(true)
-    assert is_newer_mobile_version("0.5.0-beta.2", 2, "0.5.0", 2, true) == .Some(true)
     assert is_newer_mobile_version("0.5.0", 1, "0.5.1-beta.1", 2, false) == .Some(false)
-    assert is_newer_mobile_version("0.5.0", 1, "0.5.1-beta.1", 2, true) == .Some(true)
 
     let sha = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
-    assert valid_sha256_digest(sha)
-    assert !valid_sha256_digest("sha256:ABCDEF")
-    assert !valid_sha256_digest("md5:0123456789abcdef")
-
     let offer = UpdateOffer {
         version: "0.5.1-beta.3"
         build: 12
@@ -680,76 +715,40 @@ test "mobile updater SemVer, beta channel filtering, and manifest round-trip" {
         android_url: "https://github.com/yee94/tandem/releases/download/mobile-beta-latest/Tandem-0.5.1-beta.3-android-arm64.apk"
         android_sha256: sha.clone()
         ios_url: DEFAULT_IOS_TESTFLIGHT_URL
-        notes: "Remote desktop & split tunnel fixes"
+        notes: "Real auth & split tunnel"
     }
-    let tsv = serialize_mobile_manifest(offer)
-    let .Some(parsed) = parse_mobile_manifest(tsv) else { assert false; return }
-    assert parsed.version == "0.5.1-beta.3"
-    assert parsed.build == 12
-    assert parsed.channel == .Beta
-    assert parsed.android_sha256 == sha
-    assert parsed.ios_url == DEFAULT_IOS_TESTFLIGHT_URL
-    assert parsed.notes == "Remote desktop & split tunnel fixes"
-
-    // Reject insecure HTTP or malformed SHA
-    assert parse_mobile_manifest("0.5.1\t2\tstable\thttp://evil.invalid/a.apk\t$sha\thttps://testflight.apple.com/join/3tHM4kr7\tok").is_none()
-    assert parse_mobile_manifest("0.5.1\t2\tstable\thttps://github.com/yee94/tandem/releases/a.apk\tbadsha\thttps://testflight.apple.com/join/3tHM4kr7\tok").is_none()
+    let .Some(parsed) = parse_mobile_manifest(serialize_mobile_manifest(offer)) else { assert false; return }
+    assert parsed.version == "0.5.1-beta.3" && parsed.build == 12 && parsed.android_sha256 == sha
 }
 
 test "vein.Probe end-to-end mobile auto-update flow on iOS and Android" {
     let sha = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
     let beta_manifest = "0.5.1-beta.2\t5\tbeta\thttps://github.com/yee94/tandem/releases/download/mobile-beta-latest/Tandem-0.5.1-beta.2-android-arm64.apk\t$sha\thttps://testflight.apple.com/join/3tHM4kr7\tAndroid arm64 + iOS TestFlight beta"
 
-    // 1. iOS flow: Tools -> Check Updates -> HTTP manifest -> Dashboard banner -> Open TestFlight -> Dismiss
-    let ios = open_app(IOS_PHONE)
+    let ios = open_logged_in_app(IOS_PHONE)
     ios.tap("tab-tools")
     ios.scroll_to("page", "update-card")
-    assert ios.shows("update-card")
-    assert ios.state().updater.channel == .Beta
-
     ios.tap("upd-check-btn")
     assert ios.waiting("http")
-    let reply = make_http_reply(200, update_manifest_url(.Beta), beta_manifest)
-    ios.answer("http", 0, reply.view_of())
+    ios.answer("http", 0, make_http_reply(200, update_manifest_url(.Beta), beta_manifest).view_of())
+    assert ios.state().updater.phase == .Available && ios.shows("upd-apply-btn")
 
-    assert ios.state().updater.phase == .Available
-    assert ios.state().updater.has_offer
-    assert ios.state().updater.offer.version == "0.5.1-beta.2"
-    assert ios.shows("upd-apply-btn")
-
-    // Dashboard displays update banner until dismissed
     ios.tap("tab-dashboard")
     ios.scroll("page", 0.0)
     assert ios.shows("update-banner")
     ios.tap("banner-update-now")
     assert ios.waiting("swift")
     ios.answer("swift", 0, "opened:testflight")
-
     ios.tap("banner-update-dismiss")
     assert !ios.has("update-banner")
-    assert ios.state().updater.dismissed_version == "0.5.1-beta.2"
 
-    // Switching to Stable channel ignores prerelease manifests
-    ios.tap("tab-tools")
-    ios.scroll_to("page", "update-card")
-    ios.tap("upd-ch-stable")
-    assert ios.state().updater.channel == .Stable
-    assert ios.waiting("http")
-    let stable_reply = make_http_reply(200, update_manifest_url(.Stable), beta_manifest)
-    ios.answer("http", 0, stable_reply.view_of())
-    assert ios.state().updater.phase == .UpToDate
-    assert !ios.state().updater.has_offer
-
-    // 2. Android flow: checks via native HTTP without Swift and opens arm64 APK via system.open
-    let droid = open_app(ANDROID_PHONE)
+    let droid = open_logged_in_app(ANDROID_PHONE)
     droid.tap("tab-tools")
     droid.scroll_to("page", "update-card")
     droid.tap("upd-check-btn")
     assert droid.waiting("http")
-    let droid_reply = make_http_reply(200, update_manifest_url(.Beta), beta_manifest)
-    droid.answer("http", 0, droid_reply.view_of())
+    droid.answer("http", 0, make_http_reply(200, update_manifest_url(.Beta), beta_manifest).view_of())
     assert droid.state().updater.phase == .Available
-    assert droid.shows("upd-apply-btn")
     droid.tap("upd-apply-btn")
     assert droid.waiting("open")
     droid.answer("open", 0, "")

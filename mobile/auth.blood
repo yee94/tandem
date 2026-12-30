@@ -1,0 +1,923 @@
+/// Real Tandem Authority client, device identity, trust-chain verification, and E2E encrypted domain sync.
+/// Byte-compatible with `cli/authority.blood`, `cli/accounts.blood`, `cli/approval.blood`,
+/// `cli/trust.blood`, `cli/session.blood`, and `cli/domain_sync.blood`.
+namespace tandem_mobile
+
+pub const TRIAL_URL: str = "https://tandem.useyuri.top/"
+pub const DEPLOYMENT_URL: str = "https://github.com/yee94/tandem/blob/main/SELF_HOSTING.md"
+pub const SECRET_IDENTITY_SEED: str = "tandem.identity_seed"
+pub const SECRET_DOMAIN_KEY: str = "tandem.domain_key"
+
+@derive(Copy, Eq)
+pub enum AuthPhase {
+    Booting
+    LoggedOut
+    AwaitingApproval
+    LoggedIn
+}
+
+@derive(Copy, Eq)
+pub enum AuthorityOp {
+    None
+    Join
+    JoinVerifyAdmission
+    PollAdmission
+    Inbox
+    Domains
+    PutDomains
+    Approve
+    Reject
+    Leave
+}
+
+pub struct AuthSession {
+    pub url: str = ""
+    pub pin: str = ""
+    pub account: str = ""
+    pub issuer: str = ""
+    pub certificate: str = ""
+    pub anchor: str = ""
+}
+
+pub struct LoginLinePreview {
+    pub url: str = ""
+    pub pin: str = ""
+    pub account: str = ""
+    pub valid: bool = false
+    pub has_secret: bool = false
+    pub error_zh: str = ""
+    pub error_en: str = ""
+}
+
+pub struct PendingRpc {
+    pub op: AuthorityOp = .None
+    pub request_text: str = ""
+    pub session: AuthSession = AuthSession {}
+    pub domain_key_hex: str = ""
+    pub target_card: str = ""
+    pub next_zone: str = ""
+    pub next_rows: Vec<str> = []
+    pub next_revision: u64 = 0
+    pub next_snapshot: str = ""
+}
+
+pub struct AuthState {
+    pub phase: AuthPhase = .Booting
+    pub rng: Drbg = Drbg {}
+    pub boot_settings_done: bool = false
+    pub boot_seed_done: bool = false
+    pub boot_domain_key_done: bool = false
+    pub boot_about_done: bool = false
+    pub last_issued_ns: i64 = 0
+    pub seed_hex: str = ""
+    pub pk_hex: str = ""
+    pub sk_hex: str = ""
+    pub hostname: str = ""
+    pub hostname_draft: str = ""
+    pub my_card: str = ""
+    pub session: AuthSession = AuthSession {}
+    pub has_session: bool = false
+    pub waiting: AuthSession = AuthSession {}
+    pub has_waiting: bool = false
+    pub domain_key_hex: str = ""
+    pub domain_revision: u64 = 0
+    pub domain_raw_rows: Vec<str> = []
+    pub domain_cache: str = ""
+    pub founders: Map<str, str> = Map.new()
+    pub blocked: Map<str, str> = Map.new()
+    // Login form state (secret kept out of visible text field, matching desktop/account.blood)
+    pub login_input: str = ""
+    pub captured_url: str = ""
+    pub captured_pin: str = ""
+    pub captured_account: str = ""
+    pub captured_secret: str = ""
+    pub busy: bool = false
+    pub busy_label: str = ""
+    pub error: str = ""
+    pub sync_error: str = ""
+    pub pending_rpc: PendingRpc = PendingRpc {}
+    pub domain_rpc_req: str = ""
+    pub domain_rpc_op: AuthorityOp = .None
+    pub domain_rpc_zone: str = ""
+    pub domain_rpc_rows: Vec<str> = []
+    pub domain_rpc_revision: u64 = 0
+    pub domain_rpc_snapshot: str = ""
+}
+
+// ============================================================
+// 1. Validation & Identity Helpers
+// ============================================================
+
+pub fn valid_host_label(host: str) -> bool {
+    if host.is_empty() || host.len() > 63 || host.starts_with("-") || host.ends_with("-") { return false }
+    for b in host.chars() {
+        if !(b >= 65 && b <= 90 || b >= 97 && b <= 122 || b >= 48 && b <= 57 || b == 45) { return false }
+    }
+    true
+}
+
+pub fn valid_account_id(id: str) -> bool {
+    valid_host_label(id) && id.len() <= 32 && std.text.lower(id) == id
+}
+
+pub fn valid_hex_lower(s: str, expected_len: u64) -> bool {
+    if s.len() != expected_len { return false }
+    for i in 0..expected_len {
+        let b = s.byte(i)
+        if !(b >= 48 && b <= 57 || b >= 97 && b <= 102) { return false }
+    }
+    true
+}
+
+pub fn valid_device_card(card: str) -> bool {
+    if card.len() < 70 || card.len() > 132 || !card.starts_with("td1.") || card.byte(68) != 46 { return false }
+    if !valid_hex_lower(card[4..68], 64) { return false }
+    valid_host_label(card[69..card.len()])
+}
+
+pub fn card_pk(card: str) -> str {
+    if card.len() >= 68 { card[4..68].clone() } else { "" }
+}
+
+pub fn card_host(card: str) -> str {
+    if card.len() > 69 { card[69..card.len()].clone() } else { "" }
+}
+
+pub fn short_fp(hex_key: str) -> str {
+    if hex_key.len() >= 12 {
+        "${hex_key[0..6]}…${hex_key[hex_key.len() - 6..hex_key.len()]}"
+    } else {
+        hex_key.clone()
+    }
+}
+
+pub fn valid_ed_key(value: str) -> bool {
+    if !valid_hex_lower(value, 64) { return false }
+    let .Some(pk) = hex_decode(value) else { return false }
+    pk.len() == 32 && ed25519_is_valid_point(pk.view_of())
+}
+
+pub fn valid_authority_url(url: str) -> bool {
+    if url.len() > 256 { return false }
+    let local = url.starts_with("http://127.0.0.1:")
+    if !local && !url.starts_with("https://") { return false }
+    for ch in url.chars() {
+        if !(ch >= 48 && ch <= 57 || ch >= 65 && ch <= 90 || ch >= 97 && ch <= 122 || ch == 45 || ch == 46 || ch == 47 || ch == 58 || ch == 95) {
+            return false
+        }
+    }
+    let parts = url.split("/")
+    if parts.len() < 3 || parts[2].is_empty() { return false }
+    if local {
+        let hp = parts[2].split(":")
+        if hp.len() != 2 || hp[0] != "127.0.0.1" { return false }
+        let n = std.num.parse_u64(hp[1]) ?? 0
+        if n == 0 || n > 65535 || "$n" != hp[1] { return false }
+    }
+    true
+}
+
+pub fn authority_host_only(url: str) -> str {
+    let parts = url.split("/")
+    if parts.len() >= 3 { parts[2].clone() } else { url.clone() }
+}
+
+/// Sanitizes device model/name into a valid DNS hostname label, with short pk suffix to avoid collisions.
+pub fn sanitize_device_hostname(raw: str, pk_hex: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let prev_dash = true
+    for ch in raw.chars() {
+        let is_alnum = (ch >= 65 && ch <= 90) || (ch >= 97 && ch <= 122) || (ch >= 48 && ch <= 57)
+        if is_alnum {
+            out.push_byte(ch.to_u8())
+            prev_dash = false
+        } else if !prev_dash && out.len() > 0 {
+            out.push_byte(45)
+            prev_dash = true
+        }
+        if out.len() >= 24 { break }
+    }
+    let base = std.text.from_utf8_lossy(out.view_of())
+    while base.ends_with("-") { base = base[..base.len() - 1].clone() }
+    while base.starts_with("-") { base = base[1..].clone() }
+    if base.is_empty() { base = "tandem-mobile" }
+    let suffix = if pk_hex.len() >= 4 { pk_hex[0..4].clone() } else { "01" }
+    let candidate = "$base-$suffix"
+    if valid_host_label(candidate) { candidate } else { "mobile-$suffix" }
+}
+
+pub fn init_identity_from_seed(mut a: AuthState, seed: [u8], hostname: str) -> bool {
+    let .Some((pk, sk)) = ed25519_keypair(seed) else { return false }
+    a.seed_hex = hex_encode(seed)
+    a.pk_hex = hex_encode(pk[..])
+    a.sk_hex = hex_encode(sk[..])
+    let host = if valid_host_label(hostname.trim()) {
+        hostname.trim().clone()
+    } else {
+        sanitize_device_hostname(hostname, a.pk_hex)
+    }
+    a.hostname = host.clone()
+    a.hostname_draft = host.clone()
+    a.my_card = "td1.${a.pk_hex}.$host"
+    true
+}
+
+pub fn update_local_hostname(mut a: AuthState, raw_host: str) -> bool {
+    let clean = raw_host.trim()
+    if !valid_host_label(clean) || a.pk_hex.len() != 64 { return false }
+    a.hostname = clean.clone()
+    a.hostname_draft = clean.clone()
+    a.my_card = "td1.${a.pk_hex}.$clean"
+    true
+}
+
+// ============================================================
+// 2. Login Line Parsing & Secret Hygiene
+// ============================================================
+
+pub fn split_ascii_tokens(raw: str) -> Vec<str> {
+    let tokens: Vec<str> = []
+    let cur = std.bytes.Bytes.new()
+    for ch in raw.chars() {
+        let ws = ch == 32 || ch == 9 || ch == 10 || ch == 13
+        if ws {
+            if cur.len() > 0 {
+                tokens.push(std.text.from_utf8_lossy(cur.view_of()))
+                cur.clear()
+            }
+        } else {
+            cur.push_byte(ch.to_u8())
+        }
+    }
+    if cur.len() > 0 {
+        tokens.push(std.text.from_utf8_lossy(cur.view_of()))
+    }
+    move tokens
+}
+
+/// Captures a pasted 4-token login line (`url pin account secret`) and strips the secret
+/// from the visible input field (matching `desktop/account.blood`).
+pub fn capture_login_line(mut a: AuthState, raw: str) {
+    a.error = ""
+    let parts = split_ascii_tokens(raw)
+    if parts.len() == 4 {
+        let url = parts[0].clone()
+        let pin = std.text.lower(parts[1])
+        let acc = std.text.lower(parts[2])
+        let sec = std.text.lower(parts[3])
+        if valid_authority_url(url) && valid_ed_key(pin) && valid_account_id(acc) && valid_hex_lower(sec, 64) {
+            a.captured_url = url.clone()
+            a.captured_pin = pin.clone()
+            a.captured_account = acc
+            a.captured_secret = sec
+            a.login_input = "$url $pin"
+            return
+        }
+    }
+    // User edited the field manually or pasted incomplete line: clear any stale captured secret
+    // unless the visible field still matches `<captured_url> <captured_pin>`.
+    if a.captured_secret.len() == 64 && raw.trim() == "${a.captured_url} ${a.captured_pin}" {
+        a.login_input = raw.clone()
+        return
+    }
+    a.captured_url = ""
+    a.captured_pin = ""
+    a.captured_account = ""
+    a.captured_secret = ""
+    a.login_input = raw.clone()
+}
+
+pub fn preview_login_state(a: AuthState) -> LoginLinePreview {
+    if a.captured_secret.len() == 64 && valid_authority_url(a.captured_url) && valid_ed_key(a.captured_pin) && valid_account_id(a.captured_account) {
+        return LoginLinePreview {
+            url: a.captured_url.clone()
+            pin: a.captured_pin.clone()
+            account: a.captured_account.clone()
+            valid: true
+            has_secret: true
+        }
+    }
+    let trimmed = a.login_input.trim()
+    if trimmed.is_empty() {
+        return LoginLinePreview {}
+    }
+    let parts = split_ascii_tokens(trimmed)
+    if parts.len() < 4 {
+        return LoginLinePreview {
+            error_zh: "请粘贴完整的 4 段登录口令（服务器地址、公钥、账号名、64 位账号密钥）"
+            error_en: "Paste the full 4-part login line (server URL, server key, account, 64-hex account key)"
+        }
+    }
+    if parts.len() > 4 {
+        return LoginLinePreview {
+            error_zh: "登录口令格式多余，应为空格分隔的 4 段内容"
+            error_en: "Login line has too many fields (expected 4 space-separated tokens)"
+        }
+    }
+    if !valid_authority_url(parts[0]) {
+        return LoginLinePreview {
+            error_zh: "服务器地址必须为合法的 https:// 地址"
+            error_en: "Server URL must be a valid https:// endpoint"
+        }
+    }
+    if !valid_ed_key(std.text.lower(parts[1])) {
+        return LoginLinePreview {
+            error_zh: "服务器公钥无效（需要 64 位合法 Ed25519 十六进制公钥）"
+            error_en: "Invalid server Ed25519 public key (64 hex chars)"
+        }
+    }
+    if !valid_account_id(std.text.lower(parts[2])) {
+        return LoginLinePreview {
+            error_zh: "账号名格式无效（仅支持字母、数字与连字符，最长 32 位）"
+            error_en: "Invalid account name (letters, digits, hyphens, max 32 chars)"
+        }
+    }
+    if !valid_hex_lower(std.text.lower(parts[3]), 64) {
+        return LoginLinePreview {
+            error_zh: "账号密钥无效（需要 64 位十六进制密钥）"
+            error_en: "Invalid account key (expected 64 hex chars)"
+        }
+    }
+    LoginLinePreview {
+        url: parts[0].clone()
+        pin: std.text.lower(parts[1])
+        account: std.text.lower(parts[2])
+        valid: true
+        has_secret: true
+    }
+}
+
+// ============================================================
+// 3. Session & Persistent State Serialization
+// ============================================================
+
+pub fn session_to_line(s: AuthSession) -> str {
+    "${s.url} ${s.pin} ${s.account} ${s.issuer} ${s.certificate} ${s.anchor}"
+}
+
+pub fn parse_session_line(text: str) -> Option<AuthSession> {
+    let f = text.trim().split(" ")
+    if f.len() != 6 { return .None }
+    if !valid_authority_url(f[0]) || !valid_ed_key(f[1]) || !valid_account_id(f[2]) { return .None }
+    if !valid_ed_key(f[3]) || !valid_hex_lower(f[4], 128) || !valid_ed_key(f[5]) { return .None }
+    .Some(AuthSession {
+        url: f[0].clone()
+        pin: f[1].clone()
+        account: f[2].clone()
+        issuer: f[3].clone()
+        certificate: f[4].clone()
+        anchor: f[5].clone()
+    })
+}
+
+pub fn serialize_kv_map(m: Map<str, str>) -> str {
+    let lines: Vec<str> = []
+    for (k, v) in m.entries() {
+        if !k.is_empty() && !k.contains("\t") && !k.contains("\n") && !v.contains("\n") {
+            lines.push("$k\t$v")
+        }
+    }
+    std.text.join(lines, "\n")
+}
+
+pub fn parse_kv_map(raw: str) -> Map<str, str> {
+    let out: Map<str, str> = Map.new()
+    for line in raw.lines() {
+        let f = line.split("\t")
+        if f.len() >= 2 && !f[0].is_empty() {
+            out.insert(f[0].clone(), f[1].clone())
+        }
+    }
+    move out
+}
+
+// ============================================================
+// 4. Authority Protocol Cryptography (100% cli/ compatible)
+// ============================================================
+
+pub fn grant_body(pin: str, action: str, card: str) -> str {
+    "Tandem/device/v1|$pin|$action|$card"
+}
+
+pub fn approval_body(s: AuthSession, card: str) -> str {
+    "Tandem/approve/v1|${s.pin}|${s.account}|${s.issuer}|${s.anchor}|$card"
+}
+
+pub fn domain_context(pin: str, account: str) -> str {
+    "Tandem/domains/v1|$pin|$account"
+}
+
+pub fn authentic_sig(pk_hex: str, body: str, sig_hex: str) -> bool {
+    if !valid_ed_key(pk_hex) || !valid_hex_lower(sig_hex, 128) { return false }
+    let .Some(pk) = hex_decode(pk_hex) else { return false }
+    let .Some(sig) = hex_decode(sig_hex) else { return false }
+    ed25519_verify(sig.view_of(), std.bytes.of_str(body), pk.view_of())
+}
+
+pub fn sign_detached_hex(sk_hex: str, body: str) -> Option<str> {
+    let .Some(sk) = hex_decode(sk_hex) else { return .None }
+    let .Some(sig) = ed25519_sign(std.bytes.of_str(body), sk.view_of()) else { return .None }
+    .Some(hex_encode(sig[..]))
+}
+
+pub fn account_public_hex(secret_hex: str) -> Option<str> {
+    let .Some(seed) = hex_decode(secret_hex) else { return .None }
+    let .Some((pk, _)) = ed25519_keypair(seed.view_of()) else { return .None }
+    .Some(hex_encode(pk[..]))
+}
+
+pub fn account_proof_hex(secret_hex: str, message: str) -> Option<str> {
+    let .Some(seed) = hex_decode(secret_hex) else { return .None }
+    let .Some((_, sk)) = ed25519_keypair(seed.view_of()) else { return .None }
+    let .Some(sig) = ed25519_sign(std.bytes.of_str(message), sk[..]) else { return .None }
+    .Some(hex_encode(sig[..]))
+}
+
+pub fn derive_domain_key_hex(secret_hex: str, pin: str, account: str) -> Option<str> {
+    let .Some(seed) = hex_decode(secret_hex) else { return .None }
+    if seed.len() != 32 { return .None }
+    let ctx = domain_context(pin, account)
+    let key = blake2b(std.bytes.of_str(ctx), seed.view_of(), 32)
+    .Some(hex_encode(key.view_of()))
+}
+
+/// Display-only pairing check code matching `cli/identity.blood:check_code`.
+pub fn pair_check_code(mine: str, other: str) -> str {
+    if !valid_device_card(mine) || !valid_device_card(other) || !valid_ed_key(card_pk(other)) { return "" }
+    if card_pk(mine) == card_pk(other) { return "" }
+    let text = if mine < other { "Tandem/pair/v1\n$mine\n$other" } else { "Tandem/pair/v1\n$other\n$mine" }
+    let tag = blake2b(std.bytes.of_str(text), [], 32)
+    hex_encode(tag[0..8])
+}
+
+pub struct BuiltAuthorityRequest {
+    pub body: Vec<u8>
+    pub request_text: str
+}
+
+/// Builds a sealed `TQ1|pin|mine|op|target|challenge|now_ns|sig` request.
+pub fn build_authority_request(
+    pin: str
+    mine: str
+    device_sk_hex: str
+    op: str
+    target: str
+    now_ns: i64
+    challenge_hex: str
+    eph_sk_opt: Option<Vec<u8>>
+    mut rng: Drbg
+) -> Option<BuiltAuthorityRequest> {
+    if !valid_ed_key(pin) || !valid_device_card(mine) || !valid_hex_lower(challenge_hex, 64) { return .None }
+    let unsigned = "TQ1|$pin|$mine|$op|$target|$challenge_hex|$now_ns"
+    let .Some(sig) = sign_detached_hex(device_sk_hex, unsigned) else { return .None }
+    let request_text = "$unsigned|$sig"
+    let .Some(pin_bytes) = hex_decode(pin) else { return .None }
+    let sealed = match eph_sk_opt {
+        .Some(eph) => sodium_box_seal_ed_det(std.bytes.of_str(request_text), pin_bytes.view_of(), eph.view_of())
+        .None => sodium_box_seal_ed(std.bytes.of_str(request_text), pin_bytes.view_of(), mut rng, now_ns.to_u64())
+    }
+    let .Some(body) = move sealed else { return .None }
+    .Some(BuiltAuthorityRequest { body: move body, request_text })
+}
+
+pub struct BuiltJoinRequest {
+    pub body: Vec<u8>
+    pub request_text: str
+    pub issuer: str
+    pub certificate: str
+    pub domain_key_hex: str
+}
+
+/// Builds a real `join:<account>` request with account Ed25519 proof + device certificate.
+pub fn build_join_request(
+    url: str
+    pin: str
+    account: str
+    secret_hex: str
+    mine: str
+    device_sk_hex: str
+    now_ns: i64
+    mut rng: Drbg
+) -> Option<BuiltJoinRequest> {
+    if !valid_authority_url(url) || !valid_ed_key(pin) || !valid_account_id(account) || !valid_hex_lower(secret_hex, 64) {
+        return .None
+    }
+    let .Some(issuer) = account_public_hex(secret_hex) else { return .None }
+    let action = "join:$account"
+    let .Some(cert) = account_proof_hex(secret_hex, grant_body(pin, action, mine)) else { return .None }
+    let .Some(dk_hex) = derive_domain_key_hex(secret_hex, pin, account) else { return .None }
+
+    let challenge = hex_encode(drbg_bytes(mut rng, 32, now_ns.to_u64()).view_of())
+    let proof_payload = "Tandem/account/v2|$pin|$mine|$action|-|$challenge|$now_ns"
+    let .Some(proof) = account_proof_hex(secret_hex, proof_payload) else { return .None }
+    let target = "-:$proof:$cert"
+
+    let .Some(built) = build_authority_request(pin, mine, device_sk_hex, action, target, now_ns, challenge, .None, mut rng) else {
+        return .None
+    }
+    .Some(BuiltJoinRequest {
+        body: move built.body
+        request_text: built.request_text
+        issuer
+        certificate: cert
+        domain_key_hex: dk_hex
+    })
+}
+
+/// Builds a signed `approve:<account>` target `<peer_card>:<device_sig>`.
+pub fn build_approve_target(session: AuthSession, device_sk_hex: str, peer_card: str) -> Option<str> {
+    if !valid_device_card(peer_card) { return .None }
+    let body = approval_body(session, peer_card)
+    let .Some(sig) = sign_detached_hex(device_sk_hex, body) else { return .None }
+    .Some("$peer_card:$sig")
+}
+
+/// Decrypts & verifies a hex-encoded authority response against the original request text & server pin.
+pub fn verify_authority_reply(
+    raw_hex: str
+    original_request: str
+    pin: str
+    expected_account: str
+    device_sk_hex: str
+) -> Option<(str, str)> {
+    let .Some(ct) = hex_decode(raw_hex.trim()) else { return .None }
+    let .Some(sk) = hex_decode(device_sk_hex) else { return .None }
+    let .Some(plain_bytes) = sodium_box_seal_open_ed(ct.view_of(), sk.view_of()) else { return .None }
+    let payload = std.text.from_utf8_slice(plain_bytes.view_of()) catch { _ => return .None }
+    let fields = payload.split("|")
+    if fields.len() != 3 { return .None }
+    if !valid_account_id(fields[0]) { return .None }
+    if !expected_account.is_empty() && fields[0] != expected_account { return .None }
+    let signed_body = "TA1|${fields[0]}|${fields[1]}|$original_request"
+    if !authentic_sig(pin, signed_body, fields[2]) { return .None }
+    .Some((fields[0].clone(), fields[1].clone()))
+}
+
+// ============================================================
+// 5. Trust Chain Verification (exact port of cli/trust.blood)
+// ============================================================
+
+priv fn valid_retained_list(keys: str) -> bool {
+    if keys == "-" { return true }
+    if keys.is_empty() || keys.len() > 120000 { return false }
+    for key in keys.split(",") {
+        if !valid_hex_lower(key, 64) { return false }
+    }
+    true
+}
+
+priv fn card_conflicts(cards: Vec<str>, card: str) -> bool {
+    let pk = card_pk(card)
+    let host_low = std.text.lower(card_host(card))
+    for item in cards {
+        if item == card { continue }
+        if card_pk(item) == pk || std.text.lower(card_host(item)) == host_low { return true }
+    }
+    false
+}
+
+pub struct TrustLedgerResult {
+    pub ready_cards: Vec<str> = []
+    pub pending_cards: Vec<str> = []
+    pub blocked_updated: bool = false
+}
+
+/// Exact port of `cli/trust.blood:trusted_reply` for `admission` and `inbox` operations.
+pub fn verify_trust_ledger(
+    session: AuthSession
+    mine: str
+    op: str
+    raw_ledger: str
+    mut blocked: Map<str, str>
+) -> Option<TrustLedgerResult> {
+    if !valid_ed_key(session.anchor) || !valid_ed_key(session.issuer) || !valid_device_card(mine) { return .None }
+    let cards: Vec<str> = []
+    let pending: Vec<str> = []
+    let allowed = Set.new<str>()
+    let _ = allowed.insert(session.anchor.clone())
+    let blocked_updated = false
+
+    for row in raw_ledger.lines() {
+        if row.is_empty() { continue }
+        let f = row.split(" ")
+        if f.len() == 4 && f[0] == "allow" && valid_device_card(f[1]) { continue }
+        if f.len() == 4 && f[0] == "revoke" && valid_device_card(f[1]) && valid_retained_list(f[3]) {
+            let denial = grant_body(session.pin, "revoke:${session.account}", "${f[1]} ${f[3]}")
+            if authentic_sig(session.issuer, denial, f[2]) {
+                let bkey = "${session.issuer}:${card_pk(f[1])}"
+                if blocked.get_view(bkey).is_none() {
+                    blocked.insert(bkey, f[3].clone())
+                    blocked_updated = true
+                }
+            }
+            continue
+        }
+        if f.len() != 3 || !valid_device_card(f[1]) || (f[0] != "join" && f[0] != "pending") { return .None }
+        let body = grant_body(session.pin, "join:${session.account}", f[1])
+        if !authentic_sig(session.issuer, body, f[2]) { continue }
+        if f[0] == "pending" {
+            if pending.len() >= 256 { return .None }
+            pending.push(f[1].clone())
+            continue
+        }
+        if cards.len() >= 256 || card_conflicts(cards, f[1]) { return .None }
+        cards.push(f[1].clone())
+    }
+
+    // Walk ordered approval edges from anchor
+    for row in raw_ledger.lines() {
+        if !row.starts_with("allow ") { continue }
+        let f = row.split(" ")
+        if f.len() != 4 || !valid_device_card(f[1]) { continue }
+        if !allowed.contains(f[2]) || !authentic_sig(f[2], approval_body(session, f[1]), f[3]) { continue }
+        let child = card_pk(f[1])
+        let signer_bkey = "${session.issuer}:${f[2]}"
+        if blocked.get_cloned(signer_bkey) is .Some(retained) {
+            if !retained.split(",").contains(child) { continue }
+        }
+        let _ = allowed.insert(child)
+    }
+
+    let my_pk = card_pk(mine)
+    let my_bkey = "${session.issuer}:$my_pk"
+    if !allowed.contains(my_pk) || !cards.contains(mine) || blocked.get_view(my_bkey).is_some() {
+        return .None
+    }
+
+    let out = TrustLedgerResult { blocked_updated }
+    if op == "admission" {
+        return .Some(move out)
+    }
+
+    if op == "inbox" {
+        for c in pending {
+            let pk = card_pk(c)
+            let bkey = "${session.issuer}:$pk"
+            if !allowed.contains(pk) && blocked.get_view(bkey).is_none() {
+                out.pending_cards.push(c.clone())
+            }
+        }
+    }
+    for c in cards {
+        let pk = card_pk(c)
+        let bkey = "${session.issuer}:$pk"
+        if !allowed.contains(pk) || pk == my_pk || blocked.get_view(bkey).is_some() { continue }
+        out.ready_cards.push(c.clone())
+    }
+    .Some(move out)
+}
+
+// ============================================================
+// 6. E2E Encrypted Domain Sync (exact port of cli/domain_sync.blood)
+// ============================================================
+
+pub struct SyncedDomains {
+    pub zone: str = DEFAULT_ZONE
+    pub rows: Vec<str> = []
+    pub revision: u64 = 0
+}
+
+pub fn format_domain_snapshot(zone: str, rows: Vec<str>) -> str {
+    "@root\t$zone\n${std.text.join(rows, "\n")}"
+}
+
+pub fn parse_domain_snapshot_text(text: str) -> Option<SyncedDomains> {
+    let lines = text.lines()
+    if lines.is_empty() || !lines[0].starts_with("@root\t") { return .None }
+    let zone = valid_zone(lines[0][6..lines[0].len()])
+    if zone.is_empty() { return .None }
+    let rows: Vec<str> = []
+    for i in 1..lines.len() {
+        let row = lines[i]
+        if row.is_empty() { continue }
+        let f = row.split("\t")
+        if f.len() < 5 { return .None }
+        rows.push(row.clone())
+    }
+    .Some(SyncedDomains { zone, rows: move rows, revision: 0 })
+}
+
+pub fn encrypt_domain_snapshot(
+    zone: str
+    rows: Vec<str>
+    revision: u64
+    domain_key_hex: str
+    pin: str
+    account: str
+    nonce_opt: Option<Vec<u8>>
+    mut rng: Drbg
+    entropy: u64
+) -> Option<str> {
+    if revision == 0 { return .None }
+    let .Some(key) = hex_decode(domain_key_hex) else { return .None }
+    if key.len() != 32 { return .None }
+    let plain = format_domain_snapshot(zone, rows)
+    let aad = "${domain_context(pin, account)}|$revision"
+    let nonce = match nonce_opt {
+        .Some(n) => n.clone()
+        .None => drbg_bytes(mut rng, 24, entropy)
+    }
+    if nonce.len() != 24 { return .None }
+    let .Some(ct_tag) = xchacha20_poly1305_encrypt(std.bytes.of_str(plain), std.bytes.of_str(aad), nonce.view_of(), key.view_of()) else {
+        return .None
+    }
+    let boxed = Vec.with_capacity<u8>(24 + ct_tag.len())
+    for b in nonce.view_of() { boxed.push(b) }
+    for b in ct_tag.view_of() { boxed.push(b) }
+    .Some("$revision:${hex_encode(boxed.view_of())}")
+}
+
+pub fn decrypt_domain_snapshot(snapshot: str, domain_key_hex: str, pin: str, account: str) -> Option<SyncedDomains> {
+    let .Some(key) = hex_decode(domain_key_hex) else { return .None }
+    if key.len() != 32 { return .None }
+    let parts = snapshot.trim().split(":")
+    if parts.len() != 2 { return .None }
+    let rev = std.num.parse_u64(parts[0]) ?? 0
+    if rev == 0 || "$rev" != parts[0] { return .None }
+    let .Some(boxed) = hex_decode(parts[1]) else { return .None }
+    if boxed.len() <= 40 { return .None }
+    let aad = "${domain_context(pin, account)}|${parts[0]}"
+    let .Some(plain_bytes) = xchacha20_poly1305_decrypt(boxed[24..boxed.len()], std.bytes.of_str(aad), boxed[0..24], key.view_of()) else {
+        return .None
+    }
+    let text = std.text.from_utf8_slice(plain_bytes.view_of()) catch { _ => return .None }
+    let .Some(cfg) = parse_domain_snapshot_text(text) else { return .None }
+    cfg.revision = rev
+    .Some(move cfg)
+}
+
+/// Converts synced TSV domain rows (`id\tservice\tcard\turl\tdomain[...]`) into mobile `AliasEntry` list.
+pub fn aliases_from_domain_rows(rows: Vec<str>, zone: str) -> Vec<AliasEntry> {
+    let out: Vec<AliasEntry> = []
+    let next_id: u64 = 1
+    for row in rows {
+        let f = row.split("\t")
+        if f.len() < 5 { continue }
+        let rec_id = f[0].clone()
+        let service = f[1].clone()
+        let target_card = f[2].clone()
+        let target_url = f[3].clone()
+        let fqdn = f[4].clone()
+        let label = fqdn.clone()
+        let suffix = ".$zone"
+        if label.ends_with(suffix) && label.len() > suffix.len() {
+            label = label[..label.len() - suffix.len()].clone()
+        }
+        let host = std.text.lower(card_host(target_card))
+        let port = extract_url_port(target_url)
+        out.push(AliasEntry {
+            id: next_id
+            record_id: rec_id
+            service_name: service
+            label
+            device_host: host
+            target_card
+            target_url
+            target_port: port
+        })
+        next_id += 1
+    }
+    move out
+}
+
+pub fn extract_url_port(url: str) -> u16 {
+    let parts = url.split("/")
+    if parts.len() < 3 { return 80 }
+    let hp = parts[2].split(":")
+    if hp.len() >= 2 {
+        let p = std.num.parse_u64(hp[hp.len() - 1]) ?? 0
+        if p > 0 && p <= 65535 { return p.to_u16() }
+    }
+    if url.starts_with("https://") { 443 } else { 80 }
+}
+
+pub fn rebase_domain_rows(rows: Vec<str>, old_zone: str, new_zone: str) -> Option<Vec<str>> {
+    let out: Vec<str> = []
+    let suffix = ".$old_zone"
+    for row in rows {
+        let f = row.split("\t")
+        if f.len() < 5 { return .None }
+        let old_dom = f[4].clone()
+        if !old_dom.ends_with(suffix) || old_dom.len() <= suffix.len() { return .None }
+        let prefix = old_dom[..old_dom.len() - suffix.len()]
+        let next_dom = "$prefix.$new_zone"
+        if !valid_dns_name(next_dom) { return .None }
+        f[4] = next_dom
+        out.push(std.text.join(f, "\t"))
+    }
+    .Some(move out)
+}
+
+/// Converts verified authority cards into real `DeviceEntry` / `PendingDevice` UI records.
+pub fn devices_from_cards(ready_cards: Vec<str>, mine: str) -> Vec<DeviceEntry> {
+    let out: Vec<DeviceEntry> = []
+    let id: u64 = 1
+    for card in ready_cards {
+        let host = card_host(card)
+        let host_low = std.text.lower(host)
+        let code = pair_check_code(mine, card)
+        out.push(DeviceEntry {
+            id
+            name: host
+            host_label: host_low
+            card: card.clone()
+            check_code: code
+            path: .Relay
+            online: true
+            latency_ms: 0
+            os: guess_os_from_host(host)
+        })
+        id += 1
+    }
+    move out
+}
+
+pub fn pending_from_cards(pending_cards: Vec<str>, mine: str) -> Vec<PendingDevice> {
+    let out: Vec<PendingDevice> = []
+    let id: u64 = 1
+    for card in pending_cards {
+        let host = card_host(card)
+        let code = pair_check_code(mine, card)
+        let fp = if !code.is_empty() { "PAIR:$code" } else { short_fp(card_pk(card)) }
+        out.push(PendingDevice {
+            id
+            name: host
+            card: card.clone()
+            fingerprint: fp
+            os: guess_os_from_host(host)
+        })
+        id += 1
+    }
+    move out
+}
+
+priv fn guess_os_from_host(host: str) -> str {
+    let low = std.text.lower(host)
+    if low.contains("mac") || low.contains("imac") { "macOS" }
+    else if low.contains("iphone") { "iOS" }
+    else if low.contains("ipad") { "iPadOS" }
+    else if low.contains("win") || low.contains("pc") || low.contains("desktop") { "Windows" }
+    else if low.contains("android") || low.contains("pixel") || low.contains("xiaomi") { "Android" }
+    else { "Device" }
+}
+
+pub fn next_issued_ns(mut a: AuthState, now_ms: u64) -> i64 {
+    let candidate = now_ms.to_i64() * 1_000_000
+    let ns = if candidate > a.last_issued_ns { candidate } else { a.last_issued_ns + 1 }
+    a.last_issued_ns = ns
+    ns
+}
+
+/// Resolves a user-entered target host label or full card to a real `td1.` card in this account.
+pub fn resolve_device_card(host_input: str, devices: Vec<DeviceEntry>, my_card: str, my_host: str) -> str {
+    let clean = host_input.trim()
+    if valid_device_card(clean) {
+        if clean == my_card { return clean }
+        for d in devices {
+            if d.card == clean { return clean }
+        }
+        return ""
+    }
+    let low = normalize_domain(clean)
+    if low.is_empty() { return "" }
+    if std.text.lower(my_host) == low && valid_device_card(my_card) {
+        return my_card.clone()
+    }
+    for d in devices {
+        if std.text.lower(d.host_label) == low || std.text.lower(d.name) == low {
+            if valid_device_card(d.card) { return d.card.clone() }
+        }
+    }
+    ""
+}
+
+/// Builds a CLI/Desktop-compatible 5-column TSV domain row (`id\tservice\tcard\turl\tfqdn`).
+pub fn build_domain_row(label: str, target_card: str, port: u16, zone: str, existing_rows: Vec<str>, mut rng: Drbg, entropy: u64) -> Option<str> {
+    let clean_label = normalize_domain(label)
+    let fqdn = qualified(clean_label, zone)
+    if fqdn.is_empty() || !valid_device_card(target_card) || port == 0 || existing_rows.len() >= 256 {
+        return .None
+    }
+    for row in existing_rows {
+        let f = row.split("\t")
+        if f.len() >= 5 && f[4] == fqdn { return .None }
+    }
+    let id_hex = hex_encode(drbg_bytes(mut rng, 16, entropy).view_of())
+    let service = if clean_label.contains(".") {
+        clean_label.split(".")[0].clone()
+    } else {
+        clean_label.clone()
+    }
+    if service.is_empty() || service.len() > 96 { return .None }
+    .Some("$id_hex\t$service\t$target_card\thttp://127.0.0.1:$port\t$fqdn")
+}
+
+pub fn remove_domain_row(rows: Vec<str>, record_id: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for row in rows {
+        let f = row.split("\t")
+        if f.len() >= 1 && f[0] == record_id { continue }
+        out.push(row.clone())
+    }
+    move out
+}

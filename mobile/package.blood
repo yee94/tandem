@@ -7,7 +7,7 @@ Package {
         Dep { name: "native", allow_ffi: true }
         Dep { name: "system", allow_ffi: true }
     ]
-    ffi: .Some { value: Ffi { symbols: ["vein_*"] } }
+    ffi: .Some { value: Ffi { symbols: ["vein_*", "arc4random_buf"] } }
     batches: [
         Batch { name: "tandem_mobile", include: ["apps/tandem_mobile/*.blood"], exclude: ["apps/tandem_mobile/*_tests.blood"] }
         Batch { name: "tests", marks: [.Test, .Leaf], include: ["apps/tandem_mobile/*_tests.blood"] }

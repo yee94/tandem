@@ -56,6 +56,8 @@ pub struct DeviceEntry {
     id: u64
     name: str
     host_label: str
+    card: str = ""
+    check_code: str = ""
     path: PathKind
     online: bool
     latency_ms: u32
@@ -65,14 +67,19 @@ pub struct DeviceEntry {
 pub struct PendingDevice {
     id: u64
     name: str
+    card: str = ""
     fingerprint: str
     os: str
 }
 
 pub struct AliasEntry {
     id: u64
+    record_id: str = ""
+    service_name: str = ""
     label: str
     device_host: str
+    target_card: str = ""
+    target_url: str = ""
     target_port: u16
 }
 

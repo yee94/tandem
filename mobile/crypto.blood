@@ -1,0 +1,1244 @@
+/// Pure-Blood libsodium-compatible cryptography for Tandem Mobile (iOS & Android):
+/// - OS CSPRNG (`arc4random_buf`)
+/// - SHA-512 (RFC 6234)
+/// - BLAKE2b (RFC 7693, keyed & unkeyed, 24B / 32B)
+/// - Poly1305 (RFC 8439)
+/// - Salsa20 / HSalsa20 / XSalsa20-Poly1305
+/// - ChaCha20 / HChaCha20 / XChaCha20-Poly1305-IETF
+/// - Curve25519 (X25519) & Ed25519 (RFC 8032 / TweetNaCl)
+/// - Ed25519 <-> X25519 key conversion & libsodium `crypto_box_seal` / `crypto_box_seal_open`
+namespace tandem_mobile
+
+pub extern service OsRandom {
+    fn arc4random_buf(@ptr mut buf: [u8], n: u64) = "arc4random_buf"
+}
+
+pub fn os_random_bytes(n: u64) -> Vec<u8> needs { OsRandom } {
+    let out = Vec.filled<u8>(n, 0)
+    if n > 0 {
+        OsRandom.arc4random_buf(mut out.view_of_mut(), n)
+    }
+    move out
+}
+
+/// Forward-secure BLAKE2b-256 DRBG seeded from OS CSPRNG (`arc4random_buf`) at startup.
+@derive(Copy)
+pub struct Drbg {
+    pub key: [u8; 32] = [0; 32]
+    pub counter: u64 = 0
+}
+
+pub fn drbg_from_seed(seed: [u8]) -> Drbg {
+    let h = blake2b(std.bytes.of_str("Tandem/drbg-init/v1"), seed, 32)
+    let key: [u8; 32] = [0; 32]
+    for i in 0..32u64 { key[i] = h[i] }
+    Drbg { key, counter: 1 }
+}
+
+pub fn drbg_from_os() -> Drbg needs { OsRandom } {
+    let seed = os_random_bytes(32)
+    drbg_from_seed(seed.view_of())
+}
+
+pub fn drbg_bytes(mut rng: Drbg, n: u64, extra_entropy: u64) -> Vec<u8> {
+    let out = Vec.with_capacity<u8>(n)
+    let produced: u64 = 0
+    while produced < n {
+        rng.counter += 1
+        let msg: [u8; 16] = [0; 16]
+        store_u64_le(mut msg[..], 0, rng.counter)
+        store_u64_le(mut msg[..], 8, extra_entropy)
+        let block = blake2b(msg[..], rng.key[..], 64)
+        // Ratchet key with first 32 bytes for forward secrecy; emit up to 32 bytes from second half
+        for i in 0..32u64 { rng.key[i] = block[i] }
+        let take = std.num.min<u64>(32, n - produced)
+        for i in 0..take { out.push(block[32 + i]) }
+        produced += take
+    }
+    move out
+}
+
+pub fn hex_encode(data: [u8]) -> str {
+    std.enc.hex_str(data)
+}
+
+pub fn hex_decode(text: str) -> Option<Vec<u8>> {
+    if text.len() % 2 != 0 { return .None }
+    let out = std.enc.hex_decode_vec(text) catch { _ => return .None }
+    .Some(move out)
+}
+
+pub fn ct_eq(a: [u8], b: [u8]) -> bool {
+    if a.len() != b.len() { return false }
+    let diff: u8 = 0
+    for i in 0..a.len() {
+        diff |= a[i] ^ b[i]
+    }
+    diff == 0
+}
+
+priv fn load_u32_le(b: [u8], o: u64) -> u32 {
+    b[o].to_u32() | (b[o + 1].to_u32() << 8) | (b[o + 2].to_u32() << 16) | (b[o + 3].to_u32() << 24)
+}
+
+priv fn store_u32_le(mut b: [u8], o: u64, v: u32) {
+    b[o] = (v & 0xFF).to_u8()
+    b[o + 1] = ((v >> 8) & 0xFF).to_u8()
+    b[o + 2] = ((v >> 16) & 0xFF).to_u8()
+    b[o + 3] = ((v >> 24) & 0xFF).to_u8()
+}
+
+priv fn load_u64_le(b: [u8], o: u64) -> u64 {
+    b[o].to_u64()
+        | (b[o + 1].to_u64() << 8)
+        | (b[o + 2].to_u64() << 16)
+        | (b[o + 3].to_u64() << 24)
+        | (b[o + 4].to_u64() << 32)
+        | (b[o + 5].to_u64() << 40)
+        | (b[o + 6].to_u64() << 48)
+        | (b[o + 7].to_u64() << 56)
+}
+
+priv fn store_u64_le(mut b: [u8], o: u64, v: u64) {
+    for i in 0..8u64 {
+        b[o + i] = ((v >> (i * 8)) & 0xFF).to_u8()
+    }
+}
+
+priv fn load_u64_be(b: [u8], o: u64) -> u64 {
+    (b[o].to_u64() << 56)
+        | (b[o + 1].to_u64() << 48)
+        | (b[o + 2].to_u64() << 40)
+        | (b[o + 3].to_u64() << 32)
+        | (b[o + 4].to_u64() << 24)
+        | (b[o + 5].to_u64() << 16)
+        | (b[o + 6].to_u64() << 8)
+        | b[o + 7].to_u64()
+}
+
+priv fn store_u64_be(mut b: [u8], o: u64, v: u64) {
+    for i in 0..8u64 {
+        b[o + i] = ((v >> ((7 - i) * 8)) & 0xFF).to_u8()
+    }
+}
+
+priv fn rotl32(x: u32, n: u32) -> u32 { (x << n) | (x >> (32 - n)) }
+priv fn rotr64(x: u64, n: u64) -> u64 { (x >> n) | (x << (64 - n)) }
+
+// ============================================================
+// 1. SHA-512 (RFC 6234)
+// ============================================================
+
+priv const SHA512_K: [u64; 80] = [
+    0x428a2f98d728ae22, 0x7137449123ef65cd, 0xb5c0fbcfec4d3b2f, 0xe9b5dba58189dbbc,
+    0x3956c25bf348b538, 0x59f111f1b605d019, 0x923f82a4af194f9b, 0xab1c5ed5da6d8118,
+    0xd807aa98a3030242, 0x12835b0145706fbe, 0x243185be4ee4b28c, 0x550c7dc3d5ffb4e2,
+    0x72be5d74f27b896f, 0x80deb1fe3b1696b1, 0x9bdc06a725c71235, 0xc19bf174cf692694,
+    0xe49b69c19ef14ad2, 0xefbe4786384f25e3, 0x0fc19dc68b8cd5b5, 0x240ca1cc77ac9c65,
+    0x2de92c6f592b0275, 0x4a7484aa6ea6e483, 0x5cb0a9dcbd41fbd4, 0x76f988da831153b5,
+    0x983e5152ee66dfab, 0xa831c66d2db43210, 0xb00327c898fb213f, 0xbf597fc7beef0ee4,
+    0xc6e00bf33da88fc2, 0xd5a79147930aa725, 0x06ca6351e003826f, 0x142929670a0e6e70,
+    0x27b70a8546d22ffc, 0x2e1b21385c26c926, 0x4d2c6dfc5ac42aed, 0x53380d139d95b3df,
+    0x650a73548baf63de, 0x766a0abb3c77b2a8, 0x81c2c92e47edaee6, 0x92722c851482353b,
+    0xa2bfe8a14cf10364, 0xa81a664bbc423001, 0xc24b8b70d0f89791, 0xc76c51a30654be30,
+    0xd192e819d6ef5218, 0xd69906245565a910, 0xf40e35855771202a, 0x106aa07032bbd1b8,
+    0x19a4c116b8d2d0c8, 0x1e376c085141ab53, 0x2748774cdf8eeb99, 0x34b0bcb5e19b48a8,
+    0x391c0cb3c5c95a63, 0x4ed8aa4ae3418acb, 0x5b9cca4f7763e373, 0x682e6ff3d6b2b8a3,
+    0x748f82ee5defb2fc, 0x78a5636f43172f60, 0x84c87814a1f0ab72, 0x8cc702081a6439ec,
+    0x90befffa23631e28, 0xa4506cebde82bde9, 0xbef9a3f7b2c67915, 0xc67178f2e372532b,
+    0xca273eceea26619c, 0xd186b8c721c0c207, 0xeada7dd6cde0eb1e, 0xf57d4f7fee6ed178,
+    0x06f067aa72176fba, 0x0a637dc5a2c898a6, 0x113f9804bef90dae, 0x1b710b35131c471b,
+    0x28db77f523047d84, 0x32caab7b40c72493, 0x3c9ebe0a15c9bebc, 0x431d67c49c100d4c,
+    0x4cc5d4becb3e42b6, 0x597f299cfc657e2a, 0x5fcb6fab3ad6faec, 0x6c44198c4a475817
+]
+
+@overflow(wrap)
+priv fn sha512_compress(mut h: [u64; 8], block: [u8], offset: u64) {
+    let w: [u64; 80] = [0; 80]
+    for i in 0..16u64 {
+        w[i] = load_u64_be(block, offset + i * 8)
+    }
+    for i in 16..80u64 {
+        let s0 = rotr64(w[i - 15], 1) ^ rotr64(w[i - 15], 8) ^ (w[i - 15] >> 7)
+        let s1 = rotr64(w[i - 2], 19) ^ rotr64(w[i - 2], 61) ^ (w[i - 2] >> 6)
+        w[i] = w[i - 16] + s0 + w[i - 7] + s1
+    }
+    let a = h[0]
+    let b = h[1]
+    let c = h[2]
+    let d = h[3]
+    let e = h[4]
+    let f = h[5]
+    let g = h[6]
+    let hh = h[7]
+    for i in 0..80u64 {
+        let s1 = rotr64(e, 14) ^ rotr64(e, 18) ^ rotr64(e, 41)
+        let ch = (e & f) ^ ((e ^ 0xFFFF_FFFF_FFFF_FFFFu64) & g)
+        let t1 = hh + s1 + ch + SHA512_K[i] + w[i]
+        let s0 = rotr64(a, 28) ^ rotr64(a, 34) ^ rotr64(a, 39)
+        let maj = (a & b) ^ (a & c) ^ (b & c)
+        let t2 = s0 + maj
+        hh = g
+        g = f
+        f = e
+        e = d + t1
+        d = c
+        c = b
+        b = a
+        a = t1 + t2
+    }
+    h[0] = h[0] + a
+    h[1] = h[1] + b
+    h[2] = h[2] + c
+    h[3] = h[3] + d
+    h[4] = h[4] + e
+    h[5] = h[5] + f
+    h[6] = h[6] + g
+    h[7] = h[7] + hh
+}
+
+pub fn sha512(data: [u8]) -> [u8; 64] {
+    let h: [u64; 8] = [
+        0x6a09e667f3bcc908, 0xbb67ae8584caa73b, 0x3c6ef372fe94f82b, 0xa54ff53a5f1d36f1,
+        0x510e527fade682d1, 0x9b05688c2b3e6c1f, 0x1f83d9abfb41bd6b, 0x5be0cd19137e2179
+    ]
+    let full = (data.len() / 128) * 128
+    let pos: u64 = 0
+    while pos < full {
+        sha512_compress(mut h, data, pos)
+        pos += 128
+    }
+    let rem = data.len() - full
+    let tail: [u8; 256] = [0; 256]
+    for i in 0..rem { tail[i] = data[full + i] }
+    tail[rem] = 0x80
+    let pad_len: u64 = if rem < 112 { 128 } else { 256 }
+    let bit_hi = data.len() >> 61
+    let bit_lo = data.len() << 3
+    store_u64_be(mut tail[..], pad_len - 16, bit_hi)
+    store_u64_be(mut tail[..], pad_len - 8, bit_lo)
+    sha512_compress(mut h, tail[..], 0)
+    if pad_len == 256 {
+        sha512_compress(mut h, tail[..], 128)
+    }
+    let out: [u8; 64] = [0; 64]
+    for i in 0..8u64 {
+        store_u64_be(mut out[..], i * 8, h[i])
+    }
+    out
+}
+
+// ============================================================
+// 2. BLAKE2b (RFC 7693) — keyed & unkeyed (libsodium generichash)
+// ============================================================
+
+priv const BLAKE2B_IV: [u64; 8] = [
+    0x6a09e667f3bcc908, 0xbb67ae8584caa73b, 0x3c6ef372fe94f82b, 0xa54ff53a5f1d36f1,
+    0x510e527fade682d1, 0x9b05688c2b3e6c1f, 0x1f83d9abfb41bd6b, 0x5be0cd19137e2179
+]
+
+priv const BLAKE2B_SIGMA: [u8; 192] = [
+    0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
+    14, 10, 4, 8, 9, 15, 13, 6, 1, 12, 0, 2, 11, 7, 5, 3,
+    11, 8, 12, 0, 5, 2, 15, 13, 10, 14, 3, 6, 7, 1, 9, 4,
+    7, 9, 3, 1, 13, 12, 11, 14, 2, 6, 5, 10, 4, 0, 15, 8,
+    9, 0, 5, 7, 2, 4, 10, 15, 14, 1, 11, 12, 6, 8, 3, 13,
+    2, 12, 6, 10, 0, 11, 8, 3, 4, 13, 7, 5, 15, 14, 1, 9,
+    12, 5, 1, 15, 14, 13, 4, 10, 0, 7, 6, 3, 9, 2, 8, 11,
+    13, 11, 7, 14, 12, 1, 3, 9, 5, 0, 15, 4, 8, 6, 2, 10,
+    6, 15, 14, 9, 11, 3, 0, 8, 12, 2, 13, 7, 1, 4, 10, 5,
+    10, 2, 8, 4, 7, 6, 1, 5, 15, 11, 9, 14, 3, 12, 13, 0,
+    0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
+    14, 10, 4, 8, 9, 15, 13, 6, 1, 12, 0, 2, 11, 7, 5, 3
+]
+
+@overflow(wrap)
+priv fn blake2b_g(mut v: [u64; 16], a: u64, b: u64, c: u64, d: u64, x: u64, y: u64) {
+    v[a] = v[a] + v[b] + x
+    v[d] = rotr64(v[d] ^ v[a], 32)
+    v[c] = v[c] + v[d]
+    v[b] = rotr64(v[b] ^ v[c], 24)
+    v[a] = v[a] + v[b] + y
+    v[d] = rotr64(v[d] ^ v[a], 16)
+    v[c] = v[c] + v[d]
+    v[b] = rotr64(v[b] ^ v[c], 63)
+}
+
+priv fn blake2b_compress(mut h: [u64; 8], block: [u8], offset: u64, t_lo: u64, is_last: bool) {
+    let m: [u64; 16] = [0; 16]
+    for i in 0..16u64 { m[i] = load_u64_le(block, offset + i * 8) }
+    let v: [u64; 16] = [
+        h[0], h[1], h[2], h[3], h[4], h[5], h[6], h[7],
+        BLAKE2B_IV[0], BLAKE2B_IV[1], BLAKE2B_IV[2], BLAKE2B_IV[3],
+        BLAKE2B_IV[4] ^ t_lo, BLAKE2B_IV[5],
+        if is_last { BLAKE2B_IV[6] ^ 0xFFFF_FFFF_FFFF_FFFFu64 } else { BLAKE2B_IV[6] }, BLAKE2B_IV[7]
+    ]
+    for r in 0..12u64 {
+        let s = r * 16
+        blake2b_g(mut v, 0, 4, 8, 12, m[BLAKE2B_SIGMA[s].to_u64()], m[BLAKE2B_SIGMA[s + 1].to_u64()])
+        blake2b_g(mut v, 1, 5, 9, 13, m[BLAKE2B_SIGMA[s + 2].to_u64()], m[BLAKE2B_SIGMA[s + 3].to_u64()])
+        blake2b_g(mut v, 2, 6, 10, 14, m[BLAKE2B_SIGMA[s + 4].to_u64()], m[BLAKE2B_SIGMA[s + 5].to_u64()])
+        blake2b_g(mut v, 3, 7, 11, 15, m[BLAKE2B_SIGMA[s + 6].to_u64()], m[BLAKE2B_SIGMA[s + 7].to_u64()])
+        blake2b_g(mut v, 0, 5, 10, 15, m[BLAKE2B_SIGMA[s + 8].to_u64()], m[BLAKE2B_SIGMA[s + 9].to_u64()])
+        blake2b_g(mut v, 1, 6, 11, 12, m[BLAKE2B_SIGMA[s + 10].to_u64()], m[BLAKE2B_SIGMA[s + 11].to_u64()])
+        blake2b_g(mut v, 2, 7, 8, 13, m[BLAKE2B_SIGMA[s + 12].to_u64()], m[BLAKE2B_SIGMA[s + 13].to_u64()])
+        blake2b_g(mut v, 3, 4, 9, 14, m[BLAKE2B_SIGMA[s + 14].to_u64()], m[BLAKE2B_SIGMA[s + 15].to_u64()])
+    }
+    for i in 0..8u64 {
+        h[i] = h[i] ^ v[i] ^ v[i + 8]
+    }
+}
+
+pub fn blake2b(data: [u8], key: [u8], out_len: u64) -> Vec<u8> {
+    let n = if out_len == 0 || out_len > 64 { 32 } else { out_len }
+    let kl = if key.len() > 64 { 64 } else { key.len() }
+    let h: [u64; 8] = BLAKE2B_IV
+    h[0] ^= 0x01010000u64 ^ (kl << 8) ^ n
+
+    let buf: [u8; 128] = [0; 128]
+    let t: u64 = 0
+    if kl > 0 {
+        for i in 0..kl { buf[i] = key[i] }
+        if data.len() == 0 {
+            blake2b_compress(mut h, buf[..], 0, 128, true)
+            let out = Vec.filled<u8>(n, 0)
+            let raw: [u8; 64] = [0; 64]
+            for i in 0..8u64 { store_u64_le(mut raw[..], i * 8, h[i]) }
+            for i in 0..n { out[i] = raw[i] }
+            return move out
+        }
+        t = 128
+        blake2b_compress(mut h, buf[..], 0, t, false)
+    }
+
+    let pos: u64 = 0
+    while data.len() > pos + 128 {
+        t += 128
+        blake2b_compress(mut h, data, pos, t, false)
+        pos += 128
+    }
+    let last: [u8; 128] = [0; 128]
+    let rem = data.len() - pos
+    for i in 0..rem { last[i] = data[pos + i] }
+    t += rem
+    blake2b_compress(mut h, last[..], 0, t, true)
+
+    let raw: [u8; 64] = [0; 64]
+    for i in 0..8u64 { store_u64_le(mut raw[..], i * 8, h[i]) }
+    let out = Vec.filled<u8>(n, 0)
+    for i in 0..n { out[i] = raw[i] }
+    move out
+}
+
+// ============================================================
+// 3. Poly1305 (RFC 8439 / TweetNaCl 17-byte limb arithmetic)
+// ============================================================
+
+priv const POLY1305_MINUSP: [u32; 17] = [5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 252]
+
+priv fn poly1305_addmod(mut h: [u32; 17], c: [u32; 17]) {
+    let u: u32 = 0
+    for j in 0..17u64 {
+        u += h[j] + c[j]
+        h[j] = u & 255
+        u >>= 8
+    }
+}
+
+priv fn poly1305_squeeze(mut h: [u32; 17]) {
+    let u: u32 = 0
+    for j in 0..16u64 {
+        u += h[j]
+        h[j] = u & 255
+        u >>= 8
+    }
+    u += h[16]
+    h[16] = u & 3
+    u = 5 * (u >> 2)
+    for j in 0..16u64 {
+        u += h[j]
+        h[j] = u & 255
+        u >>= 8
+    }
+    h[16] += u
+}
+
+@overflow(wrap)
+priv fn poly1305_freeze(mut h: [u32; 17]) {
+    let horig: [u32; 17] = h
+    poly1305_addmod(mut h, POLY1305_MINUSP)
+    let neg: u32 = 0u32 - (h[16] >> 7)
+    for j in 0..17u64 {
+        h[j] ^= neg & (horig[j] ^ h[j])
+    }
+}
+
+priv fn poly1305_mulmod(mut h: [u32; 17], r: [u32; 17]) {
+    let hr: [u32; 17] = [0; 17]
+    for i in 0..17u64 {
+        let u: u32 = 0
+        for j in 0..(i + 1) { u += h[j] * r[i - j] }
+        for j in (i + 1)..17u64 { u += 320 * h[j] * r[i + 17 - j] }
+        hr[i] = u
+    }
+    for i in 0..17u64 { h[i] = hr[i] }
+    poly1305_squeeze(mut h)
+}
+
+pub fn poly1305_mac(msg: [u8], key: [u8]) -> [u8; 16] {
+    let r: [u32; 17] = [0; 17]
+    let h: [u32; 17] = [0; 17]
+    for j in 0..16u64 { r[j] = key[j].to_u32() }
+    r[3] &= 15
+    r[4] &= 252
+    r[7] &= 15
+    r[8] &= 252
+    r[11] &= 15
+    r[12] &= 252
+    r[15] &= 15
+
+    let pos: u64 = 0
+    while pos < msg.len() {
+        let c: [u32; 17] = [0; 17]
+        let chunk = std.num.min<u64>(16, msg.len() - pos)
+        for j in 0..chunk { c[j] = msg[pos + j].to_u32() }
+        c[chunk] = 1
+        pos += chunk
+        poly1305_addmod(mut h, c)
+        poly1305_mulmod(mut h, r)
+    }
+    poly1305_freeze(mut h)
+    let c: [u32; 17] = [0; 17]
+    for j in 0..16u64 { c[j] = key[j + 16].to_u32() }
+    poly1305_addmod(mut h, c)
+    let out: [u8; 16] = [0; 16]
+    for j in 0..16u64 { out[j] = (h[j] & 255).to_u8() }
+    out
+}
+
+// ============================================================
+// 4. Salsa20 / HSalsa20 / XSalsa20 & ChaCha20 / HChaCha20
+// ============================================================
+
+@overflow(wrap)
+priv fn salsa20_core(inp: [u8; 16], key: [u8; 32], hsalsa: bool) -> [u8; 64] {
+    let w: [u32; 16] = [
+        0x61707865,
+        load_u32_le(key[..], 0), load_u32_le(key[..], 4), load_u32_le(key[..], 8), load_u32_le(key[..], 12),
+        0x3320646e,
+        load_u32_le(inp[..], 0), load_u32_le(inp[..], 4), load_u32_le(inp[..], 8), load_u32_le(inp[..], 12),
+        0x79622d32,
+        load_u32_le(key[..], 16), load_u32_le(key[..], 20), load_u32_le(key[..], 24), load_u32_le(key[..], 28),
+        0x6b206574
+    ]
+    let x: [u32; 16] = w
+    for _ in 0..10u64 {
+        // Column rounds
+        x[4] ^= rotl32(x[0] + x[12], 7)
+        x[8] ^= rotl32(x[4] + x[0], 9)
+        x[12] ^= rotl32(x[8] + x[4], 13)
+        x[0] ^= rotl32(x[12] + x[8], 18)
+
+        x[9] ^= rotl32(x[5] + x[1], 7)
+        x[13] ^= rotl32(x[9] + x[5], 9)
+        x[1] ^= rotl32(x[13] + x[9], 13)
+        x[5] ^= rotl32(x[1] + x[13], 18)
+
+        x[14] ^= rotl32(x[10] + x[6], 7)
+        x[2] ^= rotl32(x[14] + x[10], 9)
+        x[6] ^= rotl32(x[2] + x[14], 13)
+        x[10] ^= rotl32(x[6] + x[2], 18)
+
+        x[3] ^= rotl32(x[15] + x[11], 7)
+        x[7] ^= rotl32(x[3] + x[15], 9)
+        x[11] ^= rotl32(x[7] + x[3], 13)
+        x[15] ^= rotl32(x[11] + x[7], 18)
+
+        // Row rounds
+        x[1] ^= rotl32(x[0] + x[3], 7)
+        x[2] ^= rotl32(x[1] + x[0], 9)
+        x[3] ^= rotl32(x[2] + x[1], 13)
+        x[0] ^= rotl32(x[3] + x[2], 18)
+
+        x[6] ^= rotl32(x[5] + x[4], 7)
+        x[7] ^= rotl32(x[6] + x[5], 9)
+        x[4] ^= rotl32(x[7] + x[6], 13)
+        x[5] ^= rotl32(x[4] + x[7], 18)
+
+        x[11] ^= rotl32(x[10] + x[9], 7)
+        x[8] ^= rotl32(x[11] + x[10], 9)
+        x[9] ^= rotl32(x[8] + x[11], 13)
+        x[10] ^= rotl32(x[9] + x[8], 18)
+
+        x[12] ^= rotl32(x[15] + x[14], 7)
+        x[13] ^= rotl32(x[12] + x[15], 9)
+        x[14] ^= rotl32(x[13] + x[12], 13)
+        x[15] ^= rotl32(x[14] + x[13], 18)
+    }
+    let out: [u8; 64] = [0; 64]
+    if hsalsa {
+        store_u32_le(mut out[..], 0, x[0])
+        store_u32_le(mut out[..], 4, x[5])
+        store_u32_le(mut out[..], 8, x[10])
+        store_u32_le(mut out[..], 12, x[15])
+        store_u32_le(mut out[..], 16, x[6])
+        store_u32_le(mut out[..], 20, x[7])
+        store_u32_le(mut out[..], 24, x[8])
+        store_u32_le(mut out[..], 28, x[9])
+    } else {
+        for i in 0..16u64 {
+            store_u32_le(mut out[..], i * 4, x[i] + w[i])
+        }
+    }
+    out
+}
+
+priv fn hsalsa20(key: [u8; 32], inp: [u8; 16]) -> [u8; 32] {
+    let raw = salsa20_core(inp, key, true)
+    let out: [u8; 32] = [0; 32]
+    for i in 0..32u64 { out[i] = raw[i] }
+    out
+}
+
+priv fn xsalsa20_xor(data: [u8], nonce24: [u8], key32: [u8; 32]) -> Vec<u8> {
+    let n16: [u8; 16] = [0; 16]
+    for i in 0..16u64 { n16[i] = nonce24[i] }
+    let subkey = hsalsa20(key32, n16)
+
+    let z: [u8; 16] = [0; 16]
+    for i in 0..8u64 { z[i] = nonce24[16 + i] }
+
+    let out = Vec.filled<u8>(data.len(), 0)
+    let pos: u64 = 0
+    while pos < data.len() {
+        let block = salsa20_core(z, subkey, false)
+        let chunk = std.num.min<u64>(64, data.len() - pos)
+        for i in 0..chunk { out[pos + i] = data[pos + i] ^ block[i] }
+        pos += chunk
+        // Increment 64-bit little-endian counter in z[8..16]
+        let carry: u32 = 1
+        for i in 8..16u64 {
+            carry += z[i].to_u32()
+            z[i] = (carry & 255).to_u8()
+            carry >>= 8
+        }
+    }
+    move out
+}
+
+@overflow(wrap)
+priv fn chacha_qr(mut s: [u32; 16], a: u64, b: u64, c: u64, d: u64) {
+    s[a] = s[a] + s[b]; s[d] = rotl32(s[d] ^ s[a], 16)
+    s[c] = s[c] + s[d]; s[b] = rotl32(s[b] ^ s[c], 12)
+    s[a] = s[a] + s[b]; s[d] = rotl32(s[d] ^ s[a], 8)
+    s[c] = s[c] + s[d]; s[b] = rotl32(s[b] ^ s[c], 7)
+}
+
+priv fn hchacha20(key: [u8], nonce16: [u8]) -> [u8; 32] {
+    let s: [u32; 16] = [
+        0x61707865, 0x3320646e, 0x79622d32, 0x6b206574,
+        load_u32_le(key, 0), load_u32_le(key, 4), load_u32_le(key, 8), load_u32_le(key, 12),
+        load_u32_le(key, 16), load_u32_le(key, 20), load_u32_le(key, 24), load_u32_le(key, 28),
+        load_u32_le(nonce16, 0), load_u32_le(nonce16, 4), load_u32_le(nonce16, 8), load_u32_le(nonce16, 12)
+    ]
+    for _ in 0..10u64 {
+        chacha_qr(mut s, 0, 4, 8, 12)
+        chacha_qr(mut s, 1, 5, 9, 13)
+        chacha_qr(mut s, 2, 6, 10, 14)
+        chacha_qr(mut s, 3, 7, 11, 15)
+        chacha_qr(mut s, 0, 5, 10, 15)
+        chacha_qr(mut s, 1, 6, 11, 12)
+        chacha_qr(mut s, 2, 7, 8, 13)
+        chacha_qr(mut s, 3, 4, 9, 14)
+    }
+    let out: [u8; 32] = [0; 32]
+    store_u32_le(mut out[..], 0, s[0])
+    store_u32_le(mut out[..], 4, s[1])
+    store_u32_le(mut out[..], 8, s[2])
+    store_u32_le(mut out[..], 12, s[3])
+    store_u32_le(mut out[..], 16, s[12])
+    store_u32_le(mut out[..], 20, s[13])
+    store_u32_le(mut out[..], 24, s[14])
+    store_u32_le(mut out[..], 28, s[15])
+    out
+}
+
+@overflow(wrap)
+priv fn chacha20_block(key: [u8; 32], counter: u32, nonce12: [u8; 12]) -> [u8; 64] {
+    let init: [u32; 16] = [
+        0x61707865, 0x3320646e, 0x79622d32, 0x6b206574,
+        load_u32_le(key[..], 0), load_u32_le(key[..], 4), load_u32_le(key[..], 8), load_u32_le(key[..], 12),
+        load_u32_le(key[..], 16), load_u32_le(key[..], 20), load_u32_le(key[..], 24), load_u32_le(key[..], 28),
+        counter,
+        load_u32_le(nonce12[..], 0), load_u32_le(nonce12[..], 4), load_u32_le(nonce12[..], 8)
+    ]
+    let s: [u32; 16] = init
+    for _ in 0..10u64 {
+        chacha_qr(mut s, 0, 4, 8, 12)
+        chacha_qr(mut s, 1, 5, 9, 13)
+        chacha_qr(mut s, 2, 6, 10, 14)
+        chacha_qr(mut s, 3, 7, 11, 15)
+        chacha_qr(mut s, 0, 5, 10, 15)
+        chacha_qr(mut s, 1, 6, 11, 12)
+        chacha_qr(mut s, 2, 7, 8, 13)
+        chacha_qr(mut s, 3, 4, 9, 14)
+    }
+    let out: [u8; 64] = [0; 64]
+    for i in 0..16u64 {
+        store_u32_le(mut out[..], i * 4, s[i] + init[i])
+    }
+    out
+}
+
+priv fn build_aead_mac_input(aad: [u8], ct: [u8]) -> Vec<u8> {
+    let aad_pad = (16 - (aad.len() % 16)) % 16
+    let ct_pad = (16 - (ct.len() % 16)) % 16
+    let out = Vec.with_capacity<u8>(aad.len() + aad_pad + ct.len() + ct_pad + 16)
+    for b in aad { out.push(b) }
+    for _ in 0..aad_pad { out.push(0) }
+    for b in ct { out.push(b) }
+    for _ in 0..ct_pad { out.push(0) }
+    let lens: [u8; 16] = [0; 16]
+    store_u64_le(mut lens[..], 0, aad.len())
+    store_u64_le(mut lens[..], 8, ct.len())
+    for i in 0..16u64 { out.push(lens[i]) }
+    move out
+}
+
+/// Exact libsodium `crypto_aead_xchacha20poly1305_ietf_encrypt`: returns `ct || tag(16)`.
+pub fn xchacha20_poly1305_encrypt(plain: [u8], aad: [u8], nonce24: [u8], key32: [u8]) -> Option<Vec<u8>> {
+    if nonce24.len() != 24 || key32.len() != 32 { return .None }
+    let subkey = hchacha20(key32, nonce24[0..16])
+    let n12: [u8; 12] = [0; 12]
+    for i in 0..8u64 { n12[4 + i] = nonce24[16 + i] }
+
+    let otk_block = chacha20_block(subkey, 0, n12)
+    let poly_key: [u8; 32] = [0; 32]
+    for i in 0..32u64 { poly_key[i] = otk_block[i] }
+
+    let ct = Vec.filled<u8>(plain.len(), 0)
+    let pos: u64 = 0
+    let ctr: u32 = 1
+    while pos < plain.len() {
+        let block = chacha20_block(subkey, ctr, n12)
+        let chunk = std.num.min<u64>(64, plain.len() - pos)
+        for i in 0..chunk { ct[pos + i] = plain[pos + i] ^ block[i] }
+        pos += chunk
+        ctr += 1
+    }
+
+    let mac_in = build_aead_mac_input(aad, ct.view_of())
+    let tag = poly1305_mac(mac_in.view_of(), poly_key[..])
+    let out = Vec.with_capacity<u8>(ct.len() + 16)
+    for b in ct.view_of() { out.push(b) }
+    for i in 0..16u64 { out.push(tag[i]) }
+    .Some(move out)
+}
+
+/// Exact libsodium `crypto_aead_xchacha20poly1305_ietf_decrypt`.
+pub fn xchacha20_poly1305_decrypt(ct_and_tag: [u8], aad: [u8], nonce24: [u8], key32: [u8]) -> Option<Vec<u8>> {
+    if nonce24.len() != 24 || key32.len() != 32 || ct_and_tag.len() < 16 { return .None }
+    let ct_len = ct_and_tag.len() - 16
+    let ct = ct_and_tag[0..ct_len]
+    let given_tag = ct_and_tag[ct_len..ct_and_tag.len()]
+
+    let subkey = hchacha20(key32, nonce24[0..16])
+    let n12: [u8; 12] = [0; 12]
+    for i in 0..8u64 { n12[4 + i] = nonce24[16 + i] }
+
+    let otk_block = chacha20_block(subkey, 0, n12)
+    let poly_key: [u8; 32] = [0; 32]
+    for i in 0..32u64 { poly_key[i] = otk_block[i] }
+
+    let mac_in = build_aead_mac_input(aad, ct)
+    let expected_tag = poly1305_mac(mac_in.view_of(), poly_key[..])
+    if !ct_eq(given_tag, expected_tag[..]) { return .None }
+
+    let plain = Vec.filled<u8>(ct_len, 0)
+    let pos: u64 = 0
+    let ctr: u32 = 1
+    while pos < ct_len {
+        let block = chacha20_block(subkey, ctr, n12)
+        let chunk = std.num.min<u64>(64, ct_len - pos)
+        for i in 0..chunk { plain[pos + i] = ct[pos + i] ^ block[i] }
+        pos += chunk
+        ctr += 1
+    }
+    .Some(move plain)
+}
+
+// ============================================================
+// 5. Curve25519 / Ed25519 Field & Group Arithmetic (TweetNaCl)
+// ============================================================
+
+priv const GF_0: [i64; 16] = [0; 16]
+priv const GF_1: [i64; 16] = [1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+priv const GF_121665: [i64; 16] = [0xdb41, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+priv const GF_D: [i64; 16] = [
+    0x78a3, 0x1359, 0x4dca, 0x75eb, 0xd8ab, 0x4141, 0x0a4d, 0x0070,
+    0xe898, 0x7779, 0x4079, 0x8cc7, 0xfe73, 0x2b6f, 0x6cee, 0x5203
+]
+priv const GF_D2: [i64; 16] = [
+    0xf159, 0x26b2, 0x9b94, 0xebd6, 0xb156, 0x8283, 0x149a, 0x00e0,
+    0xd130, 0xeef3, 0x80f2, 0x198e, 0xfce7, 0x56df, 0xd9dc, 0x2406
+]
+priv const GF_X: [i64; 16] = [
+    0xd51a, 0x8f25, 0x2d60, 0xc956, 0xa7b2, 0x9525, 0xc760, 0x692c,
+    0xdc5c, 0xfdd6, 0xe231, 0xc0a4, 0x53fe, 0xcd6e, 0x36d3, 0x2169
+]
+priv const GF_Y: [i64; 16] = [
+    0x6658, 0x6666, 0x6666, 0x6666, 0x6666, 0x6666, 0x6666, 0x6666,
+    0x6666, 0x6666, 0x6666, 0x6666, 0x6666, 0x6666, 0x6666, 0x6666
+]
+priv const GF_I: [i64; 16] = [
+    0xa0b0, 0x4a0e, 0x1b27, 0xc4ee, 0xe478, 0xad2f, 0x1806, 0x2f43,
+    0xd7a7, 0x3dfb, 0x0099, 0x2b4d, 0xdf0b, 0x4fc1, 0x2480, 0x2b83
+]
+
+// Ed25519 group order L (little-endian bytes)
+priv const ED25519_L: [u8; 32] = [
+    0xed, 0xd3, 0xf5, 0x5c, 0x1a, 0x63, 0x12, 0x58,
+    0xd6, 0x9c, 0xf7, 0xa2, 0xde, 0xf9, 0xde, 0x14,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x10
+]
+
+priv fn gf_car(mut o: [i64; 16]) {
+    for i in 0..16u64 {
+        o[i] += 1 << 16
+        let c = o[i] >> 16
+        let next = (i + 1) & 15
+        o[next] += c - 1 + (if i == 15 { 37 * (c - 1) } else { 0 })
+        o[i] -= c << 16
+    }
+}
+
+priv fn gf_sel(mut p: [i64; 16], mut q: [i64; 16], b: i64) {
+    let c: i64 = -b
+    for i in 0..16u64 {
+        let t = c & (p[i] ^ q[i])
+        p[i] ^= t
+        q[i] ^= t
+    }
+}
+
+priv fn gf_add(a: [i64; 16], b: [i64; 16]) -> [i64; 16] {
+    let o: [i64; 16] = [0; 16]
+    for i in 0..16u64 { o[i] = a[i] + b[i] }
+    o
+}
+
+priv fn gf_sub(a: [i64; 16], b: [i64; 16]) -> [i64; 16] {
+    let o: [i64; 16] = [0; 16]
+    for i in 0..16u64 { o[i] = a[i] - b[i] }
+    o
+}
+
+priv fn gf_mul(a: [i64; 16], b: [i64; 16]) -> [i64; 16] {
+    let t: [i64; 31] = [0; 31]
+    for i in 0..16u64 {
+        for j in 0..16u64 {
+            t[i + j] += a[i] * b[j]
+        }
+    }
+    for i in 0..15u64 { t[i] += 38 * t[i + 16] }
+    let o: [i64; 16] = [0; 16]
+    for i in 0..16u64 { o[i] = t[i] }
+    gf_car(mut o)
+    gf_car(mut o)
+    o
+}
+
+priv fn gf_sq(a: [i64; 16]) -> [i64; 16] { gf_mul(a, a) }
+
+priv fn gf_inv(inp: [i64; 16]) -> [i64; 16] {
+    let c = inp
+    for a in 0..254u64 {
+        let bit = 253 - a
+        c = gf_sq(c)
+        if bit != 2 && bit != 4 {
+            c = gf_mul(c, inp)
+        }
+    }
+    c
+}
+
+priv fn gf_pow2523(inp: [i64; 16]) -> [i64; 16] {
+    let c = inp
+    for a in 0..251u64 {
+        let bit = 250 - a
+        c = gf_sq(c)
+        if bit != 1 {
+            c = gf_mul(c, inp)
+        }
+    }
+    c
+}
+
+priv fn gf_unpack(n: [u8]) -> [i64; 16] {
+    let o: [i64; 16] = [0; 16]
+    for i in 0..16u64 {
+        o[i] = n[2 * i].to_i64() + (n[2 * i + 1].to_i64() << 8)
+    }
+    o[15] &= 0x7fff
+    o
+}
+
+priv fn gf_pack(n: [i64; 16]) -> [u8; 32] {
+    let t = n
+    gf_car(mut t)
+    gf_car(mut t)
+    gf_car(mut t)
+    let m: [i64; 16] = [0; 16]
+    for _ in 0..2u64 {
+        m[0] = t[0] - 0xffed
+        for i in 1..15u64 {
+            m[i] = t[i] - 0xffff - ((m[i - 1] >> 16) & 1)
+            m[i - 1] &= 0xffff
+        }
+        m[15] = t[15] - 0x7fff - ((m[14] >> 16) & 1)
+        let b = (m[15] >> 16) & 1
+        m[14] &= 0xffff
+        gf_sel(mut t, mut m, 1 - b)
+    }
+    let o: [u8; 32] = [0; 32]
+    for i in 0..16u64 {
+        o[2 * i] = (t[i] & 0xff).to_u8()
+        o[2 * i + 1] = ((t[i] >> 8) & 0xff).to_u8()
+    }
+    o
+}
+
+priv fn gf_neq(a: [i64; 16], b: [i64; 16]) -> bool {
+    let c = gf_pack(a)
+    let d = gf_pack(b)
+    !ct_eq(c[..], d[..])
+}
+
+priv fn gf_par(a: [i64; 16]) -> u8 {
+    let d = gf_pack(a)
+    d[0] & 1
+}
+
+/// X25519 scalar multiplication (RFC 7748 / TweetNaCl `crypto_scalarmult`).
+pub fn x25519_scalarmult(n: [u8], p: [u8]) -> [u8; 32] {
+    let z: [u8; 32] = [0; 32]
+    for i in 0..32u64 { z[i] = n[i] }
+    z[31] = (z[31] & 127) | 64
+    z[0] &= 248
+
+    let x = gf_unpack(p)
+    let a = GF_1
+    let b = x
+    let c = GF_0
+    let d = GF_1
+    for i in 0..255u64 {
+        let bit_idx = 254 - i
+        let r: i64 = ((z[bit_idx >> 3] >> (bit_idx & 7).to_u8()) & 1).to_i64()
+        gf_sel(mut a, mut b, r)
+        gf_sel(mut c, mut d, r)
+        let e = gf_add(a, c)
+        a = gf_sub(a, c)
+        c = gf_add(b, d)
+        b = gf_sub(b, d)
+        d = gf_sq(e)
+        let f = gf_sq(a)
+        a = gf_mul(c, a)
+        c = gf_mul(b, e)
+        e = gf_add(a, c)
+        a = gf_sub(a, c)
+        b = gf_sq(a)
+        c = gf_sub(d, f)
+        a = gf_mul(c, GF_121665)
+        a = gf_add(a, d)
+        c = gf_mul(c, a)
+        a = gf_mul(d, f)
+        d = gf_mul(b, x)
+        b = gf_sq(e)
+        gf_sel(mut a, mut b, r)
+        gf_sel(mut c, mut d, r)
+    }
+    let ci = gf_inv(c)
+    gf_pack(gf_mul(a, ci))
+}
+
+pub fn x25519_base(scalar: [u8]) -> [u8; 32] {
+    let base: [u8; 32] = [0; 32]
+    base[0] = 9
+    x25519_scalarmult(scalar, base[..])
+}
+
+@derive(Copy)
+priv struct EdPoint {
+    x: [i64; 16]
+    y: [i64; 16]
+    z: [i64; 16]
+    t: [i64; 16]
+}
+
+priv fn ed_identity() -> EdPoint {
+    EdPoint { x: GF_0, y: GF_1, z: GF_1, t: GF_0 }
+}
+
+priv fn ed_base() -> EdPoint {
+    EdPoint { x: GF_X, y: GF_Y, z: GF_1, t: gf_mul(GF_X, GF_Y) }
+}
+
+priv fn ed_cswap(mut p: EdPoint, mut q: EdPoint, b: i64) {
+    gf_sel(mut p.x, mut q.x, b)
+    gf_sel(mut p.y, mut q.y, b)
+    gf_sel(mut p.z, mut q.z, b)
+    gf_sel(mut p.t, mut q.t, b)
+}
+
+priv fn ed_add(p: EdPoint, q: EdPoint) -> EdPoint {
+    let a = gf_sub(p.y, p.x)
+    let t = gf_sub(q.y, q.x)
+    a = gf_mul(a, t)
+    let b = gf_add(p.x, p.y)
+    t = gf_add(q.x, q.y)
+    b = gf_mul(b, t)
+    let c = gf_mul(p.t, q.t)
+    c = gf_mul(c, GF_D2)
+    let d = gf_mul(p.z, q.z)
+    d = gf_add(d, d)
+    let e = gf_sub(b, a)
+    let f = gf_sub(d, c)
+    let g = gf_add(d, c)
+    let h = gf_add(b, a)
+    EdPoint {
+        x: gf_mul(e, f)
+        y: gf_mul(h, g)
+        z: gf_mul(g, f)
+        t: gf_mul(e, h)
+    }
+}
+
+priv fn ed_scalarmult(q_in: EdPoint, s: [u8]) -> EdPoint {
+    let p = ed_identity()
+    let q = q_in
+    for i in 0..256u64 {
+        let bit_idx = 255 - i
+        let b: i64 = ((s[bit_idx >> 3] >> (bit_idx & 7).to_u8()) & 1).to_i64()
+        ed_cswap(mut p, mut q, b)
+        q = ed_add(q, p)
+        p = ed_add(p, p)
+        ed_cswap(mut p, mut q, b)
+    }
+    p
+}
+
+priv fn ed_scalarbase(s: [u8]) -> EdPoint {
+    ed_scalarmult(ed_base(), s)
+}
+
+priv fn ed_pack(p: EdPoint) -> [u8; 32] {
+    let zi = gf_inv(p.z)
+    let tx = gf_mul(p.x, zi)
+    let ty = gf_mul(p.y, zi)
+    let r = gf_pack(ty)
+    r[31] ^= gf_par(tx) << 7
+    r
+}
+
+/// Canonical check: ensures encoded y < 2^255 - 19.
+priv fn is_canonical_y(s: [u8]) -> bool {
+    if s.len() != 32 { return false }
+    let top = s[31] & 0x7f
+    if top < 0x7f { return true }
+    for i in 1..31u64 {
+        if s[i] != 0xff { return true }
+    }
+    s[0] < 0xed
+}
+
+priv fn ed_unpackneg(s: [u8]) -> Option<EdPoint> {
+    if !is_canonical_y(s) { return .None }
+    let y = gf_unpack(s)
+    let num = gf_sq(y)
+    let den = gf_mul(num, GF_D)
+    num = gf_sub(num, GF_1)
+    den = gf_add(den, GF_1)
+
+    let den2 = gf_sq(den)
+    let den4 = gf_sq(den2)
+    let den6 = gf_mul(den4, den2)
+    let t = gf_mul(den6, num)
+    t = gf_mul(t, den)
+    t = gf_pow2523(t)
+    t = gf_mul(t, num)
+    t = gf_mul(t, den)
+    t = gf_mul(t, den)
+    let x = gf_mul(t, den)
+
+    let chk = gf_mul(gf_sq(x), den)
+    if gf_neq(chk, num) {
+        x = gf_mul(x, GF_I)
+    }
+    chk = gf_mul(gf_sq(x), den)
+    if gf_neq(chk, num) {
+        return .None
+    }
+    if gf_par(x) == (s[31] >> 7) {
+        x = gf_sub(GF_0, x)
+    }
+    .Some(EdPoint { x, y, z: GF_1, t: gf_mul(x, y) })
+}
+
+priv fn ed_reduce_mod_l(r: [u8; 64]) -> [u8; 32] {
+    let x: [i64; 64] = [0; 64]
+    for i in 0..64u64 { x[i] = r[i].to_i64() }
+    for idx in 0..32u64 {
+        let i = 63 - idx
+        let carry: i64 = 0
+        for j in (i - 32)..(i - 12) {
+            x[j] += carry - 16 * x[i] * ED25519_L[j - (i - 32)].to_i64()
+            carry = (x[j] + 128) >> 8
+            x[j] -= carry << 8
+        }
+        x[i - 12] += carry
+        x[i] = 0
+    }
+    let carry: i64 = 0
+    for j in 0..32u64 {
+        x[j] += carry - (x[31] >> 4) * ED25519_L[j].to_i64()
+        carry = x[j] >> 8
+        x[j] &= 255
+    }
+    for j in 0..32u64 { x[j] -= carry * ED25519_L[j].to_i64() }
+    for i in 0..32u64 {
+        x[i + 1] += x[i] >> 8
+        x[i] &= 255
+    }
+    let out: [u8; 32] = [0; 32]
+    for i in 0..32u64 { out[i] = (x[i] & 255).to_u8() }
+    out
+}
+
+/// Checks if a 32-byte scalar is strictly less than L (RFC 8032 canonical S check).
+priv fn scalar_lt_l(s: [u8]) -> bool {
+    if s.len() != 32 { return false }
+    for idx in 0..32u64 {
+        let i = 31 - idx
+        if s[i] < ED25519_L[i] { return true }
+        if s[i] > ED25519_L[i] { return false }
+    }
+    false
+}
+
+/// Exact libsodium `crypto_sign_seed_keypair`: returns `(pk[32], sk[64] = seed || pk)`.
+pub fn ed25519_keypair(seed: [u8]) -> Option<([u8; 32], [u8; 64])> {
+    if seed.len() != 32 { return .None }
+    let d = sha512(seed)
+    d[0] &= 248
+    d[31] &= 127
+    d[31] |= 64
+    let pk = ed_pack(ed_scalarbase(d[0..32]))
+    let sk: [u8; 64] = [0; 64]
+    for i in 0..32u64 {
+        sk[i] = seed[i]
+        sk[32 + i] = pk[i]
+    }
+    .Some((pk, sk))
+}
+
+/// Exact libsodium `crypto_sign_detached`.
+pub fn ed25519_sign(msg: [u8], sk: [u8]) -> Option<[u8; 64]> {
+    if sk.len() != 64 { return .None }
+    let d = sha512(sk[0..32])
+    d[0] &= 248
+    d[31] &= 127
+    d[31] |= 64
+
+    let r_in = Vec.with_capacity<u8>(32 + msg.len())
+    for i in 32..64u64 { r_in.push(d[i]) }
+    for b in msg { r_in.push(b) }
+    let r_hash = sha512(r_in.view_of())
+    let r = ed_reduce_mod_l(r_hash)
+    let big_r = ed_pack(ed_scalarbase(r[..]))
+
+    let k_in = Vec.with_capacity<u8>(64 + msg.len())
+    for i in 0..32u64 { k_in.push(big_r[i]) }
+    for i in 32..64u64 { k_in.push(sk[i]) }
+    for b in msg { k_in.push(b) }
+    let k_hash = sha512(k_in.view_of())
+    let k = ed_reduce_mod_l(k_hash)
+
+    // s = (r + k * a) mod L
+    let x: [i64; 64] = [0; 64]
+    for i in 0..32u64 { x[i] = r[i].to_i64() }
+    for i in 0..32u64 {
+        for j in 0..32u64 {
+            x[i + j] += k[i].to_i64() * d[j].to_i64()
+        }
+    }
+    // Carry propagate before reducing mod L
+    for idx in 0..32u64 {
+        let i = 63 - idx
+        let carry: i64 = 0
+        for j in (i - 32)..(i - 12) {
+            x[j] += carry - 16 * x[i] * ED25519_L[j - (i - 32)].to_i64()
+            carry = (x[j] + 128) >> 8
+            x[j] -= carry << 8
+        }
+        x[i - 12] += carry
+        x[i] = 0
+    }
+    let carry: i64 = 0
+    for j in 0..32u64 {
+        x[j] += carry - (x[31] >> 4) * ED25519_L[j].to_i64()
+        carry = x[j] >> 8
+        x[j] &= 255
+    }
+    for j in 0..32u64 { x[j] -= carry * ED25519_L[j].to_i64() }
+    for i in 0..32u64 {
+        x[i + 1] += x[i] >> 8
+        x[i] &= 255
+    }
+
+    let sig: [u8; 64] = [0; 64]
+    for i in 0..32u64 {
+        sig[i] = big_r[i]
+        sig[32 + i] = (x[i] & 255).to_u8()
+    }
+    .Some(sig)
+}
+
+/// Exact libsodium `crypto_core_ed25519_is_valid_point`:
+/// canonical encoding, valid curve point, not small-order, and in the prime-order subgroup (`[L]P == O`).
+pub fn ed25519_is_valid_point(pk: [u8]) -> bool {
+    let .Some(p) = ed_unpackneg(pk) else { return false }
+    // Check small-order: [8]P must not be identity (1, 0 in packed form)
+    let p2 = ed_add(p, p)
+    let p4 = ed_add(p2, p2)
+    let p8 = ed_add(p4, p4)
+    let id_packed: [u8; 32] = [0; 32]
+    id_packed[0] = 1
+    if ct_eq(ed_pack(p8)[..], id_packed[..]) { return false }
+    // Check prime-order subgroup: [L]P == O
+    let lp = ed_scalarmult(p, ED25519_L[..])
+    ct_eq(ed_pack(lp)[..], id_packed[..])
+}
+
+/// Exact libsodium `crypto_sign_verify_detached`.
+pub fn ed25519_verify(sig: [u8], msg: [u8], pk: [u8]) -> bool {
+    if sig.len() != 64 || pk.len() != 32 { return false }
+    if !scalar_lt_l(sig[32..64]) { return false }
+    let .Some(neg_a) = ed_unpackneg(pk) else { return false }
+    // Reject small-order public keys (matches libsodium default)
+    let p2 = ed_add(neg_a, neg_a)
+    let p4 = ed_add(p2, p2)
+    let p8 = ed_add(p4, p4)
+    let id_packed: [u8; 32] = [0; 32]
+    id_packed[0] = 1
+    if ct_eq(ed_pack(p8)[..], id_packed[..]) { return false }
+
+    let h_in = Vec.with_capacity<u8>(64 + msg.len())
+    for i in 0..32u64 { h_in.push(sig[i]) }
+    for i in 0..32u64 { h_in.push(pk[i]) }
+    for b in msg { h_in.push(b) }
+    let h_hash = sha512(h_in.view_of())
+    let h = ed_reduce_mod_l(h_hash)
+
+    let sb = ed_scalarbase(sig[32..64])
+    let ha = ed_scalarmult(neg_a, h[..])
+    let r_check = ed_pack(ed_add(sb, ha))
+    ct_eq(r_check[..], sig[0..32])
+}
+
+/// Exact libsodium `crypto_sign_ed25519_pk_to_curve25519`: `u = (1 + y) / (1 - y) mod p`.
+pub fn ed25519_pk_to_curve25519(ed_pk: [u8]) -> Option<[u8; 32]> {
+    if !ed25519_is_valid_point(ed_pk) { return .None }
+    let y = gf_unpack(ed_pk)
+    let one_plus_y = gf_add(GF_1, y)
+    let one_minus_y = gf_sub(GF_1, y)
+    let inv = gf_inv(one_minus_y)
+    .Some(gf_pack(gf_mul(one_plus_y, inv)))
+}
+
+/// Exact libsodium `crypto_sign_ed25519_sk_to_curve25519`: clamped `SHA-512(seed)[0..32]`.
+pub fn ed25519_sk_to_curve25519(ed_sk: [u8]) -> Option<[u8; 32]> {
+    if ed_sk.len() != 64 { return .None }
+    let d = sha512(ed_sk[0..32])
+    d[0] &= 248
+    d[31] &= 127
+    d[31] |= 64
+    let out: [u8; 32] = [0; 32]
+    for i in 0..32u64 { out[i] = d[i] }
+    .Some(out)
+}
+
+// ============================================================
+// 6. libsodium `crypto_box_seal` & `crypto_box_seal_open`
+// ============================================================
+
+priv fn seal_nonce(epk: [u8], rx_pk: [u8]) -> [u8; 24] {
+    let inp: [u8; 64] = [0; 64]
+    for i in 0..32u64 {
+        inp[i] = epk[i]
+        inp[32 + i] = rx_pk[i]
+    }
+    let h = blake2b(inp[..], [], 24)
+    let out: [u8; 24] = [0; 24]
+    for i in 0..24u64 { out[i] = h[i] }
+    out
+}
+
+priv fn box_beforenm(peer_pk: [u8], my_sk: [u8]) -> [u8; 32] {
+    let shared = x25519_scalarmult(my_sk, peer_pk)
+    let zeros: [u8; 16] = [0; 16]
+    hsalsa20(shared, zeros)
+}
+
+/// Deterministic `crypto_box_seal` (takes 32-byte ephemeral secret) for testing & production.
+pub fn sodium_box_seal_ed_det(msg: [u8], recipient_ed_pk: [u8], eph_sk: [u8]) -> Option<Vec<u8>> {
+    if eph_sk.len() != 32 { return .None }
+    let .Some(rx_pk) = ed25519_pk_to_curve25519(recipient_ed_pk) else { return .None }
+    let epk = x25519_base(eph_sk)
+    let nonce = seal_nonce(epk[..], rx_pk[..])
+    let shared_key = box_beforenm(rx_pk[..], eph_sk)
+
+    // NaCl crypto_secretbox layout: 32 zero bytes + msg -> XOR with XSalsa20 -> first 32 bytes are Poly1305 key, rest is ciphertext
+    let padded = Vec.filled<u8>(32 + msg.len(), 0)
+    for i in 0..msg.len() { padded[32 + i] = msg[i] }
+    let xored = xsalsa20_xor(padded.view_of(), nonce[..], shared_key)
+    let poly_key = xored[0..32]
+    let ct = xored[32..xored.len()]
+    let tag = poly1305_mac(ct, poly_key)
+
+    let out = Vec.with_capacity<u8>(48 + msg.len())
+    for i in 0..32u64 { out.push(epk[i]) }
+    for i in 0..16u64 { out.push(tag[i]) }
+    for b in ct { out.push(b) }
+    .Some(move out)
+}
+
+/// Production `crypto_box_seal` to a recipient Ed25519 public key using DRBG.
+pub fn sodium_box_seal_ed(msg: [u8], recipient_ed_pk: [u8], mut rng: Drbg, entropy: u64) -> Option<Vec<u8>> {
+    let eph = drbg_bytes(mut rng, 32, entropy)
+    sodium_box_seal_ed_det(msg, recipient_ed_pk, eph.view_of())
+}
+
+/// Exact libsodium `crypto_box_seal_open` using recipient's 64-byte Ed25519 secret key.
+pub fn sodium_box_seal_open_ed(sealed: [u8], recipient_ed_sk: [u8]) -> Option<Vec<u8>> {
+    if sealed.len() < 48 || recipient_ed_sk.len() != 64 { return .None }
+    let .Some(rx_sk) = ed25519_sk_to_curve25519(recipient_ed_sk) else { return .None }
+    let .Some(rx_pk) = ed25519_pk_to_curve25519(recipient_ed_sk[32..64]) else { return .None }
+    let epk = sealed[0..32]
+    let given_tag = sealed[32..48]
+    let ct = sealed[48..sealed.len()]
+
+    let nonce = seal_nonce(epk, rx_pk[..])
+    let shared_key = box_beforenm(epk, rx_sk[..])
+
+    let padded = Vec.filled<u8>(32 + ct.len(), 0)
+    for i in 0..ct.len() { padded[32 + i] = ct[i] }
+    let xored = xsalsa20_xor(padded.view_of(), nonce[..], shared_key)
+    let poly_key = xored[0..32]
+    let expected_tag = poly1305_mac(ct, poly_key)
+    if !ct_eq(given_tag, expected_tag[..]) { return .None }
+
+    let plain = Vec.with_capacity<u8>(ct.len())
+    for i in 0..ct.len() { plain.push(xored[32 + i]) }
+    .Some(move plain)
+}

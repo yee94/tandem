@@ -122,7 +122,8 @@ priv fn status_hero_card(s: State, pal: Palette, card_w: f32, mut v: vein.View<M
         .Direct => tr(s.lang, "直连优先", "Direct First")
         .Relay => tr(s.lang, "中继模式", "Relay Mode")
     }
-    let online_pill = if s.lang == .Zh { "${online_count} 台在线" } else { "${online_count} online" }
+    let online_pill = if s.lang == .Zh { "${online_count} 台对端" } else { "${online_count} peers" }
+    let account_tag = if !s.auth.session.account.is_empty() { "@${s.auth.session.account}" } else { "" }
 
     v.stack("status-card", vein.Style {
         w: .Fill
@@ -179,6 +180,11 @@ priv fn status_hero_card(s: State, pal: Palette, card_w: f32, mut v: vein.View<M
                         })
                         v.row("hero-pills", vein.Style { gap: 6.0, align: .Center }) { mut v =>
                             v.wrap(6.0)
+                            if !account_tag.is_empty() {
+                                v.row("account-chip", vein.Style { pad: vein.xy(8.0, 3.0), bg: pal.accent_soft, radius: 10.0 }) { mut v =>
+                                    v.text(account_tag, vein.Style { font: vein.Font { size: 11.0, weight: 700, mono: true }, fg: pal.accent, lines: 1 })
+                                }
+                            }
                             v.row("mode-chip", vein.Style { pad: vein.xy(8.0, 3.0), bg: pal.track, radius: 10.0 }) { mut v =>
                                 v.text(mode_pill, vein.Style { font: vein.font(11.0, 600), fg: pal.muted, lines: 1 })
                             }
@@ -464,6 +470,24 @@ priv fn quick_routes_card(s: State, pal: Palette, mut v: vein.View<Msg>) {
                     v.icon("arrow.clockwise", vein.Style { font: vein.font(12.0, 600), fg: pal.accent })
                     v.text(tr(s.lang, "刷新", "Refresh"), vein.Style { font: vein.font(12.0, 600), fg: pal.muted })
                 }
+            }
+        }
+
+        if s.routes.is_empty() {
+            v.col("quick-empty", vein.Style {
+                w: .Fill
+                pad: vein.xy(14.0, 14.0)
+                gap: 4.0
+                align: .Center
+                bg: pal.block
+                radius: 18.0
+            }) { mut v =>
+                smooth_card(mut v, 18.0)
+                v.text(tr(s.lang, "尚未同步到对端设备或服务域名", "No peers or service domains synced yet"), vein.Style { font: vein.font(13.0, 600), fg: pal.text })
+                v.text(
+                    tr(s.lang, "在电脑端登录同一账号，或在「域名」页添加服务别名。", "Sign in on another device with this account or add aliases in Domains.")
+                    vein.Style { font: vein.font(11.5, 400), fg: pal.muted, lines: 0 }
+                )
             }
         }
 
