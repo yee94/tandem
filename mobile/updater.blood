@@ -52,7 +52,7 @@ pub struct UpdateOffer {
 pub struct UpdaterState {
     pub current_version: str = APP_VERSION
     pub current_build: u32 = APP_BUILD
-    pub channel: UpdateChannel = .Beta
+    pub channel: UpdateChannel = .Stable
     pub phase: UpdatePhase = .Idle
     pub has_offer: bool = false
     pub offer: UpdateOffer = UpdateOffer {}

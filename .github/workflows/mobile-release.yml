@@ -88,7 +88,8 @@ jobs:
         run: |
           set -euo pipefail
           core='(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)'
-          if [[ "$EVENT_NAME" == "push" ]]; then
+          # A reusable workflow inherits the caller's push event and v* tag.
+          if [[ "$EVENT_NAME" == "push" && -z "$IN_VERSION" ]]; then
             [[ "$REF_NAME" == mobile-beta/v* ]]
             version="${REF_NAME#mobile-beta/v}"
             channel="beta"
@@ -403,5 +404,12 @@ jobs:
             else
               gh release create mobile-stable-latest --target "$GITHUB_SHA" --latest=false \
                 --title "Tandem Mobile Stable" build/mobile-manifest.tsv
+            fi
+            # Offer the final build to existing beta installations of this version.
+            if gh release view mobile-beta-latest >/dev/null 2>&1; then
+              current=$(gh release download mobile-beta-latest -p mobile-manifest.tsv -O - | cut -f1)
+              if [[ "$current" == "${MOBILE_VERSION}-beta."* ]]; then
+                gh release upload mobile-beta-latest build/mobile-manifest.tsv --clobber
+              fi
             fi
           fi

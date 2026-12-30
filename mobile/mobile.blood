@@ -144,6 +144,7 @@ pub fn initial_state_with_rng(rng: Drbg) -> State {
     }
     State {
         auth: AuthState { rng }
+        updater: UpdaterState { channel: if APP_VERSION.contains("-") { .Beta } else { .Stable } }
         up_history: move up_history
         down_history: move down_history
     }

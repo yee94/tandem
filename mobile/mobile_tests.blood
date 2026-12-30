@@ -984,9 +984,10 @@ test "vein.Probe end-to-end mobile auto-update flow on iOS and Android" {
     let beta_manifest = "0.5.1-beta.2\t5\tbeta\thttps://github.com/yee94/tandem/releases/download/mobile-beta-latest/Tandem-0.5.1-beta.2-android-arm64.apk\t$sha\thttps://testflight.apple.com/join/3tHM4kr7\tAndroid arm64 + iOS TestFlight beta"
 
     let ios = open_logged_in_app(IOS_PHONE)
+    assert ios.state().updater.channel == .Stable
     pick_tab(mut ios, 3)
     ios.scroll_to("page-tools", "update-card")
-    ios.tap("upd-check-btn")
+    ios.tap("upd-ch-beta")
     assert ios.waiting("http")
     ios.answer("http", 0, make_http_reply(200, update_manifest_url(.Beta), beta_manifest).view_of())
     assert ios.state().updater.phase == .Available && ios.shows("upd-apply-btn")
@@ -1005,7 +1006,8 @@ test "vein.Probe end-to-end mobile auto-update flow on iOS and Android" {
     droid.scroll_to("page-tools", "update-card")
     droid.tap("upd-check-btn")
     assert droid.waiting("http")
-    droid.answer("http", 0, make_http_reply(200, update_manifest_url(.Beta), beta_manifest).view_of())
+    let stable_manifest = "0.5.1\t20\tstable\thttps://github.com/yee94/tandem/releases/download/v0.5.1/Tandem-0.5.1-android-arm64.apk\t$sha\thttps://testflight.apple.com/join/3tHM4kr7"
+    droid.answer("http", 0, make_http_reply(200, update_manifest_url(.Stable), stable_manifest).view_of())
     assert droid.state().updater.phase == .Available
     droid.tap("upd-apply-btn")
     assert droid.waiting("swift") && droid.state().updater.phase == .Downloading
