@@ -37,6 +37,7 @@ pub enum Msg {
     OpenWebReplied
     HostEvent(str, str)
     SelectTab(u64)
+    ReselectTab(u64)
     OpenSettings
     ToggleTunnel
     SetMode(RouteMode)
@@ -509,27 +510,13 @@ pub fn view(s: State, mut v: vein.View<Msg>) {
     }
 
     let side = std.f32.max((e.w - 520.0) * 0.5, 16.0)
-    let card_w = std.f32.max(e.w - side * 2.0, 280.0)
-    let bottom_pad = std.f32.max(e.safe.b, 14.0) + 92.0
 
     v.stack("root", vein.Style { w: .Fill, h: .Fill, bg: pal.page }) { mut v =>
-        v.scroll("page", vein.Style {
-            w: .Fill
-            h: .Fill
-            gap: 14.0
-            pad: vein.Insets { l: side, t: e.safe.t + 12.0, r: side, b: bottom_pad }
-        }) { mut v =>
-            if s.tab == 0 { dashboard_page(s, pal, card_w, mut v) }
-            else if s.tab == 1 { devices_page(s, pal, mut v) }
-            else if s.tab == 2 { domains_page(s, pal, mut v) }
-            else { tools_page(s, pal, mut v) }
-        }
+        native_tabs_shell(s, pal, mut v)
 
         if s.toast.len() > 0 {
             toast_pill(s, pal, side, e.safe.t, mut v)
         }
-
-        navigation_dock(s, pal, mut v)
     }
 }
 
@@ -568,6 +555,13 @@ pub fn on(mut s: State, move msg: Msg, mut c: vein.Cmds<Msg>) {
                 }
                 if all.get_view("tandem.theme") is .Some(t) {
                     s.theme = if t == "light" { .Light } else if t == "black" { .PureBlack } else if t == "system" { .System } else { .Dark }
+                    let app: system.Appearance = match s.theme {
+                        .Light => .Light
+                        .Dark => .Dark
+                        .PureBlack => .Dark
+                        .System => .System
+                    }
+                    system.appear_kept(mut c, app)
                 }
                 if all.get_view("tandem.glass") is .Some(g) {
                     s.liquid_glass = g != "0"
@@ -1138,6 +1132,11 @@ pub fn on(mut s: State, move msg: Msg, mut c: vein.Cmds<Msg>) {
             s.tab = idx
             s.toast = ""
             system.haptic(mut c, .Selection)
+        }
+        .ReselectTab(idx) => {
+            s.tab = idx
+            c.scroll_to(tab_scroll_key(idx), 0.0)
+            system.haptic(mut c, .Light)
         }
         .OpenSettings => {
             s.tab = 3

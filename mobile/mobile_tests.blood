@@ -88,6 +88,14 @@ fn make_signed_authority_reply(
     make_http_reply(200, TEST_SVR_URL, hex_encode(sealed.view_of()))
 }
 
+fn pick_tab(mut t: vein.Probe<State, Msg>, idx: u64) needs { std.test.Asserts } {
+    t.custom("dock", native.ON_NAV_PICK, idx.to_f32(), [0u8, 0, 0, 0])
+}
+
+fn reselect_tab(mut t: vein.Probe<State, Msg>, idx: u64) needs { std.test.Asserts } {
+    t.custom("dock", native.ON_NAV_PICK, idx.to_f32(), [1u8, 0, 0, 0])
+}
+
 /// Opens the app in fresh logged-out state, draining all init queries cleanly.
 fn open_logged_out_app(env: vein.Env) -> vein.Probe<State, Msg> needs { std.test.Asserts } {
     let t = vein.Probe.open<State, Msg>(initial_state(), env)
@@ -319,7 +327,8 @@ test "second device enters AwaitingApproval gate, verifies founder approval chai
     assert t.state().devices[0].host_label == "macbook"
 
     // Sign out clears session, devices, and returns strictly to login screen
-    t.tap("tab-tools")
+    pick_tab(mut t, 3)
+    assert t.state().tab == 3
     assert t.shows("account-logout-btn")
     t.tap("account-logout-btn")
     if t.waiting("http") { t.answer("http", 0, make_http_reply(200, TEST_SVR_URL, "").view_of()) }
@@ -496,24 +505,35 @@ test "routing mode segment group switches Split -> Direct -> Relay" {
     assert t.state().mode == .Split
 }
 
-test "floating NavigationDock navigates all 4 tabs cleanly on iOS and Android" {
+test "native tabs shell navigates all 4 tabs cleanly on iOS and Android" {
     for env in [IOS_PHONE, ANDROID_PHONE] {
         let t = open_logged_in_app(env)
+        assert t.shows("dock")
+        assert t.state().tab == 0
         assert t.shows("status-card")
-        t.tap("tab-devices")
+
+        pick_tab(mut t, 1)
+        assert t.state().tab == 1
         assert t.shows("this-device-card")
         assert t.shows("devices-card")
         assert t.shows("pending-card")
 
-        t.tap("tab-domains")
+        pick_tab(mut t, 2)
+        assert t.state().tab == 2
         assert t.shows("zone-card")
         assert t.shows("alias-card")
 
-        t.tap("tab-tools")
+        pick_tab(mut t, 3)
+        assert t.state().tab == 3
         assert t.shows("account-card")
         assert t.shows("diag-card")
 
-        t.tap("tab-dashboard")
+        // Reselecting active tab keeps selection and scrolls back to top
+        reselect_tab(mut t, 3)
+        assert t.state().tab == 3
+
+        pick_tab(mut t, 0)
+        assert t.state().tab == 0
         assert t.shows("status-card")
     }
 }
@@ -523,7 +543,7 @@ test "adding & removing domain alias and updating root zone publish E2E encrypte
     let (_, svr_sk) = test_keypair_hex(TEST_SVR_SEED_HEX)
     let my_pk = t.state().auth.pk_hex.clone()
 
-    t.tap("tab-domains")
+    pick_tab(mut t, 2)
     let before = t.state().routes.len()
     t.fill("alias-label", "chat")
     t.fill("alias-host", "macbook")
@@ -539,12 +559,12 @@ test "adding & removing domain alias and updating root zone publish E2E encrypte
     assert t.text("routes-card").contains("chat.tandem")
     assert t.text("routes-card").contains(domain_ip_str("chat.tandem"))
 
-    t.scroll_to("page", "dns-tester")
+    t.scroll_to("page-domains", "dns-tester")
     assert t.text("dns-result").contains("NOERROR")
     assert t.text("dns-result").contains(domain_ip_str("chat.tandem"))
 
     // Update root zone -> rebases & publishes encrypted rev #3
-    t.scroll("page", 0.0)
+    t.scroll("page-domains", 0.0)
     t.fill("zone-input", "myhome")
     t.tap("zone-save")
     assert t.waiting("http")
@@ -565,7 +585,7 @@ test "approving a pending device sends Ed25519 approval signature to authority a
     let my_card = t.state().auth.my_card.clone()
     let my_sk = t.state().auth.sk_hex.clone()
 
-    t.tap("tab-devices")
+    pick_tab(mut t, 1)
     assert t.state().pending.len() == 1
     t.tap("approve-1")
     assert t.waiting("http")
@@ -598,7 +618,7 @@ test "theme, Liquid Glass, and zh/en language switching update visible UI" {
     t.tap("open-settings")
     assert t.state().tab == 3
 
-    t.scroll_to("page", "appearance-card")
+    t.scroll_to("page-tools", "appearance-card")
     t.tap("theme-black")
     assert t.state().theme == .PureBlack
     t.tap("theme-light")
@@ -612,9 +632,9 @@ test "theme, Liquid Glass, and zh/en language switching update visible UI" {
 
     t.tap("lang-en")
     assert t.state().lang == .En
-    t.scroll("page", 0.0)
-    assert t.text("page-header").contains("Tools")
-    t.tap("tab-dashboard")
+    t.scroll("page-tools", 0.0)
+    assert t.text("tools-header").contains("Tools")
+    pick_tab(mut t, 0)
     assert t.text("dash-header").contains("Dashboard")
 }
 
@@ -634,8 +654,8 @@ test "host push events update tunnel state, stats, and traffic logs" {
     t.answer("host", 0, ev_log.view_of())
     assert t.state().logs[0].domain == "chat.tandem"
 
-    t.tap("tab-tools")
-    t.scroll_to("page", "logs-card")
+    pick_tab(mut t, 3)
+    t.scroll_to("page-tools", "logs-card")
     t.tap("log-filter-lan")
     assert t.text("logs-card").contains("chat.tandem")
 }
@@ -687,7 +707,7 @@ test "trackpad, cursor, and drag modes + wire encoders follow Yuri semantics" {
 
 test "vein.Probe end-to-end Remote Desktop workflow across iPhone, Android, and Desktop viewports" {
     let t = open_logged_in_app(IOS_PHONE)
-    t.tap("tab-devices")
+    pick_tab(mut t, 1)
     assert t.shows("dev-rd-1")
     t.tap("dev-rd-1")
     if t.waiting("swift") { t.answer("swift", 0, "ok:rd-1") }
@@ -757,15 +777,15 @@ test "vein.Probe end-to-end mobile auto-update flow on iOS and Android" {
     let beta_manifest = "0.5.1-beta.2\t5\tbeta\thttps://github.com/yee94/tandem/releases/download/mobile-beta-latest/Tandem-0.5.1-beta.2-android-arm64.apk\t$sha\thttps://testflight.apple.com/join/3tHM4kr7\tAndroid arm64 + iOS TestFlight beta"
 
     let ios = open_logged_in_app(IOS_PHONE)
-    ios.tap("tab-tools")
-    ios.scroll_to("page", "update-card")
+    pick_tab(mut ios, 3)
+    ios.scroll_to("page-tools", "update-card")
     ios.tap("upd-check-btn")
     assert ios.waiting("http")
     ios.answer("http", 0, make_http_reply(200, update_manifest_url(.Beta), beta_manifest).view_of())
     assert ios.state().updater.phase == .Available && ios.shows("upd-apply-btn")
 
-    ios.tap("tab-dashboard")
-    ios.scroll("page", 0.0)
+    pick_tab(mut ios, 0)
+    ios.scroll("page-dashboard", 0.0)
     assert ios.shows("update-banner")
     ios.tap("banner-update-now")
     assert ios.waiting("swift")
@@ -774,8 +794,8 @@ test "vein.Probe end-to-end mobile auto-update flow on iOS and Android" {
     assert !ios.has("update-banner")
 
     let droid = open_logged_in_app(ANDROID_PHONE)
-    droid.tap("tab-tools")
-    droid.scroll_to("page", "update-card")
+    pick_tab(mut droid, 3)
+    droid.scroll_to("page-tools", "update-card")
     droid.tap("upd-check-btn")
     assert droid.waiting("http")
     droid.answer("http", 0, make_http_reply(200, update_manifest_url(.Beta), beta_manifest).view_of())
