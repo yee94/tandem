@@ -144,7 +144,7 @@ private final class TandemTunnelBridge {
                 proto.providerBundleIdentifier = providerID
                 proto.serverAddress = "198.18.0.1"
                 manager.protocolConfiguration = proto
-                manager.localizedDescription = "Tandem Split Tunnel"
+                manager.localizedDescription = "Tandem"
                 manager.isEnabled = true
                 try await savePreferences(for: manager)
                 try await loadPreferences(for: manager)

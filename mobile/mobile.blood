@@ -30,9 +30,11 @@ pub enum Msg {
     // Split-Tunnel VPN & Bridge
     TransportConfigured(u64)
     TunnelStatusReplied
-    StartRoutesReady
-    TunnelStartReplied
-    TunnelStopReplied
+    StartRoutesReady(u64)
+    TunnelStartReplied(u64)
+    TunnelStopReplied(u64)
+    ServiceOpened(str, u64)
+    ServiceDeadline
     TunnelSyncReplied
     OpenWebReplied
     HostEvent(str, str)
@@ -105,7 +107,10 @@ pub struct State {
     auth_serial: u64 = 0
     domain_serial: u64 = 0
     transport_ready: bool = false
-    status_error: str = ""
+    recent: str = ""
+    pending_service: str = ""
+    service_deadline: u64 = 0
+    tunnel_serial: u64 = 0
     zone: str = DEFAULT_ZONE
     zone_draft: str = DEFAULT_ZONE
     account: str = ""
@@ -327,11 +332,13 @@ priv fn enter_logged_in(mut s: State, sess: AuthSession, mut c: vein.Cmds<Msg>) 
 
 priv fn clear_session_to_logged_out(mut s: State, mut c: vein.Cmds<Msg>, reason: str) {
     disconnect_transport(mut s, mut c)
+    s.recent = ""
+    system.unset(mut c, "tandem.recent")
     if s.running || s.starting {
         s.running = false
         s.starting = false
         s.stats = StatsSnapshot {}
-        system.ask_swift(mut c, "tunnel.stop", "", .TunnelStopReplied)
+        system.ask_swift(mut c, "tunnel.stop", "", .TunnelStopReplied(s.tunnel_serial))
     }
     s.auth.phase = .LoggedOut
     s.auth.has_session = false
@@ -482,6 +489,7 @@ pub fn view(s: State, mut v: vein.View<Msg>) {
 
     // LoggedIn: periodic authority sync
     v.every("auth-sync", 15000, .SyncAccount)
+    if !s.pending_service.is_empty() { v.every("service-deadline", 1000, .ServiceDeadline) }
 
     if s.rd.open {
         let kb_h: f32 = if s.rd.keyboard_open { 108.0 + std.f32.max(e.safe.b, 10.0) } else { 0.0 }
@@ -510,6 +518,7 @@ pub fn on(mut s: State, move msg: Msg, mut c: vein.Cmds<Msg>) {
         .SettingsLoaded => {
             if system.done(c.reply) {
                 let all = system.settings(c.reply)
+                if all.get_view("tandem.recent") is .Some(key) { s.recent = key.to_owned() }
                 if all.get_view("auth.hostname") is .Some(h) && valid_host_label(h.trim()) {
                     s.auth.hostname = h.trim().clone()
                     s.auth.hostname_draft = h.trim().clone()
@@ -756,6 +765,7 @@ pub fn on(mut s: State, move msg: Msg, mut c: vein.Cmds<Msg>) {
             }
 
             if !system.done(c.reply) {
+                if op == .Inbox { cancel_pending_service(mut s) }
                 let reason = system.words(c.reply)
                 let msg = if reason.len() > 0 {
                     tr(s.lang, "无法连接授权服务器：$reason", "Cannot reach authority: $reason")
@@ -772,6 +782,7 @@ pub fn on(mut s: State, move msg: Msg, mut c: vein.Cmds<Msg>) {
 
             let ans = system.answer(c.reply)
             if !ans.ok() {
+                if op == .Inbox { cancel_pending_service(mut s) }
                 if op == .Inbox && ans.status == 403 {
                     clear_session_to_logged_out(mut s, mut c, tr(s.lang, "设备授权已失效，请重新登录", "Device authorization expired. Sign in again."))
                     return
@@ -795,6 +806,7 @@ pub fn on(mut s: State, move msg: Msg, mut c: vein.Cmds<Msg>) {
             let .Some((reply_account, reply_state)) = verify_authority_reply(
                 ans.text(), rpc.request_text, rpc.session.pin, rpc.session.account, s.auth.sk_hex
             ) else {
+                if op == .Inbox { cancel_pending_service(mut s) }
                 let msg = tr(s.lang, "授权服务器响应签名校验失败（疑似中间人或公钥不匹配）", "Authority reply signature verification failed")
                 if op == .Join || op == .JoinVerifyAdmission || op == .PollAdmission {
                     s.auth.error = msg
@@ -1001,9 +1013,16 @@ pub fn on(mut s: State, move msg: Msg, mut c: vein.Cmds<Msg>) {
         .TransportConfigured(expiry) => {
             if expiry != s.verified_until || expiry == 0 { return }
             s.transport_ready = system.done(c.reply) && c.reply.text().starts_with("ok")
-            if !s.transport_ready { s.toast = tr(s.lang, "设备通道初始化失败", "Device transport unavailable") }
+            if !s.transport_ready {
+                s.pending_service = ""
+                s.toast = tr(s.lang, "暂时无法连接，请稍后重试", "Could not connect. Try again later.")
+            } else if !s.pending_service.is_empty() {
+                if s.running { open_pending_service(mut s, mut c) }
+                else { start_connection(mut s, mut c) }
+            }
         }
         .TunnelStatusReplied => {
+            if s.tunnel_serial != 0 { return }
             if system.done(c.reply) {
                 let cols = c.reply.text().trim().split("\t")
                 if cols.len() >= 2 {
@@ -1024,6 +1043,8 @@ pub fn on(mut s: State, move msg: Msg, mut c: vein.Cmds<Msg>) {
             if s.auth.phase != .LoggedIn { return }
             system.haptic(mut c, .Medium)
             if s.running || s.starting {
+                s.tunnel_serial += 1
+                s.pending_service = ""
                 s.running = false
                 s.starting = false
                 s.stats.up_bps = 0
@@ -1031,44 +1052,49 @@ pub fn on(mut s: State, move msg: Msg, mut c: vein.Cmds<Msg>) {
                 s.stats.uptime_sec = 0
                 let tsv = serialize_routes_tsv(s.routes)
                 sync_shared_config(mut c, s.zone, tsv, s.account, "stopped", s.stats)
-                system.ask_swift(mut c, "tunnel.stop", "", .TunnelStopReplied)
+                system.ask_swift(mut c, "tunnel.stop", "", .TunnelStopReplied(s.tunnel_serial))
             } else {
-                if !transport_valid(s, c.env.now_ms) || s.routes.is_empty() {
-                    s.toast = tr(s.lang, "暂无可用路由，请先同步设备", "No usable routes. Sync devices first.")
-                    start_inbox_sync(mut s, mut c)
-                    return
-                }
-                s.starting = true
-                s.status_error = ""
-                s.stats = StatsSnapshot {}
-                system.ask_swift(mut c, "tunnel.sync", serialize_routes_tsv(s.routes), .StartRoutesReady)
+                if !transport_valid(s, c.env.now_ms) || s.routes.is_empty() { start_inbox_sync(mut s, mut c) }
+                start_connection(mut s, mut c)
             }
         }
-        .StartRoutesReady => {
-            if !s.starting { return }
+        .StartRoutesReady(serial) => {
+            if serial != s.tunnel_serial || !s.starting { return }
             if !system.done(c.reply) || !c.reply.text().starts_with("ok") || !transport_valid(s, c.env.now_ms) {
                 s.starting = false
-                s.toast = tr(s.lang, "无法配置 VPN 路由", "Could not configure VPN routes")
+                s.pending_service = ""
+                s.toast = tr(s.lang, "暂时无法连接，请刷新设备后重试", "Refresh devices and try again.")
                 return
             }
-            system.ask_swift(mut c, "tunnel.start", "${s.zone}\tsplit", .TunnelStartReplied)
+            system.ask_swift(mut c, "tunnel.start", "${s.zone}\tsplit", .TunnelStartReplied(serial))
         }
-        .TunnelStartReplied => {
-            if s.auth.phase != .LoggedIn || (!s.starting && !s.running) { return }
+        .TunnelStartReplied(serial) => {
+            if serial != s.tunnel_serial || s.auth.phase != .LoggedIn { return }
             let txt = c.reply.text().trim()
             s.starting = false
             s.running = system.done(c.reply) && (txt == "ok:ne" || txt == "ok:android")
-            if s.running { s.backend = txt[3..].clone() }
-            else {
-                s.status_error = tr(s.lang, "VPN 未启动，请检查系统授权和设备连接", "VPN failed to start. Check permission and connectivity.")
-                s.toast = s.status_error.clone()
+            if s.running {
+                s.backend = txt[3..].clone()
+                open_pending_service(mut s, mut c)
+            } else {
+                s.pending_service = ""
+                s.toast = tr(s.lang, "未能连接，请检查网络并允许系统连接请求", "Check your network and allow the connection request.")
             }
         }
-        .TunnelStopReplied => {
+        .TunnelStopReplied(serial) => {
+            if serial != s.tunnel_serial { return }
             s.running = false
             s.starting = false
         }
-        .TunnelSyncReplied => { if !system.done(c.reply) && s.running { s.toast = tr(s.lang, "路由同步失败", "Route sync failed") } }
+        .TunnelSyncReplied => { if !system.done(c.reply) && s.running { s.toast = tr(s.lang, "设备和域名更新失败", "Could not update devices and domains.") } }
+        .ServiceOpened(key, serial) => {
+            if serial != s.tunnel_serial || s.auth.phase != .LoggedIn { return }
+            if system.done(c.reply) && c.reply.text() == "ok" { remember_action(mut s, mut c, key) }
+            else { s.toast = tr(s.lang, "无法打开链接", "Could not open link") }
+        }
+        .ServiceDeadline => {
+            if c.env.now_ms >= s.service_deadline { cancel_pending_service(mut s) }
+        }
         .OpenWebReplied => { if !system.done(c.reply) { s.toast = tr(s.lang, "无法打开链接", "Could not open link") } }
         .HostEvent(name, text) => {
             if name == "tunnel.state" {
@@ -1076,6 +1102,9 @@ pub fn on(mut s: State, move msg: Msg, mut c: vein.Cmds<Msg>) {
                 if cols.len() >= 1 {
                     s.running = cols[0] == "running"
                     s.starting = cols[0] == "starting"
+                    if s.running && transport_valid(s, c.env.now_ms) { open_pending_service(mut s, mut c) }
+                    else if s.running { start_inbox_sync(mut s, mut c) }
+                    else if !s.starting { s.pending_service = "" }
                 }
                 if cols.len() >= 2 && !cols[1].is_empty() {
                     s.backend = cols[1].clone()
@@ -1090,6 +1119,10 @@ pub fn on(mut s: State, move msg: Msg, mut c: vein.Cmds<Msg>) {
             } else if name == "rd.event" {
                 let connecting = s.rd.phase == .Connecting
                 handle_rd_host_event(mut s, text)
+                if connecting && s.rd.phase == .Live {
+                    let key = desktop_key(s, s.rd.peer_card)
+                    remember_action(mut s, mut c, key)
+                }
                 if connecting && s.rd.phase == .Live && s.rd.resize_pending {
                     s.rd.resize_pending = false
                     let out: Vec<RdInput> = [.Resize(s.rd.device_kind, s.rd.viewport.width, s.rd.viewport.height, s.rd.viewport.scale, s.rd.quality)]
@@ -1218,20 +1251,20 @@ pub fn on(mut s: State, move msg: Msg, mut c: vein.Cmds<Msg>) {
             s.toast = tr(s.lang, "已复制 $txt", "Copied $txt")
         }
         .OpenDomain(domain) => {
-            if !s.running || !transport_valid(s, c.env.now_ms) {
-                s.toast = tr(s.lang, "请先启动分流 VPN", "Start the split VPN first")
+            if s.auth.phase != .LoggedIn { return }
+            for r in s.routes {
+                if r.kind != "alias" || r.domain != domain { continue }
+                s.pending_service = service_key(s, r)
+                s.service_deadline = c.env.now_ms + 45000
+                s.toast = ""
+                system.haptic(mut c, .Light)
+                if !transport_valid(s, c.env.now_ms) {
+                    start_inbox_sync(mut s, mut c)
+                    if s.auth.pending_rpc.op != .Inbox { cancel_pending_service(mut s) }
+                } else if s.running { open_pending_service(mut s, mut c) }
+                else { start_connection(mut s, mut c) }
                 return
             }
-            let url = ""
-            for r in s.routes { if r.kind == "alias" && r.domain == domain { url = if r.https { "https://$domain" } else { "http://$domain" } } }
-            if url.is_empty() { return }
-            if c.env.platform == .Ios || c.env.platform == .Mac {
-                system.ask_swift(mut c, "tunnel.open_web", url, .OpenWebReplied)
-            } else {
-                system.open(mut c, url, .OpenWebReplied)
-            }
-            system.haptic(mut c, .Light)
-            s.toast = tr(s.lang, "正在打开 $url", "Opening $url")
         }
         .DismissToast => s.toast = ""
         .OpenRemoteDesktop(card) => open_desktop(mut s, mut c, card)

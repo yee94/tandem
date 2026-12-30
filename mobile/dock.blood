@@ -1,6 +1,6 @@
 /// Native platform tab navigation:
 /// - iOS 26+: real UIKit `UITabBarController` (`UITab`) with native Liquid Glass floating bar,
-///   optical refraction, interactive lensing drag, scroll-down minimize, and native safe-area tracking.
+///   optical refraction, interactive lensing drag, and native safe-area tracking.
 /// - Android: Material 3 bottom navigation bar (and side navigation rail on >= 600dp tablets).
 namespace tandem_mobile
 
@@ -21,7 +21,7 @@ pub fn native_tabs_shell(s: State, pal: Palette, mut v: vein.View<Msg>) {
         s.tab
         native.Tabs {
             sidebar: false
-            minimize: s.liquid_glass
+            minimize: false
             tint: pal.accent
         }
         vein.Style { w: .Fill, h: .Fill, bg: pal.page }

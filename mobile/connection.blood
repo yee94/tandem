@@ -4,6 +4,55 @@ fn transport_valid(s: State, now_ms: u64) -> bool {
     s.auth.phase == .LoggedIn && s.transport_ready && now_ms / 1000 < s.verified_until
 }
 
+fn desktop_key(s: State, card: str) -> str {
+    "${s.auth.session.pin}\t${s.auth.session.issuer}\t${s.auth.session.account}\trd\t$card"
+}
+
+fn service_key(s: State, r: RouteEntry) -> str {
+    "${s.auth.session.pin}\t${s.auth.session.issuer}\t${s.auth.session.account}\tweb\t${r.record_id}\t${r.card}\t${r.target_port}\t${r.https}"
+}
+
+fn remember_action(mut s: State, mut c: vein.Cmds<Msg>, key: str) {
+    if s.recent == key { return }
+    s.recent = key.clone()
+    system.set(mut c, "tandem.recent", key)
+}
+
+fn start_connection(mut s: State, mut c: vein.Cmds<Msg>) {
+    if s.running || s.starting { return }
+    if !transport_valid(s, c.env.now_ms) || s.routes.is_empty() {
+        s.pending_service = ""
+        s.toast = tr(s.lang, "暂时无法连接，请刷新设备后重试", "Refresh devices and try again.")
+        return
+    }
+    s.tunnel_serial += 1
+    s.starting = true
+    s.stats = StatsSnapshot {}
+    system.ask_swift(mut c, "tunnel.sync", serialize_routes_tsv(s.routes), .StartRoutesReady(s.tunnel_serial))
+}
+
+fn cancel_pending_service(mut s: State) {
+    if s.pending_service.is_empty() { return }
+    s.pending_service = ""
+    s.toast = tr(s.lang, "暂时无法连接，请稍后重试", "Could not connect. Try again later.")
+}
+
+fn open_pending_service(mut s: State, mut c: vein.Cmds<Msg>) {
+    if s.pending_service.is_empty() || !s.running { return }
+    if c.env.now_ms >= s.service_deadline { cancel_pending_service(mut s); return }
+    let key = s.pending_service.clone()
+    s.pending_service = ""
+    if transport_valid(s, c.env.now_ms) {
+        for r in s.routes {
+            if r.kind != "alias" || service_key(s, r) != key { continue }
+            let url = if r.https { "https://${r.domain}" } else { "http://${r.domain}" }
+            system.ask_swift(mut c, "tunnel.open_web", url, .ServiceOpened(key.clone(), s.tunnel_serial))
+            return
+        }
+    }
+    s.toast = tr(s.lang, "服务暂不可用，请刷新后重试", "Service unavailable. Refresh and try again.")
+}
+
 // Pass private configuration directly to the native host. Shared settings only carry public routes.
 fn configure_transport(s: State, mut c: vein.Cmds<Msg>) {
     let session = s.auth.session
@@ -14,6 +63,8 @@ fn configure_transport(s: State, mut c: vein.Cmds<Msg>) {
 }
 
 fn disconnect_transport(mut s: State, mut c: vein.Cmds<Msg>) {
+    s.tunnel_serial += 1
+    s.pending_service = ""
     close_desktop(mut s, mut c)
     s.transport_ready = false
     s.verified_until = 0
@@ -35,6 +86,7 @@ fn close_desktop(mut s: State, mut c: vein.Cmds<Msg>) {
 }
 
 fn open_desktop(mut s: State, mut c: vein.Cmds<Msg>, card: str) {
+    s.pending_service = ""
     if s.rd.open || !transport_valid(s, c.env.now_ms) {
         s.toast = tr(s.lang, "请先同步设备", "Sync devices first")
         return

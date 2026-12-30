@@ -467,10 +467,12 @@ pub fn domains_page(s: State, pal: Palette, mut v: vein.View<Msg>) {
                         v.text(tr(s.lang, "复制", "Copy"), vein.Style { font: vein.font(11.0, 600), fg: pal.muted })
                     }
                     if r.kind == "alias" {
+                        let opening = !s.pending_service.is_empty() && s.pending_service == service_key(s, r)
                         v.row("open-route-$i", vein.Style { pad: vein.xy(9.0, 6.0), bg: pal.accent_soft, radius: 10.0 }) { mut v =>
-                            v.on_press(.OpenDomain(r.domain.clone()))
-                            v.access(tr(s.lang, "打开", "Open"), vein.Access { role: .Button })
-                            v.text(tr(s.lang, "打开", "Open"), vein.Style { font: vein.font(11.0, 700), fg: pal.accent })
+                            if !opening { v.on_press(.OpenDomain(r.domain.clone())) }
+                            let action = if opening { tr(s.lang, "连接中…", "Connecting…") } else { tr(s.lang, "打开", "Open") }
+                            v.access(action, vein.Access { role: .Button })
+                            v.text(action, vein.Style { font: vein.font(11.0, 700), fg: pal.accent })
                         }
                     }
                 }
@@ -710,7 +712,7 @@ pub fn tools_page(s: State, pal: Palette, mut v: vein.View<Msg>) {
             smooth_card(mut v, 18.0)
             v.col("label", vein.Style { w: .Fill, gap: 2.0 }) { mut v =>
                 v.text(tr(s.lang, "液态玻璃动效", "Liquid Glass"), vein.Style { font: vein.font(14.0, 600), fg: pal.text })
-                v.text(tr(s.lang, "滚动收起底栏与浮层玻璃", "Auto-minimize bar & HUD glass"), vein.Style { font: vein.font(11.5, 400), fg: pal.muted, lines: 1 })
+                v.text(tr(s.lang, "用于远程桌面的悬浮工具栏", "For the remote desktop toolbar"), vein.Style { font: vein.font(11.5, 400), fg: pal.muted, lines: 1 })
             }
             v.switch("glass-switch", s.liquid_glass, vein.Style {}, .ToggleGlass)
             v.on_last { mut v => v.access(tr(s.lang, "液态玻璃开关", "Liquid Glass toggle"), vein.Access {}) }

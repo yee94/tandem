@@ -8,7 +8,47 @@ pub fn dashboard_page(s: State, pal: Palette, card_w: f32, mut v: vein.View<Msg>
         update_banner_card(s, pal, mut v)
     }
     status_hero_card(s, pal, card_w, mut v)
+    recent_action(s, pal, mut v)
     network_speed_card(s, pal, card_w, mut v)
+}
+
+priv fn recent_action(s: State, pal: Palette, mut v: vein.View<Msg>) {
+    if s.recent.is_empty() || !s.transport_ready { return }
+    for d in s.devices {
+        if s.recent == desktop_key(s, d.card) {
+            recent_button(s, pal, mut v, "display", tr(s.lang, "远程桌面", "Remote desktop"), d.name, tr(s.lang, "连接", "Connect"), .OpenRemoteDesktop(d.card.clone()))
+            return
+        }
+    }
+    for r in s.routes {
+        if r.kind == "alias" && s.recent == service_key(s, r) {
+            let action = if s.pending_service == s.recent { tr(s.lang, "连接中…", "Connecting…") } else { tr(s.lang, "打开", "Open") }
+            recent_button(s, pal, mut v, "globe", tr(s.lang, "访问服务", "Web service"), r.domain, action, .OpenDomain(r.domain.clone()))
+            return
+        }
+    }
+}
+
+priv fn recent_button(s: State, pal: Palette, mut v: vein.View<Msg>, icon: str, kind: str, target: str, action: str, move msg: Msg) {
+    v.row("recent-action", vein.Style {
+        w: .Fill, pad: vein.xy(18.0, 16.0), gap: 12.0, align: .Center, bg: pal.card, radius: CARD_RADIUS
+    }) { mut v =>
+        smooth_card(mut v, CARD_RADIUS)
+        v.shadows([vein.SHADOW_SM])
+        v.on_press(move msg)
+        v.access("$kind $target", vein.Access { role: .Button })
+        v.states(vein.States { pressed: vein.Look { scale: 0.98, opacity: 0.85 }, fade: 0.1 })
+        v.stack("icon", vein.Style { w: .Fixed(42.0), h: .Fixed(42.0), align: .Center, justify: .Center, bg: pal.accent_soft, radius: 15.0 }) { mut v =>
+            v.icon(icon, vein.Style { font: vein.font(19.0, 600), fg: pal.accent })
+        }
+        v.col("recent-target", vein.Style { w: .Fill, gap: 4.0 }) { mut v =>
+            v.text(tr(s.lang, "上次使用 · $kind", "Last used · $kind"), vein.Style { font: vein.font(12.0, 500), fg: pal.muted, lines: 1 })
+            v.text(target, vein.Style { font: vein.font(16.0, 700), fg: pal.text, lines: 1 })
+        }
+        v.row("action", vein.Style { pad: vein.xy(14.0, 8.0), bg: pal.accent_soft, radius: 16.0 }) { mut v =>
+            v.text(action, vein.Style { font: vein.font(13.0, 600), fg: pal.accent })
+        }
+    }
 }
 
 priv fn update_banner_card(s: State, pal: Palette, mut v: vein.View<Msg>) {
@@ -98,7 +138,6 @@ priv fn status_hero_card(s: State, pal: Palette, card_w: f32, mut v: vein.View<M
         (tr(s.lang, "● 未运行", "● Stopped"), pal.idle_fill, pal.idle_fg)
     }
 
-    let mode_pill = tr(s.lang, "分流 VPN", "Split VPN")
     let peer_pill = if s.lang == .Zh { "${peer_count} 台设备" } else { "${peer_count} peers" }
     let meta_account = if !s.auth.session.account.is_empty() { s.auth.session.account.clone() } else { ".${s.zone}" }
 
@@ -157,9 +196,6 @@ priv fn status_hero_card(s: State, pal: Palette, card_w: f32, mut v: vein.View<M
                             lines: 1
                         })
                         v.row("hero-pills", vein.Style { gap: 8.0, align: .Center }) { mut v =>
-                            v.row("mode-chip", vein.Style { pad: vein.xy(11.0, 4.0), bg: pal.track, radius: 13.0 }) { mut v =>
-                                v.text(mode_pill, vein.Style { font: vein.font(12.0, 600), fg: pal.text, lines: 1 })
-                            }
                             v.row("peer-chip", vein.Style { pad: vein.xy(11.0, 4.0), bg: pal.ok_fill, radius: 13.0 }) { mut v =>
                                 v.text(peer_pill, vein.Style { font: vein.font(12.0, 600), fg: pal.ok_fg, lines: 1 })
                             }
@@ -178,7 +214,7 @@ priv fn status_hero_card(s: State, pal: Palette, card_w: f32, mut v: vein.View<M
                     v.states(vein.States { pressed: vein.Look { scale: 0.92 }, fade: 0.12 })
                     v.motion(vein.Motion { curve: .Spring(0.45, 0.2) })
                     v.access(
-                        if s.running { tr(s.lang, "停止分流隧道", "Stop Split-Tunnel") } else { tr(s.lang, "启动分流隧道", "Start Split-Tunnel") }
+                        if s.running || s.starting { tr(s.lang, "关闭开关", "Turn off") } else { tr(s.lang, "打开开关", "Turn on") }
                         vein.Access { role: .Button }
                     )
 

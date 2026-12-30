@@ -32,6 +32,7 @@ pub struct AliasEntry {
 }
 
 pub struct RouteEntry {
+    record_id: str = ""
     card: str = ""
     kind: str = "machine"
     https: bool = false
@@ -190,6 +191,7 @@ pub fn build_route_table(zone: str, devices: Vec<DeviceEntry>, aliases: Vec<Alia
         out.push(RouteEntry {
             card: a.target_card.clone()
             kind: "alias"
+            record_id: a.record_id.clone()
             https: a.target_url.starts_with("https://")
             domain: dom
             virtual_ip: format_ipv4(ip)

@@ -624,6 +624,48 @@ test "dashboard only exposes real tunnel state and remote actions have explicit 
     }
 }
 
+test "opening a service starts the connection once and records only a successful browser launch" {
+    for env in [IOS_PHONE, ANDROID_PHONE] {
+        let t = open_logged_in_app(env)
+        assert !t.has("recent-action")
+        pick_tab(mut t, 2)
+        t.tap("open-route-1")
+        assert !t.state().running && t.state().starting && !t.state().pending_service.is_empty()
+        t.answer("swift", 0, "ok:2")
+        t.answer("swift", 127, "denied")
+        assert !t.waiting("swift") && t.state().recent.is_empty() && t.state().pending_service.is_empty()
+        t.tap("open-route-1")
+        t.answer("swift", 0, "ok:2")
+        let event = std.bytes.Bytes.new()
+        vein.put_str(mut event, "tunnel.state")
+        vein.put_str(mut event, if env.platform == .Ios { "running\tne" } else { "running\tandroid" })
+        t.answer("host", 0, event.view_of())
+        t.answer("swift", 0, if env.platform == .Ios { "ok:ne" } else { "ok:android" })
+        assert t.state().running && t.state().recent.is_empty() && t.waiting("swift")
+        t.answer("swift", 127, "failed")
+        assert !t.waiting("swift") && t.state().recent.is_empty()
+        t.tap("open-route-1")
+        t.answer("swift", 0, "ok")
+        assert !t.waiting("swift") && t.state().toast.is_empty()
+        pick_tab(mut t, 0)
+        assert t.text("recent-action").contains("ai.tandem")
+        t.tap("toggle-tunnel")
+        t.answer("swift", 0, "ok")
+        t.tap("recent-action")
+        assert t.state().starting
+        t.tap("toggle-tunnel")
+        t.answer("swift", 0, "ok:2")
+        t.answer("swift", 0, "ok")
+        assert !t.waiting("swift") && !t.state().running && t.state().pending_service.is_empty()
+        let settings = std.bytes.Bytes.new()
+        vein.put_str(mut settings, "tandem.recent")
+        vein.put_str(mut settings, t.state().recent)
+        let next = vein.Probe.open<State, Msg>(initial_state(), env)
+        next.answer("setting.all", 0, settings.view_of())
+        assert next.state().recent == t.state().recent && !next.has("recent-action")
+    }
+}
+
 test "native tabs shell navigates all 4 tabs cleanly on iOS and Android" {
     for env in [IOS_PHONE, ANDROID_PHONE] {
         let t = open_logged_in_app(env)
@@ -849,6 +891,7 @@ test "vein.Probe end-to-end Remote Desktop workflow across iPhone, Android, and 
     if t.waiting("swift") { t.answer("swift", 0, "ok:rd-1") }
 
     assert t.state().rd.phase == .Connecting && !t.state().rd.video_active
+    assert t.state().recent.is_empty()
     let owner = t.state().rd.owner.clone()
     for event in ["state\tlive", "old\tvideo\t100\t100\th264", "$owner\tvideo\t0\t100\th264", "$owner\tvideo\t1600\t2560\th264"] {
         assert t.state().rd.phase == .Connecting
@@ -889,6 +932,14 @@ test "vein.Probe end-to-end Remote Desktop workflow across iPhone, Android, and 
     assert t.state().rd.viewport.width == 800 && t.state().rd.viewport.height == 1280
     t.tap("rd-close")
     assert !t.state().rd.open && t.shows("devices-card")
+    pick_tab(mut t, 0)
+    assert t.text("recent-action").contains("macbook")
+    t.tap("recent-action")
+    assert t.state().rd.phase == .Connecting && t.state().rd.peer_card == t.state().devices[0].card
+    t.tap("rd-close")
+    pick_tab(mut t, 3)
+    t.tap("account-logout-btn")
+    assert t.state().recent.is_empty() && !t.has("recent-action")
 
     let d = open_logged_in_app(DESKTOP_MAC)
     pick_tab(mut d, 1)
