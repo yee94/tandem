@@ -1,0 +1,260 @@
+namespace transport
+
+// Independent mouse/keyboard scheduling inside authenticated TDP2 INPUT frames.
+// Reliable events (clicks, keys, scroll, release) carry a gapless sequence on
+// the TDL1 header and embed their global event order in the payload. Pointer
+// moves carry the global order on the TDL1 header and embed the latest prior
+// reliable sequence as a barrier so stale moves never overwrite newer actions
+// and drag moves never fire ahead of a delayed button press.
+pub const INPUT_TAG_RELIABLE: u8 = 0x11
+pub const INPUT_TAG_MOVE: u8 = 0x12
+pub const INPUT_HEADER: u64 = 9
+pub const INPUT_MAX_PENDING: u64 = 128
+pub const INPUT_LAN_HISTORY: u64 = 128
+pub const INPUT_GAP_TIMEOUT_NS: u64 = 3_000_000_000
+
+pub fn input_supported(b: [u8]) -> bool {
+    if b.len == 0 || !screen_valid(false, b) { return false }
+    match b[0] {
+        11 | 12 | 13 | 15 => true
+        _ => false
+    }
+}
+
+pub fn input_is_move(b: [u8]) -> bool {
+    b.len == 12 && b[0] == 11 && b[1] == 0
+}
+
+pub fn input_is_release(b: [u8]) -> bool {
+    if b.len == 1 && b[0] == 15 { return true }
+    if b.len == 12 && b[0] == 11 && b[1] == 2 { return true }
+    if b.len == 5 && b[0] == 12 && b[1] == 0 { return true }
+    false
+}
+
+pub struct InputPacket {
+    pub seq: u64
+    pub payload: std.bytes.Bytes
+    pub reliable: bool
+    pub release: bool
+}
+
+pub struct InputFrame {
+    pub seq: u64
+    pub ref_seq: u64
+    pub reliable: bool
+    pub body: Vec<u8>
+}
+
+pub fn decode_input(seq: u64, b: [u8]) -> Option<InputFrame> {
+    if seq == 0 || b.len <= INPUT_HEADER || b.len > 64 { return .None }
+    let tag = b[0]
+    let ref_seq = std.bytes.load_u64_le(b, 1)
+    let raw = b[INPUT_HEADER..b.len]
+    if !input_supported(raw) { return .None }
+    let reliable = if tag == INPUT_TAG_RELIABLE {
+        if ref_seq == 0 || input_is_move(raw) { return .None }
+        true
+    } else if tag == INPUT_TAG_MOVE {
+        if !input_is_move(raw) { return .None }
+        false
+    } else { return .None }
+    let body = Vec.new<u8>()
+    body.push_bytes(raw)
+    .Some(InputFrame { seq, ref_seq, reliable, body: move body })
+}
+
+pub struct StoredInput {
+    pub seq: u64
+    pub payload: std.bytes.Bytes
+}
+
+pub struct InputSender {
+    pub rel_seq: u64 = 0
+    pub move_seq: u64 = 0
+    pub lan_ipv6: bool = false
+    pub lan_remote: str = ""
+    pub lan_history: Vec<StoredInput> = []
+}
+
+pub fn InputSender.prepare(mut s: InputSender, b: [u8]) -> Option<InputPacket> {
+    if !input_supported(b) { return .None }
+    s.move_seq += 1
+    let payload = std.bytes.Bytes.with_capacity(INPUT_HEADER + b.len)
+    if input_is_move(b) {
+        payload.push_byte(INPUT_TAG_MOVE)
+        payload.push_u64_le(s.rel_seq)
+        payload.push_bytes(b)
+        return .Some(InputPacket { seq: s.move_seq, payload: move payload, reliable: false, release: false })
+    }
+    s.rel_seq += 1
+    payload.push_byte(INPUT_TAG_RELIABLE)
+    payload.push_u64_le(s.move_seq)
+    payload.push_bytes(b)
+    .Some(InputPacket { seq: s.rel_seq, payload: move payload, reliable: true, release: input_is_release(b) })
+}
+
+pub fn InputSender.lan_changed(s: InputSender, ipv6: bool, remote: str) -> bool {
+    !s.lan_history.is_empty() && (s.lan_ipv6 != ipv6 || s.lan_remote != remote)
+}
+
+pub fn InputSender.record_lan(mut s: InputSender, seq: u64, payload: [u8], ipv6: bool, remote: str) {
+    if s.lan_history.len() >= INPUT_LAN_HISTORY {
+        let _ = s.lan_history.try_remove(0)
+    }
+    let copy = std.bytes.Bytes.with_capacity(payload.len)
+    copy.push_bytes(payload)
+    s.lan_ipv6 = ipv6
+    s.lan_remote = remote.clone()
+    s.lan_history.push(StoredInput { seq, payload: move copy })
+}
+
+pub fn InputSender.take_lan_history(mut s: InputSender) -> Vec<StoredInput> {
+    s.lan_ipv6 = false
+    s.lan_remote = ""
+    std.mem.replace(mut s.lan_history, [])
+}
+
+pub struct HeldInput {
+    pub seq: u64
+    pub move_seq: u64
+    pub body: Vec<u8>
+}
+
+pub struct PendingMove {
+    pub move_seq: u64
+    pub barrier: u64
+    pub since: u64
+    pub body: Vec<u8>
+}
+
+pub struct InputReceiver {
+    pub next_reliable: u64 = 1
+    pub last_move_seq: u64 = 0
+    pub pending: Vec<HeldInput> = []
+    pub gap_since: u64 = 0
+    pub pending_move: Option<PendingMove> = .None
+}
+
+priv fn InputReceiver.flush_move_before(mut r: InputReceiver, limit_move_seq: u64, mut out: Vec<Vec<u8>>) {
+    if r.pending_move is .Some(pm) {
+        if pm.barrier < r.next_reliable && (limit_move_seq == 0 || pm.move_seq < limit_move_seq) {
+            let .Some(taken) = std.mem.replace(mut r.pending_move, .None) else { return }
+            if taken.move_seq > r.last_move_seq {
+                r.last_move_seq = taken.move_seq
+                out.push(move taken.body)
+            }
+        }
+    }
+}
+
+priv fn InputReceiver.apply_reliable(mut r: InputReceiver, move_seq: u64, move body: Vec<u8>, mut out: Vec<Vec<u8>>) {
+    r.flush_move_before(move_seq, mut out)
+    r.next_reliable += 1
+    if move_seq > r.last_move_seq { r.last_move_seq = move_seq }
+    if r.pending_move is .Some(pm) && pm.move_seq <= r.last_move_seq {
+        r.pending_move = .None
+    }
+    out.push(move body)
+}
+
+priv fn InputReceiver.drain_ready(mut r: InputReceiver, now: u64, mut out: Vec<Vec<u8>>) {
+    let advanced = false
+    loop {
+        let found = r.pending.len()
+        for i in 0..r.pending.len() {
+            if r.pending[i].seq == r.next_reliable { found = i; break }
+        }
+        if found == r.pending.len() { break }
+        let .Ok(item) = try r.pending.swap_remove(found) else { break }
+        r.apply_reliable(item.move_seq, move item.body, mut out)
+        advanced = true
+    }
+    r.flush_move_before(0, mut out)
+    if r.pending.is_empty() {
+        r.gap_since = 0
+    } else if advanced {
+        r.gap_since = now
+    }
+}
+
+priv fn InputReceiver.recover_gap(mut r: InputReceiver, now: u64, mut out: Vec<Vec<u8>>) {
+    if r.pending.is_empty() || r.gap_since == 0 || now < r.gap_since + INPUT_GAP_TIMEOUT_NS { return }
+    let lowest = r.pending[0].seq
+    for item in r.pending {
+        if item.seq < lowest { lowest = item.seq }
+    }
+    r.next_reliable = lowest
+    out.push([15])
+    r.drain_ready(now, mut out)
+}
+
+// A lost release may be the very last event. Recovery cannot rely on the
+// next keystroke to run the timeout.
+pub fn InputReceiver.expire(mut r: InputReceiver, now: u64) -> Vec<Vec<u8>> {
+    let out = Vec.new<Vec<u8>>()
+    r.recover_gap(now,mut out)
+    r.recover_move(now,mut out)
+    move out
+}
+
+priv fn InputReceiver.recover_move(mut r: InputReceiver, now: u64, mut out: Vec<Vec<u8>>) {
+    if !r.pending.is_empty() { return }
+    if r.pending_move is .Some(pm) && now >= pm.since + INPUT_GAP_TIMEOUT_NS {
+        let .Some(taken) = std.mem.replace(mut r.pending_move, .None) else { return }
+        if taken.move_seq > r.last_move_seq {
+            out.push([15])
+            r.next_reliable = taken.barrier+1
+            r.last_move_seq = taken.move_seq
+            out.push(move taken.body)
+        }
+    }
+}
+
+pub fn InputReceiver.push(mut r: InputReceiver, seq: u64, b: [u8], now: u64) -> Option<Vec<Vec<u8>>> {
+    let .Some(frame) = decode_input(seq, b) else { return .None }
+    let out = Vec.new<Vec<u8>>()
+    if !frame.reliable {
+        let move_seq = frame.seq
+        let barrier = frame.ref_seq
+        if move_seq > r.last_move_seq {
+            if barrier < r.next_reliable {
+                r.last_move_seq = move_seq
+                if r.pending_move is .Some(pm) && pm.move_seq <= move_seq {
+                    r.pending_move = .None
+                }
+                out.push(move frame.body)
+            } else if barrier < r.next_reliable + INPUT_MAX_PENDING {
+                let keep_since = if r.pending_move is .Some(pm) && pm.barrier == barrier { pm.since } else { now }
+                let replace = if r.pending_move is .Some(pm) { move_seq > pm.move_seq } else { true }
+                if replace {
+                    r.pending_move = .Some(PendingMove { move_seq, barrier, since: keep_since, body: move frame.body })
+                }
+            }
+        }
+        r.recover_gap(now, mut out)
+        r.recover_move(now, mut out)
+        return .Some(move out)
+    }
+
+    let rel_seq = frame.seq
+    let move_seq = frame.ref_seq
+    if rel_seq < r.next_reliable || rel_seq >= r.next_reliable + INPUT_MAX_PENDING {
+        r.recover_gap(now, mut out)
+        return .Some(move out)
+    }
+    if rel_seq == r.next_reliable {
+        r.apply_reliable(move_seq, move frame.body, mut out)
+        r.drain_ready(now, mut out)
+        return .Some(move out)
+    }
+    let duplicate = for item in r.pending {
+        if item.seq == rel_seq { break true }
+    } else { false }
+    if !duplicate {
+        if r.gap_since == 0 { r.gap_since = now }
+        r.pending.push(HeldInput { seq: rel_seq, move_seq, body: move frame.body })
+    }
+    r.recover_gap(now, mut out)
+    .Some(move out)
+}

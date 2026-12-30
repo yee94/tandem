@@ -1,0 +1,248 @@
+namespace transport
+
+priv fn test_move(x: u32, y: u32) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.with_capacity(12)
+    b.push_bytes([11, 0, 0, 0])
+    b.push_u32_le(x)
+    b.push_u32_le(y)
+    move b
+}
+
+priv fn test_button(action: u8, button: u8, x: u32, y: u32) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.with_capacity(12)
+    b.push_bytes([11, action, button, 0])
+    b.push_u32_le(x)
+    b.push_u32_le(y)
+    move b
+}
+
+priv fn test_key(down: u8, code: u8, mods: u8, repeat: u8) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.with_capacity(5)
+    b.push_bytes([12, down, code, mods, repeat])
+    move b
+}
+
+priv fn test_scroll(dx: u8, dy: u8, x: u32, y: u32) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.with_capacity(12)
+    b.push_bytes([13, 0, dx, dy])
+    b.push_u32_le(x)
+    b.push_u32_le(y)
+    move b
+}
+
+test "input lane classifies 11/12/13/15 accurately and rejects unsupported or malformed payloads" {
+    let s = InputSender {}
+    let mv = test_move(100, 200)
+    let down = test_button(1, 0, 100, 200)
+    let up = test_button(2, 0, 100, 200)
+    let kdown = test_key(1, 12, 8, 0)
+    let kup = test_key(0, 12, 8, 0)
+    let scr = test_scroll(0, 250, 300, 400)
+    let rel: Vec<u8> = [15]
+
+    assert input_supported(mv) && input_is_move(mv) && !input_is_release(mv)
+    assert input_supported(down) && !input_is_move(down) && !input_is_release(down)
+    assert input_supported(up) && !input_is_move(up) && input_is_release(up)
+    assert input_supported(kdown) && !input_is_move(kdown) && !input_is_release(kdown)
+    assert input_supported(kup) && !input_is_move(kup) && input_is_release(kup)
+    assert input_supported(scr) && !input_is_move(scr) && !input_is_release(scr)
+    assert input_supported(rel) && !input_is_move(rel) && input_is_release(rel)
+
+    // Non-input screen messages and invalid bounds must be rejected.
+    assert !input_supported([])
+    assert !input_supported([10, 0, 1, 0, 1, 0, 0, 0, 1, 0, 0, 0])
+    assert !input_supported("\x0ehello")
+    assert !input_supported([16])
+    assert !input_supported([17])
+    assert !input_supported([19])
+    assert !input_supported([11, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0])
+    assert !input_supported([12, 1, 128, 0, 0])
+    assert s.prepare([17]).is_none()
+
+    let .Some(p_mv) = s.prepare(mv) else { assert false; return }
+    let .Some(p_dn) = s.prepare(down) else { assert false; return }
+    let .Some(p_up) = s.prepare(up) else { assert false; return }
+    let .Some(p_kd) = s.prepare(kdown) else { assert false; return }
+    let .Some(p_ku) = s.prepare(kup) else { assert false; return }
+    let .Some(p_sc) = s.prepare(scr) else { assert false; return }
+    let .Some(p_rl) = s.prepare(rel) else { assert false; return }
+
+    assert !p_mv.reliable && !p_mv.release && p_mv.seq == 1
+    assert p_dn.reliable && !p_dn.release && p_dn.seq == 1
+    assert p_up.reliable && p_up.release && p_up.seq == 2
+    assert p_kd.reliable && !p_kd.release && p_kd.seq == 3
+    assert p_ku.reliable && p_ku.release && p_ku.seq == 4
+    assert p_sc.reliable && !p_sc.release && p_sc.seq == 5
+    assert p_rl.reliable && p_rl.release && p_rl.seq == 6
+
+    for payload in [p_mv.payload.view_of(), p_dn.payload.view_of(), p_up.payload.view_of(), p_kd.payload.view_of(), p_ku.payload.view_of(), p_sc.payload.view_of(), p_rl.payload.view_of()] {
+        assert valid(encode(INPUT, 0, payload))
+    }
+
+    // Decoder rejects zero seq, bad tag, mismatched tag/body, zero reliable ref_seq, and bad sizes.
+    assert decode_input(0, p_mv.payload).is_none()
+    assert decode_input(0, p_dn.payload).is_none()
+    assert decode_input(1, [INPUT_TAG_RELIABLE, 1, 0, 0, 0, 0, 0, 0, 0]).is_none()
+    let bad_tag = Vec.new<u8>()
+    bad_tag.push_bytes(p_dn.payload)
+    bad_tag[0] = 0x54
+    assert decode_input(p_dn.seq, bad_tag).is_none()
+
+    let wrong_move_tag = Vec.new<u8>()
+    wrong_move_tag.push_bytes(p_mv.payload)
+    wrong_move_tag[0] = INPUT_TAG_RELIABLE
+    assert decode_input(1, wrong_move_tag).is_none()
+
+    let wrong_rel_tag = Vec.new<u8>()
+    wrong_rel_tag.push_bytes(p_dn.payload)
+    wrong_rel_tag[0] = INPUT_TAG_MOVE
+    assert decode_input(1, wrong_rel_tag).is_none()
+
+    let zero_ref = Vec.new<u8>()
+    zero_ref.push_bytes(p_dn.payload)
+    for i in 1..9u64 { zero_ref[i] = 0 }
+    assert decode_input(1, zero_ref).is_none()
+}
+
+test "UDP moves keep only latest and stale moves never pull back newer clicks" {
+    let s = InputSender {}
+    let r = InputReceiver {}
+    let .Some(m1) = s.prepare(test_move(10, 10)) else { assert false; return }
+    let .Some(m2) = s.prepare(test_move(20, 20)) else { assert false; return }
+    let .Some(m3) = s.prepare(test_move(30, 30)) else { assert false; return }
+    let .Some(dn) = s.prepare(test_button(1, 0, 40, 40)) else { assert false; return }
+    let .Some(m4) = s.prepare(test_move(50, 50)) else { assert false; return }
+    let .Some(up) = s.prepare(test_button(2, 0, 50, 50)) else { assert false; return }
+
+    // m3 arrives first; stale m1 and m2 are dropped.
+    let .Some(o1) = r.push(m3.seq, m3.payload, 100) else { assert false; return }
+    assert o1.len() == 1 && std.bytes.load_u32_le(o1[0], 4) == 30
+    let .Some(o2) = r.push(m1.seq, m1.payload, 110) else { assert false; return }
+    assert o2.is_empty()
+    let .Some(o3) = r.push(m2.seq, m2.payload, 120) else { assert false; return }
+    assert o3.is_empty()
+
+    // Apply click down, move, and release; then replay an older move before the click.
+    let .Some(o4) = r.push(dn.seq, dn.payload, 130) else { assert false; return }
+    assert o4.len() == 1 && o4[0][0] == 11 && o4[0][1] == 1
+    let .Some(o5) = r.push(m4.seq, m4.payload, 140) else { assert false; return }
+    assert o5.len() == 1 && std.bytes.load_u32_le(o5[0], 4) == 50
+    let .Some(o6) = r.push(up.seq, up.payload, 150) else { assert false; return }
+    assert o6.len() == 1 && o6[0][0] == 11 && o6[0][1] == 2
+
+    let .Some(o7) = r.push(m3.seq, m3.payload, 160) else { assert false; return }
+    assert o7.is_empty()
+    let .Some(o8) = r.push(m4.seq, m4.payload, 170) else { assert false; return }
+    assert o8.is_empty()
+}
+
+test "reliable inputs deduplicate dual-path copies and reorder without premature releases" {
+    let s = InputSender {}
+    let r = InputReceiver {}
+    let .Some(r1) = s.prepare(test_key(1, 56, 2, 0)) else { assert false; return }
+    let .Some(r2) = s.prepare(test_key(1, 0, 2, 0)) else { assert false; return }
+    let .Some(r3) = s.prepare(test_key(0, 0, 2, 0)) else { assert false; return }
+    let .Some(r4) = s.prepare(test_key(0, 56, 0, 0)) else { assert false; return }
+    let .Some(r5) = s.prepare(test_scroll(0, 10, 100, 100)) else { assert false; return }
+    let .Some(r6) = s.prepare([15]) else { assert false; return }
+
+    // Simulate UDP dropping r1 while r3, duplicate r3, r4, r2 arrive early.
+    let .Some(a1) = r.push(r3.seq, r3.payload, 1000) else { assert false; return }
+    let .Some(a2) = r.push(r3.seq, r3.payload, 1001) else { assert false; return }
+    let .Some(a3) = r.push(r4.seq, r4.payload, 1002) else { assert false; return }
+    let .Some(a4) = r.push(r2.seq, r2.payload, 1003) else { assert false; return }
+    assert a1.is_empty() && a2.is_empty() && a3.is_empty() && a4.is_empty()
+    assert r.pending.len() == 3
+
+    // Relay backup delivers r1; all four release in exact original order.
+    let .Some(a5) = r.push(r1.seq, r1.payload, 1020) else { assert false; return }
+    assert a5.len() == 4
+    assert a5[0][1] == 1 && a5[0][2] == 56
+    assert a5[1][1] == 1 && a5[1][2] == 0
+    assert a5[2][1] == 0 && a5[2][2] == 0
+    assert a5[3][1] == 0 && a5[3][2] == 56
+    assert r.pending.is_empty() && r.next_reliable == 5
+
+    // Relay backup copies of r2/r3/r4 arrive later and are dropped.
+    for dup in [r2, r3, r4] {
+        let .Some(d) = r.push(dup.seq, dup.payload, 1030) else { assert false; return }
+        assert d.is_empty()
+    }
+
+    // Scroll and release each execute exactly once even with duplicate copies.
+    let .Some(a6) = r.push(r5.seq, r5.payload, 1040) else { assert false; return }
+    let .Some(a7) = r.push(r5.seq, r5.payload, 1041) else { assert false; return }
+    let .Some(a8) = r.push(r6.seq, r6.payload, 1050) else { assert false; return }
+    let .Some(a9) = r.push(r6.seq, r6.payload, 1051) else { assert false; return }
+    assert a6.len() == 1 && a6[0][0] == 13 && a7.is_empty()
+    assert a8.len() == 1 && a8[0][0] == 15 && a9.is_empty()
+}
+
+test "drag moves wait for a delayed press and keep only the latest coordinate before release" {
+    let s = InputSender {}
+    let r = InputReceiver {}
+    let .Some(down) = s.prepare(test_button(1, 0, 100, 100)) else { assert false; return }
+    let .Some(drag1) = s.prepare(test_move(120, 120)) else { assert false; return }
+    let .Some(drag2) = s.prepare(test_move(150, 150)) else { assert false; return }
+    let .Some(drag3) = s.prepare(test_move(200, 200)) else { assert false; return }
+    let .Some(up) = s.prepare(test_button(2, 0, 200, 200)) else { assert false; return }
+
+    // Drag moves and release arrive via UDP before the relay delivers down.
+    let .Some(o1) = r.push(drag1.seq, drag1.payload, 2000) else { assert false; return }
+    let .Some(o2) = r.push(drag3.seq, drag3.payload, 2005) else { assert false; return }
+    let .Some(o3) = r.push(drag2.seq, drag2.payload, 2006) else { assert false; return }
+    let .Some(o4) = r.push(up.seq, up.payload, 2010) else { assert false; return }
+    assert o1.is_empty() && o2.is_empty() && o3.is_empty() && o4.is_empty()
+
+    // Down arrives: output must be [Down, Drag3(latest), Up].
+    let .Some(o5) = r.push(down.seq, down.payload, 2030) else { assert false; return }
+    assert o5.len() == 3
+    assert o5[0][0] == 11 && o5[0][1] == 1 && std.bytes.load_u32_le(o5[0], 4) == 100
+    assert o5[1][0] == 11 && o5[1][1] == 0 && std.bytes.load_u32_le(o5[1], 4) == 200
+    assert o5[2][0] == 11 && o5[2][1] == 2 && std.bytes.load_u32_le(o5[2], 4) == 200
+    assert r.pending.is_empty() && r.pending_move.is_none()
+}
+
+test "out-of-window sequences are ignored and bounded LAN history tracks route changes" {
+    let s = InputSender {}
+    let r = InputReceiver {}
+
+    // Malicious far-future sequence cannot poison next_reliable or allocate unbounded memory.
+    let .Some(p1) = s.prepare(test_key(1, 10, 0, 0)) else { assert false; return }
+    let .Some(far) = r.push(1 + INPUT_MAX_PENDING, p1.payload, 100) else { assert false; return }
+    assert far.is_empty() && r.pending.is_empty() && r.next_reliable == 1
+
+    // LAN history bounds to INPUT_LAN_HISTORY and detects IPv6->IPv4 switches.
+    for i in 0..(INPUT_LAN_HISTORY + 10) {
+        let .Some(p) = s.prepare(test_key(1, (i % 120).to_u8(), 0, 0)) else { assert false; return }
+        s.record_lan(p.seq, p.payload, true, "[fd00::1]:9000")
+    }
+    assert s.lan_history.len() == INPUT_LAN_HISTORY
+    assert s.lan_history[0].seq == 12
+    assert s.lan_changed(false, "192.168.1.2:9000")
+    assert !s.lan_changed(true, "[fd00::1]:9000")
+    let drained = s.take_lan_history()
+    assert drained.len() == INPUT_LAN_HISTORY && s.lan_history.is_empty()
+}
+
+test "unrecoverable gap recovers after timeout so releases never stay deadlocked" {
+    let s = InputSender {}
+    let r = InputReceiver {}
+    let .Some(_lost) = s.prepare(test_key(1, 1, 0, 0)) else { assert false; return }
+    let .Some(up) = s.prepare(test_key(0, 1, 0, 0)) else { assert false; return }
+    let .Some(after) = s.prepare([15]) else { assert false; return }
+
+    let .Some(o1) = r.push(up.seq, up.payload, 1_000_000_000) else { assert false; return }
+    assert o1.is_empty() && r.pending.len() == 1
+
+    // Before timeout, strict ordering holds.
+    let .Some(o2) = r.push(after.seq, after.payload, 1_000_000_000 + INPUT_GAP_TIMEOUT_NS - 1) else { assert false; return }
+    assert o2.is_empty() && r.pending.len() == 2
+
+    // At timeout, receiver advances over the lost sequence and delivers queued releases in order.
+    let o3 = r.expire(1_000_000_000 + INPUT_GAP_TIMEOUT_NS)
+    assert o3.len() == 3 && o3[0][0] == 15
+    assert o3[1][0] == 12 && o3[1][1] == 0
+    assert o3[2][0] == 15
+    assert r.pending.is_empty() && r.next_reliable == 4
+}

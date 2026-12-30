@@ -1,0 +1,90 @@
+namespace transport
+
+test "extension records have bounded payloads, no stream ID and strict directions" {
+    assert valid(encode(SCREEN_CAPS,0,[1])) && !valid(encode(SCREEN_CAPS,0,[2]))
+    assert valid(encode(FEEDBACK,0,[3,1])) && !valid(encode(FEEDBACK,0,[4,1]))
+    assert valid(encode(INPUT,0,[15])) && !valid(encode(INPUT,1,[15]))
+    assert !valid(encode(MEDIA,0,Vec.filled<u8>(UDP_BODY+1,0)))
+    let patch: Vec<u8> = [25,0,0,0,0,10,0,20,0,255,216,255,217]
+    assert screen_valid(true,patch) && !screen_valid(false,patch)
+    patch[2] = 16
+    assert !screen_valid(true,patch)
+}
+
+priv fn test_picture(seq: u8, size: u64, key: bool) -> Vec<u8> {
+    let b = Vec.filled<u8>(size,0)
+    let head: Vec<u8> = [2,84,82,1,1,0,1,5,0,2,208,0,0,0,seq,0,0,0,0,0,1,103]
+    for i in 0..head.len() { b[i] = head[i] }
+    if key { b[5] = 1 }
+    for i in head.len()..size { b[i] = (i%251).to_u8() }
+    move b
+}
+
+test "striped parity recovers burst losses, missing tail and duplicate shards in reverse order" {
+    for size in [22u64,SHARD,SHARD+1,SHARD*17+59,SCREEN_MAX] {
+        let data = test_picture(7,size,true)
+        let count = shard_count(size)
+        for level in [1u8,2u8,3u8] {
+            let groups = parity_count(count,level)
+            let q = MediaQueue {}
+            for j in 0..count+groups {
+                let i = count+groups-1-j
+                if i >= count-groups && i < count { continue }
+                let shard = video_shard(data,i,level)
+                assert shard.len()+HEADER+56 <= 1200
+                q.push(7,shard,100)
+                q.push(7,shard,101)
+            }
+            let .Some(frame) = q.take(0,102) else { assert false; return }
+            assert std.bytes.eq(frame,data) && q.feedback && !q.lost
+            q.push(7,video_shard(data,0,level),103)
+            assert q.take(7,104).is_none()
+        }
+    }
+}
+
+test "media waits for reordered deltas, expires incomplete frames and resumes on a key" {
+    let q = MediaQueue {}
+    q.push(3,video_shard(test_picture(3,23,false),0,0),1)
+    assert q.take(1,2).is_none()
+    q.push(2,video_shard(test_picture(2,23,false),0,0),3)
+    assert q.take(1,4).is_some() && q.take(2,5).is_some()
+    q.push(4,video_shard(test_picture(4,3000,false),0,1),6)
+    assert q.take(3,80000006).is_none() && q.lost && q.level == 2
+    q.push(5,video_shard(test_picture(5,23,false),0,0),80000007)
+    q.push(6,video_shard(test_picture(6,23,true),0,0),80000008)
+    let .Some(frame) = q.take(3,80000009) else { assert false; return }
+    assert video_sequence(frame) == 6
+}
+
+test "clean media backs off parity and mismatched frame ids never reach the decoder" {
+    let q = MediaQueue {}
+    for i in 1u64..121u64 {
+        q.push(i,video_shard(test_picture(i.to_u8(),23,false),0,1),i)
+        assert q.take(i-1,i).is_some()
+    }
+    assert q.level == 0 && q.feedback
+    q.push(121,video_shard(test_picture(122,23,true),0,1),122)
+    assert q.take(120,123).is_none() && q.lost
+    q.push(122,[255,255,255,255,0,0,0,0,1,0],124)
+    assert q.take(120,125).is_none()
+}
+
+test "two losses in the same stripe cannot produce a corrupt delta, late repairs stay retired" {
+    let q = MediaQueue {}
+    let data = test_picture(11,SHARD*16, false)
+    for i in 0..18u64 {
+        if i != 0 && i != 2 { q.push(11,video_shard(data,i,2),1) }
+    }
+    assert q.take(10,80_000_001).is_none() && q.lost
+    q.push(11,video_shard(data,2,2),80_000_002)
+    assert q.take(10,80_000_003).is_none()
+    for seq in 12u64..20u64 {
+        let next = test_picture(seq.to_u8(),SHARD+2,false)
+        q.push(seq,video_shard(next,0,0),90_000_000)
+    }
+    let key = test_picture(20,200,true)
+    q.push(20,video_shard(key,0,0),90_000_001)
+    let .Some(frame) = q.take(10,90_000_002) else { assert false; return }
+    assert std.bytes.eq(frame,key)
+}

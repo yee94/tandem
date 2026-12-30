@@ -1,0 +1,121 @@
+namespace tandem
+
+// Drain a bounded burst per wakeup. Stop at the first ordinary datagram so
+// the multiplexer still sends the correct cumulative ACK for reliable DATA.
+priv fn receive_media_batch(mut s: ScreenSession, mut l: Link, fd: std.os.Fd, udp: Option<std.os.Fd>, mut buf: std.bytes.Bytes) -> Option<std.sys.SocketAddr> needs { Screen, Sodium, std.sys.Net, std.sys.Poll, std.sys.Stdio } fails { std.sys.IoError } {
+    for _ in 0..32u64 {
+        let ack = receive_packet(mut l,fd,udp,true,mut buf) ?? .None
+        if l.realtime_size == 0 || l.plain[4] != transport.MEDIA { return ack }
+        screen_realtime(mut s,l.realtime_seq,l.plain[0..l.realtime_size])?
+        l.measure.down += l.realtime_size-9
+        l.realtime_size = 0
+        let count = transport.shard_count(std.bytes.load_u32_le(l.plain,9).to_u64())
+        if std.bytes.load_u32_le(l.plain,13).to_u64()+1 == count+transport.parity_count(count,l.plain[17]) { break }
+    }
+    .None
+}
+
+// Advertise in the last reserved H.264 byte or a JPEG APP15 after TDR/TDC
+// marker. Legacy viewers never answer, so they only receive ordered DATA.
+priv fn screen_offer(mut s: ScreenSession) {
+    if s.out[0] == 2 {
+        s.offered = if std.os.macos() { 3 } else { 1 }
+        s.out[16] = 0xa0 | s.offered
+    } else if std.os.macos() && s.out[0] == 1 && s.size >= 19 && s.size+8 <= 524289 && std.bytes.eq(s.out[15..19],"TDC\x01") {
+        for i in 0..s.size-19 { s.out[s.size+7-i] = s.out[s.size-1-i] }
+        let tag: Vec<u8> = [255,239,0,6,84,68,77,3]
+        for i in 0..8u64 { s.out[19+i] = tag[i] }
+        s.size += 8
+        s.offered = 3
+    }
+}
+
+priv fn screen_realtime(mut s: ScreenSession, seq: u64, packet: [u8]) needs { Screen } fails { std.sys.IoError } {
+    let b = packet[9..packet.len]
+    if packet[4] == transport.SCREEN_CAPS {
+        if s.viewer {
+            // LAN input can race the capability answer on the relay socket.
+            if s.caps == b[0] { s.confirmed = true }
+            return
+        }
+        if s.offered == 0 || s.caps != 0 || (s.offered & b[0]) != b[0] { return }
+        s.caps = b[0]
+        if std.os.macos() && s.caps == 3 && Screen.apply([24]) != 1 { fail refused() }
+        return
+    }
+    if s.caps == 0 { return }
+    if s.viewer {
+        if !s.jpeg && packet[4] == transport.MEDIA && seq > s.decoder.sequence { s.media.push(seq,b,std.perf.now_ns()) }
+    } else if packet[4] == transport.INPUT {
+        if std.os.macos() || std.os.windows() { receive_input(mut s.input,seq,b)? }
+    } else if packet[4] == transport.FEEDBACK && seq > s.report {
+        s.report = seq
+        s.level = b[0]
+        s.unconfirmed = 0
+        if b[1] == 1 {
+            // Repeated unrepaired losses need a reliable recovery frame.
+            let now = std.perf.now_ns()
+            if s.last_request != 0 && now < s.last_request+1_000_000_000 { s.resume_udp = now+3_000_000_000 }
+            s.last_request = now
+            if (std.os.macos() || std.os.windows()) && Screen.apply([17]) != 1 { fail refused() }
+        }
+    }
+}
+
+priv fn screen_playout(mut s: ScreenSession, mut l: Link, fd: std.os.Fd) needs { Screen, Sodium, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    if s.caps == 0 && s.offered != 0 {
+        s.caps = s.offered
+        control(mut l,fd,transport.SCREEN_CAPS,[s.caps])?
+    }
+    if s.caps == 0 { return }
+    let now = std.perf.now_ns()
+    loop {
+        let .Some(frame) = s.media.take(s.decoder.sequence,now) else { break }
+        let key = (frame[5]&1) != 0
+        match s.decoder.receive(transport.video_sequence(frame),key) {
+            .Show => {
+                if (std.os.macos() || std.os.windows()) && Screen.apply(frame) != 1 { fail refused() }
+                if key { s.media.lost = false }
+                if now >= s.last_feedback+500_000_000 { s.media.feedback = true }
+            }
+            .RequestKey => { s.media.lost = true }
+            .Skip => {}
+        }
+    }
+    let request = s.media.lost && now >= s.last_request+250_000_000
+    if request || s.media.feedback {
+        s.report += 1
+        let feedback: Vec<u8> = [s.media.level,if request { 1u8 } else { 0u8 }]
+        let n = pack(mut l,transport.FEEDBACK,0,s.report,feedback)?
+        write_all(fd,l.wire[0..n],now+HELLO_LIMIT)?
+        if request { s.last_request = now }
+        s.last_feedback = now
+        s.media.feedback = false
+    }
+}
+
+priv fn send_video_shard(mut s: ScreenSession, mut l: Link, sock: std.os.Fd, addr: std.sys.SocketAddr) -> bool needs { Sodium, std.sys.Net } fails { std.sys.IoError } {
+    if s.shard == 0 {
+        let now = std.perf.now_ns()
+        // Small path probes can still succeed on a black-holed media MTU.
+        if s.unconfirmed != 0 && now >= s.unconfirmed+1_500_000_000 {
+            s.resume_udp = now+3_000_000_000
+            s.unconfirmed = 0
+            return false
+        }
+        if s.unconfirmed == 0 { s.unconfirmed = now }
+        s.frame_level = s.level
+    }
+    let data = s.out[0..s.size]
+    let body = transport.video_shard(data,s.shard,s.frame_level)
+    let n = pack(mut l,transport.MEDIA,0,transport.video_sequence(data),body)?
+    if (std.sys.Net.send_to(sock,addr,l.wire[0..n]) ?? 0) != n { return false }
+    l.measure.up += body.len()
+    s.shard += 1
+    let count = transport.shard_count(s.size)
+    if s.shard == count+transport.parity_count(count,s.frame_level) {
+        s.shard = 0
+        s.offset = s.size
+    }
+    true
+}

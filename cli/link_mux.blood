@@ -206,24 +206,28 @@ priv fn pump_link(fd: std.os.Fd, server: std.sys.SocketAddr, listener: std.os.Fd
             if l.lan_active { close_at(mut lan,0) }
             if !l.window.pending.is_empty() { fallback(mut l,fd)? }
             l.lan_active = true
+            l.media_path = MediaPath {}
             lan_screen = ScreenReader {}
             l.ipv6 = next_ipv6
             l.direct = .None
             while listeners.len_linear() > 0 { close_at(mut listeners,0) }
             std.sys.Stdio.write_out(if l.ipv6 { "ipv6\n" } else { "lan\n" })?
         }
-        if !l.lan_active && !udp_started && s.udp_enabled && now >= start+350000000 {
+        let media_udp = l.lan_active && screen.caps != 0 && s.udp_enabled
+        if !udp_started && s.udp_enabled && (media_udp || (!l.lan_active && now >= start+350000000)) {
             udp_started = true
+            l.dual = (server is .V6 { .. }) || (media_udp && l.ipv6)
             let wildcard: std.sys.SocketAddr = if l.dual { .V6 { ip: std.sys.Ipv6Addr { hi: 0, lo: 0 }, port: 0 } } else { .V4 { ip: std.sys.Ipv4Addr { addr: 0 }, port: 0 } }
             let attempt: std.Result<std.os.Fd,std.sys.IoError> = try udp_socket(wildcard)
             if move attempt is .Ok(sock) {
                 let old = std.mem.replace(mut udp, .Some(move sock))
                 if move old is .Some(previous) { std.sys.Net.close_quiet(move previous) }
-                if udp is .Some(bound) {
-                    let addresses = offer(bound,server)?
-                    control(mut l,fd,transport.ADDRESSES,addresses)?
-                }
             }
+        }
+        if !l.lan_active && udp is .Some(bound) && !l.wan_offered {
+            l.wan_offered = true
+            let addresses = offer(bound,server)?
+            control(mut l,fd,transport.ADDRESSES,addresses)?
         }
         if !l.lan_active && udp is .Some(sock) && now >= l.tick+1000000000 { probes(mut l, sock, now)? }
         if l.measure.route != link_route(l) || now >= l.started+1000000000 || l.services.len() >= 128 { flush_link(mut l, queue, server, now) }
@@ -240,6 +244,7 @@ priv fn pump_link(fd: std.os.Fd, server: std.sys.SocketAddr, listener: std.os.Fd
             } else { std.sys.Stdio.write_out("connected\n")? }
         }
         if ready && s.screen != 0 {
+            if media_udp && udp is .Some(sock) { probe_media(mut l,fd,sock,now)? }
             if !screen_tick(mut screen, mut l, fd, udp, lan)? { return }
         }
         let using_lan = l.lan_active
@@ -260,7 +265,7 @@ priv fn pump_link(fd: std.os.Fd, server: std.sys.SocketAddr, listener: std.os.Fd
             }
         }
         events.clear()
-        let _ = std.sys.Poll.wait(mut poll, mut events, .Some(if s.screen != 0 { 6000000 } else if l.window.pending.is_empty() { 150000000 } else { 20000000 }))?
+        let _ = std.sys.Poll.wait(mut poll, mut events, .Some(if screen.shard != 0 { 1000000 } else if s.screen != 0 { 6000000 } else if l.window.pending.is_empty() { 150000000 } else { 20000000 }))?
         for event in events {
             let token = event.token.raw
             if token == 3 { return }
@@ -273,6 +278,7 @@ priv fn pump_link(fd: std.os.Fd, server: std.sys.SocketAddr, listener: std.os.Fd
                 continue
             }
             if token <= 2 || token == 70 {
+                l.realtime_size = 0
                 let ack: Option<std.sys.SocketAddr> = if token == 70 {
                     if !l.lan_active { continue }
                     if s.screen != 0 {
@@ -287,7 +293,19 @@ priv fn pump_link(fd: std.os.Fd, server: std.sys.SocketAddr, listener: std.os.Fd
                 } else if token == 1 && s.screen != 0 {
                     if !receive_screen_record(mut relay_screen,mut l,fd,udp)? { continue }
                     .None
-                } else if token == 1 { receive_packet(mut l, fd, udp, false, mut buf)? } else { receive_packet(mut l, fd, udp, true, mut buf) ?? .None }
+                } else if token == 1 { receive_packet(mut l, fd, udp, false, mut buf)? }
+                else if screen.viewer && screen.caps != 0 { receive_media_batch(mut screen,mut l,fd,udp,mut buf)? }
+                else { receive_packet(mut l, fd, udp, true, mut buf) ?? .None }
+                if l.realtime_size != 0 {
+                    if s.screen == 0 || !screen.started { fail refused() }
+                    if l.plain[4] == transport.MEDIA_ADDR {
+                        if s.udp_enabled && screen.caps != 0 && l.lan_active { learn_media(mut l) }
+                        continue
+                    }
+                    screen_realtime(mut screen,l.realtime_seq,l.plain[0..l.realtime_size])?
+                    l.measure.down += l.realtime_size-9
+                    continue
+                }
                 if token == 1 && l.plain[4] == transport.PLATFORM {
                     if s.sending || s.service != "host-v1" || s.screen != 0 { fail refused() }
                     control(mut l,fd,transport.PLATFORM,[local_platform()])?

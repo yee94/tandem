@@ -23,6 +23,13 @@
 static const size_t TANDEM_RD_MAX_JPEG_BYTES = 512 * 1024;
 static const size_t TANDEM_RD_MAX_VIDEO_FRAME_BYTES = 1024 * 1024;
 static const NSTimeInterval TANDEM_RD_KEEPALIVE_SECONDS = 8.0;
+static const NSTimeInterval TANDEM_RD_STATIC_REFINE_DELAY = 0.30;
+static const NSTimeInterval TANDEM_RD_STATIC_REFINE_CONGESTED_DELAY = 0.50;
+static const NSTimeInterval TANDEM_RD_JPEG_ACK_TIMEOUT = 4.0;
+
+static const uintptr_t TANDEM_VT_TAG_NORMAL = 0;
+static const uintptr_t TANDEM_VT_TAG_STATIC_REFINE = 1;
+static const uintptr_t TANDEM_VT_TAG_KEEPALIVE = 2;
 
 static const uint8_t TANDEM_RD_CODEC_H264 = 0x01;
 static const uint8_t TANDEM_RD_CODEC_JPEG = 0x03;
@@ -522,6 +529,15 @@ typedef void (*TandemRdReadyCb)(
     uint8_t virtual_display
 );
 typedef void (*TandemRdFrameCb)(void *user_data, const uint8_t *bytes, size_t len);
+typedef void (*TandemRdRectCb)(
+    void *user_data,
+    uint16_t x,
+    uint16_t y,
+    uint16_t w,
+    uint16_t h,
+    const uint8_t *bytes,
+    size_t len
+);
 typedef void (*TandemRdVideoCb)(void *user_data, const uint8_t *bytes, size_t len);
 typedef void (*TandemRdEndedCb)(void *user_data, const char *code);
 
@@ -672,6 +688,7 @@ API_AVAILABLE(macos(12.3))
     void *_userData;
     TandemRdReadyCb _readyCb;
     TandemRdFrameCb _frameCb;
+    TandemRdRectCb _rectCb;
     TandemRdVideoCb _videoCb;
     TandemRdEndedCb _endedCb;
 
@@ -680,6 +697,7 @@ API_AVAILABLE(macos(12.3))
     dispatch_queue_t _inputQueue;
     dispatch_queue_t _virtualDisplayQueue;
     dispatch_source_t _keepaliveTimer;
+    dispatch_source_t _staticRefineTimer;
 
     NSLock *_stateLock;
     NSLock *_callbackLock;
@@ -734,6 +752,12 @@ API_AVAILABLE(macos(12.3))
     BOOL _forceNextKeyframe;
     BOOL _needsVideoSync;
     NSTimeInterval _lastVideoTime;
+    BOOL _staticRefinePending;
+    BOOL _hadRecoveryBlur;
+    uint64_t _contentSeq;
+    uint64_t _refineContentSeq;
+    uint8_t _refineQpBackoff;
+    int _staticRefineRetries;
 
     // Bounded single-frame cache for exact duplicate skip & silent-screen keepalive (v1 JPEG).
     NSData *_lastSentJpeg;
@@ -741,6 +765,16 @@ API_AVAILABLE(macos(12.3))
     double _emaRttMs;
     BOOL _hasRtt;
     double _zoomQualityHint;
+    BOOL _jpegDirtyEnabled;
+    BOOL _jpegRefAcked;
+    BOOL _forceFullJpeg;
+    BOOL _jpegRefinePending;
+    uint8_t *_jpegRefPixels;
+    size_t _jpegRefW;
+    size_t _jpegRefH;
+    uint64_t _jpegRefRevision;
+    BOOL _jpegRefValid;
+    CGRect _jpegRefineRect;
 
     // Virtual display & capture metadata.
     id<TandemCGVirtualDisplay> _virtualDisplay;
@@ -806,6 +840,8 @@ API_AVAILABLE(macos(12.3))
              maxPixelH:(uint32_t)maxPixelH;
 - (void)setCursorMode:(uint8_t)cursorMode;
 - (void)setQualityPreset:(uint8_t)qualityPreset maxPixelW:(uint32_t)maxPixelW maxPixelH:(uint32_t)maxPixelH;
+- (void)setRectCb:(TandemRdRectCb)rectCb;
+- (void)setJpegDirtyEnabled:(BOOL)enabled;
 - (void)forceKeyframe;
 - (void)setVideoPending:(BOOL)pending delay:(double)delay;
 - (void)requestWake;
@@ -818,7 +854,7 @@ API_AVAILABLE(macos(12.3))
 - (void)injectUnicodeText:(const uint16_t *)utf16 len:(size_t)len;
 - (void)injectRelease;
 - (void)stop;
-- (void)handleEncodedSampleBuffer:(CMSampleBufferRef)sampleBuffer;
+- (void)handleEncodedSampleBuffer:(CMSampleBufferRef)sampleBuffer tag:(uintptr_t)tag wasDropped:(BOOL)wasDropped;
 
 @end
 
@@ -829,15 +865,16 @@ static void tandem_rd_vt_output_cb(
     VTEncodeInfoFlags infoFlags,
     CMSampleBufferRef sampleBuffer
 ) {
-    (void)sourceFrameRefCon;
     if (!outputCallbackRefCon) return;
     if (@available(macOS 12.3, *)) {
         TandemRemoteDesktopSession *session = (__bridge TandemRemoteDesktopSession *)outputCallbackRefCon;
+        uintptr_t tag = (uintptr_t)sourceFrameRefCon;
+        BOOL wasDropped = ((infoFlags & kVTEncodeInfo_FrameDropped) != 0 && status == noErr);
         if (status != noErr || !sampleBuffer || (infoFlags & kVTEncodeInfo_FrameDropped)) {
-            [session handleEncodedSampleBuffer:NULL];
+            [session handleEncodedSampleBuffer:NULL tag:tag wasDropped:wasDropped];
             return;
         }
-        [session handleEncodedSampleBuffer:sampleBuffer];
+        [session handleEncodedSampleBuffer:sampleBuffer tag:tag wasDropped:NO];
     }
 }
 
@@ -912,10 +949,18 @@ static void tandem_rd_vt_output_cb(
 }
 
 - (void)dealloc {
+    if (_staticRefineTimer) {
+        dispatch_source_cancel(_staticRefineTimer);
+        _staticRefineTimer = nil;
+    }
     if (_vtSession) {
         VTCompressionSessionInvalidate(_vtSession);
         CFRelease(_vtSession);
         _vtSession = NULL;
+    }
+    if (_jpegRefPixels) {
+        free(_jpegRefPixels);
+        _jpegRefPixels = NULL;
     }
     if (_latestBuffer) {
         CVPixelBufferRelease(_latestBuffer);
@@ -976,6 +1021,26 @@ static void tandem_rd_vt_output_cb(
         _frameCb(_userData, bytes, len);
     }
     [_callbackLock unlock];
+}
+
+- (void)invokeRectX:(uint16_t)x y:(uint16_t)y w:(uint16_t)w h:(uint16_t)h bytes:(const uint8_t *)bytes len:(size_t)len {
+    [_callbackLock lock];
+    if (_rectCb && _userData) {
+        _rectCb(_userData, x, y, w, h, bytes, len);
+    }
+    [_callbackLock unlock];
+}
+
+- (void)setRectCb:(TandemRdRectCb)rectCb {
+    [_callbackLock lock];
+    _rectCb = rectCb;
+    [_callbackLock unlock];
+}
+
+- (void)setJpegDirtyEnabled:(BOOL)enabled {
+    [_stateLock lock];
+    _jpegDirtyEnabled = enabled;
+    [_stateLock unlock];
 }
 
 - (void)invokeVideoBytes:(const uint8_t *)bytes len:(size_t)len {
@@ -1581,6 +1646,49 @@ static CGEventRef tandem_rd_local_exit_event_tap_cb(
 
 // ---- VideoToolbox Hardware H.264 Encoder (Owned on _encodeQueue) ----
 
+- (void)freeJpegRefOnEncodeQueue {
+    if (_jpegRefPixels) {
+        free(_jpegRefPixels);
+        _jpegRefPixels = NULL;
+    }
+    _jpegRefW = 0;
+    _jpegRefH = 0;
+    _jpegRefRevision = 0;
+    _jpegRefValid = NO;
+    _jpegRefineRect = CGRectZero;
+}
+
+- (void)cancelStaticRefineTimerOnEncodeQueue {
+    if (_staticRefineTimer) {
+        dispatch_source_cancel(_staticRefineTimer);
+        _staticRefineTimer = nil;
+    }
+}
+
+- (void)armStaticRefineTimerWithDelay:(NSTimeInterval)delay {
+    if (delay < 0.05) delay = 0.05;
+    [_stateLock lock];
+    BOOL active = !_stopped && _streaming;
+    [_stateLock unlock];
+    if (!active) return;
+
+    if (!_staticRefineTimer) {
+        _staticRefineTimer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, _encodeQueue);
+        __weak typeof(self) weakSelf = self;
+        dispatch_source_set_event_handler(_staticRefineTimer, ^{
+            TandemRemoteDesktopSession *strongSelf = weakSelf;
+            if (!strongSelf) return;
+            [strongSelf runStaticRefineOnEncodeQueue];
+        });
+        dispatch_resume(_staticRefineTimer);
+    }
+    dispatch_source_set_timer(
+        _staticRefineTimer,
+        dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay * (double)NSEC_PER_SEC)),
+        DISPATCH_TIME_FOREVER,
+        (uint64_t)(30 * NSEC_PER_MSEC));
+}
+
 - (void)teardownVtSessionOnEncodeQueue {
     if (_vtSession) {
         VTCompressionSessionCompleteFrames(_vtSession, kCMTimeInvalid);
@@ -1592,8 +1700,44 @@ static CGEventRef tandem_rd_local_exit_event_tap_cb(
     _vtHeight = 0;
 }
 
-- (BOOL)ensureVtSessionForWidth:(size_t)width height:(size_t)height quality:(uint8_t)quality {
-    if (_vtSession && _vtWidth == width && _vtHeight == height) {
+- (int32_t)normalBitrateForWidth:(size_t)width height:(size_t)height quality:(uint8_t)quality {
+    double scale = (quality == TANDEM_RD_QUALITY_AUTO) ? _rateScale : 1.0;
+    int32_t rate = (int32_t)llround((double)tandem_rd_bitrate_for_quality(quality, width, height) * scale);
+    if (rate < 300000) rate = 300000;
+    return rate;
+}
+
+- (int32_t)staticRefineBitrateForWidth:(size_t)width height:(size_t)height quality:(uint8_t)quality {
+    int32_t normal = [self normalBitrateForWidth:width height:height quality:quality];
+    double pixels = (double)width * (double)height;
+    int32_t target = pixels > (1920.0 * 1080.0) ? 24000000 : 16000000;
+    if (quality == TANDEM_RD_QUALITY_SAVER) {
+        target = pixels > (1920.0 * 1080.0) ? 20000000 : 12000000;
+    }
+    return normal > target ? normal : target;
+}
+
+- (void)applyNormalVtRateOnEncodeQueueForWidth:(size_t)width height:(size_t)height quality:(uint8_t)quality {
+    if (!_vtSession) return;
+    int32_t bitrate = [self normalBitrateForWidth:width height:height quality:quality];
+    if (@available(macOS 12.0, *)) {
+        VTSessionSetProperty(_vtSession, kVTCompressionPropertyKey_MaxAllowedFrameQP, (__bridge CFTypeRef)@51);
+    }
+    if (@available(macOS 13.0, *)) {
+        VTSessionSetProperty(_vtSession, kVTCompressionPropertyKey_MinAllowedFrameQP, (__bridge CFTypeRef)@0);
+    }
+    VTSessionSetProperty(_vtSession, kVTCompressionPropertyKey_AverageBitRate, (__bridge CFTypeRef)@(bitrate));
+    NSArray *limits = @[@(bitrate / 8), @(1.0)];
+    VTSessionSetProperty(_vtSession, kVTCompressionPropertyKey_DataRateLimits, (__bridge CFTypeRef)limits);
+}
+
+- (BOOL)ensureVtSessionForWidth:(size_t)width
+                         height:(size_t)height
+                        quality:(uint8_t)quality
+                overrideBitrate:(int32_t)overrideBitrate
+                          maxQP:(int)maxQP
+                  forceRecreate:(BOOL)forceRecreate {
+    if (!forceRecreate && _vtSession && _vtWidth == width && _vtHeight == height) {
         return YES;
     }
     [self teardownVtSessionOnEncodeQueue];
@@ -1617,7 +1761,7 @@ static CGEventRef tandem_rd_local_exit_event_tap_cb(
     if (!session) return NO;
 
     int32_t fps = tandem_rd_fps_for_quality(quality);
-    int32_t bitrate = tandem_rd_bitrate_for_quality(quality, width, height) * (quality == TANDEM_RD_QUALITY_AUTO ? _rateScale : 1);
+    int32_t bitrate = overrideBitrate > 0 ? overrideBitrate : [self normalBitrateForWidth:width height:height quality:quality];
     int32_t gop = fps;
     double gopDuration = 1.0;
     int32_t maxDelay = 1;
@@ -1633,6 +1777,11 @@ static CGEventRef tandem_rd_local_exit_event_tap_cb(
     VTSessionSetProperty(session, kVTCompressionPropertyKey_MaxFrameDelayCount, (__bridge CFTypeRef)@(maxDelay));
     NSArray *limits = @[@(bitrate / 8), @(1.0)];
     VTSessionSetProperty(session, kVTCompressionPropertyKey_DataRateLimits, (__bridge CFTypeRef)limits);
+    if (maxQP > 0) {
+        if (@available(macOS 12.0, *)) {
+            VTSessionSetProperty(session, kVTCompressionPropertyKey_MaxAllowedFrameQP, (__bridge CFTypeRef)@(maxQP));
+        }
+    }
 
     OSStatus prepErr = VTCompressionSessionPrepareToEncodeFrames(session);
     if (prepErr != noErr) {
@@ -1648,9 +1797,38 @@ static CGEventRef tandem_rd_local_exit_event_tap_cb(
     return YES;
 }
 
-- (void)handleEncodedSampleBuffer:(CMSampleBufferRef)sampleBuffer {
+- (BOOL)ensureVtSessionForWidth:(size_t)width height:(size_t)height quality:(uint8_t)quality {
+    return [self ensureVtSessionForWidth:width height:height quality:quality overrideBitrate:0 maxQP:0 forceRecreate:NO];
+}
+
+- (void)handleEncodedSampleBuffer:(CMSampleBufferRef)sampleBuffer tag:(uintptr_t)tag wasDropped:(BOOL)wasDropped {
     @autoreleasepool {
         if (!sampleBuffer || !CMSampleBufferDataIsReady(sampleBuffer)) {
+            if (tag == TANDEM_VT_TAG_STATIC_REFINE && wasDropped) {
+                dispatch_async(_encodeQueue, ^{
+                    if (self->_staticRefineRetries < 2) {
+                        self->_staticRefineRetries += 1;
+                        [self armStaticRefineTimerWithDelay:0.15];
+                    }
+                });
+                return;
+            }
+            if (wasDropped) {
+                [_stateLock lock];
+                BOOL needRecovery = (_videoSeq == 0 || _needsVideoSync);
+                if (!needRecovery && !_stopped && _streaming && _useH264) {
+                    _staticRefinePending = YES;
+                }
+                [_stateLock unlock];
+                if (needRecovery) {
+                    [self recoverVideo];
+                } else {
+                    dispatch_async(_encodeQueue, ^{
+                        [self armStaticRefineTimerWithDelay:TANDEM_RD_STATIC_REFINE_DELAY];
+                    });
+                }
+                return;
+            }
             [self recoverVideo];
             return;
         }
@@ -1718,6 +1896,11 @@ static CGEventRef tandem_rd_local_exit_event_tap_cb(
         }
 
         if (packet.length <= 16 || packet.length > TANDEM_RD_MAX_VIDEO_FRAME_BYTES) {
+            if (tag == TANDEM_VT_TAG_STATIC_REFINE) {
+                dispatch_async(_encodeQueue, ^{
+                    if (self->_refineQpBackoff < 16) self->_refineQpBackoff += 6;
+                });
+            }
             [self recoverVideo];
             return;
         }
@@ -1731,15 +1914,30 @@ static CGEventRef tandem_rd_local_exit_event_tap_cb(
         if (!stopped) {
             _needsVideoSync = NO;
             _lastVideoTime = NSProcessInfo.processInfo.systemUptime;
+            if (tag == TANDEM_VT_TAG_STATIC_REFINE) {
+                if (_contentSeq == _refineContentSeq) {
+                    _staticRefinePending = NO;
+                }
+                _hadRecoveryBlur = NO;
+            } else if (recovered) {
+                _hadRecoveryBlur = YES;
+                _staticRefinePending = YES;
+            }
         }
         vdisp = _virtualDisplayActive;
         [_stateLock unlock];
         if (stopped) return;
+        if (tag == TANDEM_VT_TAG_STATIC_REFINE) {
+            dispatch_async(_encodeQueue, ^{
+                self->_staticRefineRetries = 0;
+            });
+        }
         if (recovered) {
             dispatch_async(_encodeQueue, ^{
                 if (@available(macOS 13.0, *)) {
                     if (self->_vtSession) VTSessionSetProperty(self->_vtSession, kVTCompressionPropertyKey_MinAllowedFrameQP, (__bridge CFTypeRef)@0);
                 }
+                [self armStaticRefineTimerWithDelay:TANDEM_RD_STATIC_REFINE_DELAY];
             });
         }
 
@@ -2030,6 +2228,11 @@ static CGEventRef tandem_rd_local_exit_event_tap_cb(
             _useH264 = useH264;
             _viewRevision += 1;
             _lastSentJpeg = nil;
+            _forceFullJpeg = YES;
+            _jpegRefAcked = NO;
+            _jpegRefinePending = NO;
+            _staticRefinePending = NO;
+            _hadRecoveryBlur = NO;
             if (_latestBuffer) {
                 CVPixelBufferRelease(_latestBuffer);
                 _latestBuffer = NULL;
@@ -2091,6 +2294,11 @@ static CGEventRef tandem_rd_local_exit_event_tap_cb(
     _maxPixelH = maxPixelH;
     _viewRevision += 1;
     _lastSentJpeg = nil;
+    _forceFullJpeg = YES;
+    _jpegRefAcked = NO;
+    _jpegRefinePending = NO;
+    _staticRefinePending = NO;
+    _hadRecoveryBlur = NO;
     _streaming = YES;
     _awaitingAck = NO;
     if (_latestBuffer) {
@@ -2145,6 +2353,10 @@ static CGEventRef tandem_rd_local_exit_event_tap_cb(
     }
 
     dispatch_async(_encodeQueue, ^{
+        self->_refineQpBackoff = 0;
+        self->_staticRefineRetries = 0;
+        [self cancelStaticRefineTimerOnEncodeQueue];
+        [self freeJpegRefOnEncodeQueue];
         [self teardownVtSessionOnEncodeQueue];
     });
 
@@ -2180,6 +2392,11 @@ static CGEventRef tandem_rd_local_exit_event_tap_cb(
     _maxPixelH = maxPixelH;
     _viewRevision += 1;
     _lastSentJpeg = nil;
+    _forceFullJpeg = YES;
+    _jpegRefAcked = NO;
+    _jpegRefinePending = NO;
+    _staticRefinePending = NO;
+    _hadRecoveryBlur = NO;
     if (_latestBuffer) {
         CVPixelBufferRelease(_latestBuffer);
         _latestBuffer = NULL;
@@ -2231,6 +2448,10 @@ static CGEventRef tandem_rd_local_exit_event_tap_cb(
     }
 
     dispatch_async(_encodeQueue, ^{
+        self->_refineQpBackoff = 0;
+        self->_staticRefineRetries = 0;
+        [self cancelStaticRefineTimerOnEncodeQueue];
+        [self freeJpegRefOnEncodeQueue];
         [self teardownVtSessionOnEncodeQueue];
     });
 
@@ -2276,6 +2497,12 @@ static CGEventRef tandem_rd_local_exit_event_tap_cb(
         _maxPixelH = maxPixelH;
     }
     _viewRevision += 1;
+    _lastSentJpeg = nil;
+    _forceFullJpeg = YES;
+    _jpegRefAcked = NO;
+    _jpegRefinePending = NO;
+    _staticRefinePending = NO;
+    _hadRecoveryBlur = NO;
     stream = _stream;
     if (stream) {
         nextConfig = [self makeCurrentConfiguration];
@@ -2283,6 +2510,10 @@ static CGEventRef tandem_rd_local_exit_event_tap_cb(
     [_stateLock unlock];
 
     dispatch_async(_encodeQueue, ^{
+        self->_refineQpBackoff = 0;
+        self->_staticRefineRetries = 0;
+        [self cancelStaticRefineTimerOnEncodeQueue];
+        [self freeJpegRefOnEncodeQueue];
         [self teardownVtSessionOnEncodeQueue];
     });
 
@@ -2302,20 +2533,26 @@ static CGEventRef tandem_rd_local_exit_event_tap_cb(
     BOOL kick = active && !_encoding && _latestBuffer;
     if (kick) _encoding = YES;
     BOOL adapt = active && _qualityPreset == TANDEM_RD_QUALITY_AUTO;
+    BOOL scheduleRefine = active && !kick && !_encoding && _staticRefinePending && !_needsVideoSync && _lastEncodedBuffer != NULL;
     [_stateLock unlock];
-    if (!kick && !adapt) return;
+    if (!kick && !adapt && !scheduleRefine) return;
     dispatch_async(_encodeQueue, ^{
         if (adapt && self->_vtSession) {
             double next = delay > 0.045 ? fmax(0.16,self->_rateScale*0.8) :
                           delay < 0.012 ? fmin(1,self->_rateScale+0.004) : self->_rateScale;
             if (next != self->_rateScale) {
                 self->_rateScale = next;
-                int rate = tandem_rd_bitrate_for_quality(0,self->_vtWidth,self->_vtHeight)*next;
+                int rate = [self normalBitrateForWidth:self->_vtWidth height:self->_vtHeight quality:0];
                 VTSessionSetProperty(self->_vtSession,kVTCompressionPropertyKey_AverageBitRate,(__bridge CFTypeRef)@(rate));
                 VTSessionSetProperty(self->_vtSession,kVTCompressionPropertyKey_DataRateLimits,(__bridge CFTypeRef)@[@(rate/8),@1]);
             }
         }
-        if (kick) [self encodeAndEmitLatest];
+        if (kick) {
+            [self encodeAndEmitLatest];
+        } else if (scheduleRefine) {
+            NSTimeInterval refineDelay = delay > 0.045 ? TANDEM_RD_STATIC_REFINE_CONGESTED_DELAY : TANDEM_RD_STATIC_REFINE_DELAY;
+            [self armStaticRefineTimerWithDelay:refineDelay];
+        }
     });
 }
 
@@ -2323,20 +2560,84 @@ static CGEventRef tandem_rd_local_exit_event_tap_cb(
     dispatch_async(_encodeQueue, ^{
         self->_forceNextKeyframe = YES;
         CVPixelBufferRef cached = NULL;
-        BOOL shouldEncode = NO;
+        BOOL shouldEncodeH264 = NO;
+        BOOL shouldEncodeJpeg = NO;
+        BOOL shouldKickLatest = NO;
+        BOOL zoomed = NO;
+        double rttMs = 0.0;
+        BOOL hasRtt = NO;
+        uint64_t expectedRevision = 0;
         uint8_t quality = TANDEM_RD_QUALITY_AUTO;
-        [_stateLock lock];
-        if (!self->_stopped && self->_streaming && self->_useH264 && !self->_latestBuffer &&
-            self->_lastEncodedBuffer && CVPixelBufferGetWidth(self->_lastEncodedBuffer) == self->_streamWidth &&
-            CVPixelBufferGetHeight(self->_lastEncodedBuffer) == self->_streamHeight) {
-            cached = CVPixelBufferRetain(self->_lastEncodedBuffer);
-            quality = self->_qualityPreset;
-            shouldEncode = YES;
+        NSData *fallbackJpeg = nil;
+
+        [self->_stateLock lock];
+        if (!self->_stopped && self->_streaming) {
+            if (self->_useH264) {
+                if (!self->_latestBuffer &&
+                    self->_lastEncodedBuffer &&
+                    (self->_streamWidth == 0 || (CVPixelBufferGetWidth(self->_lastEncodedBuffer) == self->_streamWidth &&
+                                                 CVPixelBufferGetHeight(self->_lastEncodedBuffer) == self->_streamHeight))) {
+                    cached = CVPixelBufferRetain(self->_lastEncodedBuffer);
+                    quality = self->_qualityPreset;
+                    shouldEncodeH264 = YES;
+                }
+            } else {
+                // Force full JPEG refresh to recover from packet loss, ACK timeout, or missing viewer baseline.
+                self->_forceFullJpeg = YES;
+                self->_jpegRefAcked = NO;
+                self->_awaitingAck = NO;
+                zoomed = self->_zoomed;
+                quality = self->_qualityPreset;
+                rttMs = self->_emaRttMs;
+                hasRtt = self->_hasRtt;
+                expectedRevision = self->_viewRevision;
+                if (self->_latestBuffer && !self->_encoding) {
+                    self->_encoding = YES;
+                    shouldKickLatest = YES;
+                } else if (!self->_encoding) {
+                    shouldEncodeJpeg = YES;
+                    fallbackJpeg = self->_lastSentJpeg;
+                }
+            }
         }
-        [_stateLock unlock];
-        if (shouldEncode && cached) {
-            [self encodeH264BufferOnEncodeQueue:cached quality:quality];
+        [self->_stateLock unlock];
+
+        if (shouldEncodeH264 && cached) {
+            [self encodeH264BufferOnEncodeQueue:cached quality:quality tag:TANDEM_VT_TAG_NORMAL];
             CVPixelBufferRelease(cached);
+        } else if (shouldKickLatest) {
+            [self encodeAndEmitLatest];
+        } else if (shouldEncodeJpeg) {
+            NSData *jpeg = nil;
+            double usedQ = 0.85;
+            if (self->_jpegRefValid && self->_jpegRefPixels && self->_jpegRefRevision == expectedRevision) {
+                CIImage *img = [self makeCIImageFromJpegRefOnEncodeQueue];
+                if (img) {
+                    jpeg = [self encodeImage:img zoomed:zoomed quality:quality rttMs:rttMs hasRtt:hasRtt staticRefine:NO outQuality:&usedQ];
+                }
+            }
+            if (!jpeg) jpeg = fallbackJpeg;
+            if (jpeg && jpeg.length > 0 && jpeg.length <= TANDEM_RD_MAX_JPEG_BYTES) {
+                BOOL sendNow = NO;
+                NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
+                [self->_stateLock lock];
+                if (!self->_stopped && self->_streaming && !self->_useH264 && !self->_awaitingAck && expectedRevision == self->_viewRevision) {
+                    self->_lastSentJpeg = jpeg;
+                    self->_lastSentTime = now;
+                    self->_awaitingAck = YES;
+                    self->_forceFullJpeg = NO;
+                    self->_jpegRefAcked = NO;
+                    if (usedQ < 0.85 && self->_jpegRefValid) {
+                        self->_jpegRefinePending = YES;
+                        self->_jpegRefineRect = CGRectMake(0, 0, (CGFloat)self->_jpegRefW, (CGFloat)self->_jpegRefH);
+                    }
+                    sendNow = YES;
+                }
+                [self->_stateLock unlock];
+                if (sendNow) {
+                    [self invokeFrameBytes:(const uint8_t *)jpeg.bytes len:jpeg.length];
+                }
+            }
         }
     });
 }
@@ -2354,6 +2655,11 @@ static CGEventRef tandem_rd_local_exit_event_tap_cb(
     _awaitingAck = NO;
     _viewRevision += 1;
     _lastSentJpeg = nil;
+    _forceFullJpeg = YES;
+    _jpegRefAcked = NO;
+    _jpegRefinePending = NO;
+    _staticRefinePending = NO;
+    _hadRecoveryBlur = NO;
     if (_latestBuffer) {
         CVPixelBufferRelease(_latestBuffer);
         _latestBuffer = NULL;
@@ -2364,6 +2670,13 @@ static CGEventRef tandem_rd_local_exit_event_tap_cb(
     }
     [_stateLock unlock];
 
+    dispatch_async(_encodeQueue, ^{
+        self->_refineQpBackoff = 0;
+        self->_staticRefineRetries = 0;
+        [self cancelStaticRefineTimerOnEncodeQueue];
+        [self freeJpegRefOnEncodeQueue];
+    });
+
     if (stream && nextConfig) {
         [stream updateConfiguration:nextConfig completionHandler:^(__unused NSError *err) {
             // If update fails transiently, subsequent frames still stream at previous config.
@@ -2373,6 +2686,7 @@ static CGEventRef tandem_rd_local_exit_event_tap_cb(
 
 - (void)ackWithRttMs:(double)rttMs {
     BOOL shouldKick = NO;
+    BOOL scheduleJpegRefine = NO;
     [_stateLock lock];
     if (!_stopped) {
         if (isfinite(rttMs) && rttMs >= 0.0 && rttMs < 30000.0) {
@@ -2380,15 +2694,22 @@ static CGEventRef tandem_rd_local_exit_event_tap_cb(
             _hasRtt = YES;
         }
         _awaitingAck = NO;
+        _jpegRefAcked = YES;
         if (_streaming && !_encoding && _latestBuffer != NULL) {
             _encoding = YES;
             shouldKick = YES;
+        } else if (_streaming && !_useH264 && !_encoding && _jpegRefinePending) {
+            scheduleJpegRefine = YES;
         }
     }
     [_stateLock unlock];
     if (shouldKick) {
         dispatch_async(_encodeQueue, ^{
             [self encodeAndEmitLatest];
+        });
+    } else if (scheduleJpegRefine) {
+        dispatch_async(_encodeQueue, ^{
+            [self armStaticRefineTimerWithDelay:TANDEM_RD_STATIC_REFINE_DELAY];
         });
     }
 }
@@ -2406,33 +2727,191 @@ static CGEventRef tandem_rd_local_exit_event_tap_cb(
     return 0.44;
 }
 
-- (NSData *)encodePixelBuffer:(CVPixelBufferRef)pixelBuffer zoomed:(BOOL)zoomed quality:(uint8_t)quality rttMs:(double)rttMs hasRtt:(BOOL)hasRtt {
+- (CIImage *)makeCIImageFromJpegRefOnEncodeQueue {
+    if (!_jpegRefValid || !_jpegRefPixels || _jpegRefW == 0 || _jpegRefH == 0) return nil;
+    size_t rowBytes = _jpegRefW * 4;
+    size_t totalBytes = rowBytes * _jpegRefH;
+    NSData *snapshot = [NSData dataWithBytes:_jpegRefPixels length:totalBytes];
+    CGDataProviderRef provider = CGDataProviderCreateWithCFData((__bridge CFDataRef)snapshot);
+    if (!provider) return nil;
+    CGImageRef cgImg = CGImageCreate(
+        _jpegRefW,
+        _jpegRefH,
+        8,
+        32,
+        rowBytes,
+        _srgbColorSpace,
+        kCGImageAlphaNoneSkipFirst | kCGBitmapByteOrder32Little,
+        provider,
+        NULL,
+        false,
+        kCGRenderingIntentDefault);
+    CGDataProviderRelease(provider);
+    if (!cgImg) return nil;
+    CIImage *ciImg = [CIImage imageWithCGImage:cgImg];
+    CGImageRelease(cgImg);
+    return ciImg;
+}
+
+- (CIImage *)cropCIImage:(CIImage *)image fullHeight:(size_t)fullH topLeftRect:(CGRect)rect {
+    CGFloat ciY = (CGFloat)fullH - rect.origin.y - rect.size.height;
+    CGRect ciRect = CGRectMake(rect.origin.x, ciY, rect.size.width, rect.size.height);
+    CIImage *cropped = [image imageByCroppingToRect:ciRect];
+    return [cropped imageByApplyingTransform:CGAffineTransformMakeTranslation(-ciRect.origin.x, -ciRect.origin.y)];
+}
+
+- (BOOL)findDirtyRectInBuffer:(CVPixelBufferRef)buffer width:(size_t)w height:(size_t)h outRect:(CGRect *)outRect {
+    if (!outRect || !_jpegRefValid || !_jpegRefPixels || _jpegRefW != w || _jpegRefH != h) return NO;
+    if (CVPixelBufferGetPixelFormatType(buffer) != kCVPixelFormatType_32BGRA) {
+        *outRect = CGRectMake(0, 0, (CGFloat)w, (CGFloat)h);
+        return YES;
+    }
+    CVPixelBufferLockBaseAddress(buffer, kCVPixelBufferLock_ReadOnly);
+    const uint8_t *srcBase = (const uint8_t *)CVPixelBufferGetBaseAddress(buffer);
+    size_t srcStride = CVPixelBufferGetBytesPerRow(buffer);
+    size_t rowBytes = w * 4;
+    if (!srcBase || srcStride < rowBytes) {
+        CVPixelBufferUnlockBaseAddress(buffer, kCVPixelBufferLock_ReadOnly);
+        *outRect = CGRectMake(0, 0, (CGFloat)w, (CGFloat)h);
+        return YES;
+    }
+
+    size_t minX = w, maxX = 0, minY = h, maxY = 0;
+    BOOL anyDiff = NO;
+    for (size_t y = 0; y < h; y++) {
+        const uint8_t *srcRow = srcBase + y * srcStride;
+        const uint8_t *refRow = _jpegRefPixels + y * rowBytes;
+        if (memcmp(srcRow, refRow, rowBytes) == 0) continue;
+        if (!anyDiff) {
+            minY = y;
+            anyDiff = YES;
+        }
+        maxY = y;
+        const uint32_t *sp = (const uint32_t *)srcRow;
+        const uint32_t *rp = (const uint32_t *)refRow;
+        for (size_t x = 0; x < minX; x++) {
+            if (sp[x] != rp[x]) {
+                minX = x;
+                break;
+            }
+        }
+        for (size_t x = w; x > maxX + 1; x--) {
+            if (sp[x - 1] != rp[x - 1]) {
+                maxX = x - 1;
+                break;
+            }
+        }
+        if (minX == 0 && maxX == w - 1 && minY == 0 && maxY == h - 1) {
+            break;
+        }
+    }
+    CVPixelBufferUnlockBaseAddress(buffer, kCVPixelBufferLock_ReadOnly);
+
+    if (!anyDiff || minX > maxX || minY > maxY) {
+        *outRect = CGRectZero;
+        return NO;
+    }
+    // Align outward to 16-pixel JPEG MCU boundaries so patch edges stay seamless.
+    size_t rx = minX & ~(size_t)15;
+    size_t ry = minY & ~(size_t)15;
+    size_t rx2 = (maxX + 1 + 15) & ~(size_t)15;
+    size_t ry2 = (maxY + 1 + 15) & ~(size_t)15;
+    if (rx2 > w) rx2 = w;
+    if (ry2 > h) ry2 = h;
+    *outRect = CGRectMake((CGFloat)rx, (CGFloat)ry, (CGFloat)(rx2 - rx), (CGFloat)(ry2 - ry));
+    return YES;
+}
+
+- (void)updateJpegRefFromBuffer:(CVPixelBufferRef)buffer
+                          width:(size_t)w
+                         height:(size_t)h
+                           rect:(CGRect)rect
+                       revision:(uint64_t)revision {
+    if (w == 0 || h == 0 || CVPixelBufferGetPixelFormatType(buffer) != kCVPixelFormatType_32BGRA) {
+        _jpegRefValid = NO;
+        return;
+    }
+    size_t rowBytes = w * 4;
+    size_t totalBytes = rowBytes * h;
+    BOOL needFull = (!_jpegRefPixels || _jpegRefW != w || _jpegRefH != h || !_jpegRefValid || _jpegRefRevision != revision);
+    if (needFull) {
+        uint8_t *buf = (uint8_t *)realloc(_jpegRefPixels, totalBytes);
+        if (!buf) {
+            [self freeJpegRefOnEncodeQueue];
+            return;
+        }
+        _jpegRefPixels = buf;
+        _jpegRefW = w;
+        _jpegRefH = h;
+        _jpegRefRevision = revision;
+        rect = CGRectMake(0, 0, (CGFloat)w, (CGFloat)h);
+    }
+
+    size_t rx = (size_t)rect.origin.x;
+    size_t ry = (size_t)rect.origin.y;
+    size_t rw = (size_t)rect.size.width;
+    size_t rh = (size_t)rect.size.height;
+    if (rx >= w || ry >= h || rw == 0 || rh == 0) return;
+    if (rx + rw > w) rw = w - rx;
+    if (ry + rh > h) rh = h - ry;
+
+    CVPixelBufferLockBaseAddress(buffer, kCVPixelBufferLock_ReadOnly);
+    const uint8_t *srcBase = (const uint8_t *)CVPixelBufferGetBaseAddress(buffer);
+    size_t srcStride = CVPixelBufferGetBytesPerRow(buffer);
+    if (srcBase && srcStride >= rowBytes) {
+        size_t copyBytes = rw * 4;
+        for (size_t y = ry; y < ry + rh; y++) {
+            memcpy(_jpegRefPixels + y * rowBytes + rx * 4, srcBase + y * srcStride + rx * 4, copyBytes);
+        }
+        _jpegRefValid = YES;
+    } else {
+        _jpegRefValid = NO;
+    }
+    CVPixelBufferUnlockBaseAddress(buffer, kCVPixelBufferLock_ReadOnly);
+}
+
+- (NSData *)encodeImage:(CIImage *)image
+                 zoomed:(BOOL)zoomed
+                quality:(uint8_t)quality
+                  rttMs:(double)rttMs
+                 hasRtt:(BOOL)hasRtt
+           staticRefine:(BOOL)staticRefine
+             outQuality:(double *)outQuality {
     @autoreleasepool {
-        CIImage *image = [CIImage imageWithCVPixelBuffer:pixelBuffer];
         if (!image) return nil;
 
-        double baseQ = [self selectBaseJpegQualityForZoomed:zoomed rttMs:rttMs hasRtt:hasRtt];
-        if (quality == TANDEM_RD_QUALITY_SAVER) baseQ = fmin(baseQ,0.42);
-        if (quality == TANDEM_RD_QUALITY_HIGH) baseQ = fmax(baseQ,0.82);
         double ladder[5];
         size_t ladderCount = 0;
-        if (zoomed) {
-            ladder[0] = baseQ;
-            ladder[1] = fmin(baseQ - 0.14, 0.65);
-            ladder[2] = fmin(baseQ - 0.28, 0.48);
-            ladder[3] = 0.34;
-            ladder[4] = 0.24;
+        double maxQ = staticRefine ? 0.92 : 0.85;
+        if (staticRefine) {
+            ladder[0] = 0.90;
+            ladder[1] = 0.82;
+            ladder[2] = 0.72;
+            ladder[3] = 0.58;
+            ladder[4] = 0.44;
             ladderCount = 5;
         } else {
-            ladder[0] = baseQ;
-            ladder[1] = fmin(baseQ, 0.50);
-            ladder[2] = 0.32;
-            ladderCount = 3;
+            double baseQ = [self selectBaseJpegQualityForZoomed:zoomed rttMs:rttMs hasRtt:hasRtt];
+            if (quality == TANDEM_RD_QUALITY_SAVER) baseQ = fmin(baseQ,0.42);
+            if (quality == TANDEM_RD_QUALITY_HIGH) baseQ = fmax(baseQ,0.82);
+            if (zoomed) {
+                ladder[0] = baseQ;
+                ladder[1] = fmin(baseQ - 0.14, 0.65);
+                ladder[2] = fmin(baseQ - 0.28, 0.48);
+                ladder[3] = 0.34;
+                ladder[4] = 0.24;
+                ladderCount = 5;
+            } else {
+                ladder[0] = baseQ;
+                ladder[1] = fmin(baseQ, 0.50);
+                ladder[2] = 0.32;
+                ladderCount = 3;
+            }
         }
 
         double prevQ = -1.0;
         for (size_t i = 0; i < ladderCount; i++) {
-            double q = fmax(0.20, fmin(0.85, ladder[i]));
+            double q = fmax(0.20, fmin(maxQ, ladder[i]));
             if (prevQ > 0.0 && q >= prevQ - 0.01) continue;
             prevQ = q;
             NSDictionary *opts = @{
@@ -2442,7 +2921,7 @@ static CGEventRef tandem_rd_local_exit_event_tap_cb(
                                                       colorSpace:_srgbColorSpace
                                                          options:opts];
             if (jpeg && jpeg.length > 0 && jpeg.length <= TANDEM_RD_MAX_JPEG_BYTES) {
-                if (zoomed) {
+                if (!staticRefine && zoomed) {
                     // Remember the winning quality so dense frames hit <=512 KiB on the first pass,
                     // while gently recovering quality when screen entropy drops.
                     if (jpeg.length < (size_t)(340 * 1024) && q < 0.80) {
@@ -2451,6 +2930,7 @@ static CGEventRef tandem_rd_local_exit_event_tap_cb(
                         _zoomQualityHint = q;
                     }
                 }
+                if (outQuality) *outQuality = q;
                 return jpeg;
             }
         }
@@ -2458,7 +2938,14 @@ static CGEventRef tandem_rd_local_exit_event_tap_cb(
     }
 }
 
-- (BOOL)encodeH264BufferOnEncodeQueue:(CVPixelBufferRef)buffer quality:(uint8_t)quality {
+- (NSData *)encodePixelBuffer:(CVPixelBufferRef)pixelBuffer zoomed:(BOOL)zoomed quality:(uint8_t)quality rttMs:(double)rttMs hasRtt:(BOOL)hasRtt {
+    @autoreleasepool {
+        CIImage *image = [CIImage imageWithCVPixelBuffer:pixelBuffer];
+        return [self encodeImage:image zoomed:zoomed quality:quality rttMs:rttMs hasRtt:hasRtt staticRefine:NO outQuality:NULL];
+    }
+}
+
+- (BOOL)encodeH264BufferOnEncodeQueue:(CVPixelBufferRef)buffer quality:(uint8_t)quality tag:(uintptr_t)tag {
     size_t w = CVPixelBufferGetWidth(buffer);
     size_t h = CVPixelBufferGetHeight(buffer);
     if (w < 2 || h < 2) return NO;
@@ -2486,9 +2973,158 @@ static CGEventRef tandem_rd_local_exit_event_tap_cb(
         pts,
         duration,
         (__bridge CFDictionaryRef)frameProps,
-        NULL,
+        (void *)tag,
         &flags);
     return err == noErr;
+}
+
+- (BOOL)encodeH264BufferOnEncodeQueue:(CVPixelBufferRef)buffer quality:(uint8_t)quality {
+    return [self encodeH264BufferOnEncodeQueue:buffer quality:quality tag:TANDEM_VT_TAG_NORMAL];
+}
+
+- (void)runStaticRefineOnEncodeQueue {
+    @autoreleasepool {
+        BOOL useH264 = NO;
+        BOOL canH264Refine = NO;
+        BOOL canJpegRefine = NO;
+        BOOL dirtyEnabled = NO;
+        BOOL zoomed = NO;
+        uint8_t quality = TANDEM_RD_QUALITY_AUTO;
+        double rttMs = 0.0;
+        BOOL hasRtt = NO;
+        uint64_t expectedRevision = 0;
+        CVPixelBufferRef cached = NULL;
+
+        [_stateLock lock];
+        useH264 = _useH264;
+        if (!_stopped && _streaming && !_encoding && _latestBuffer == NULL) {
+            if (_useH264) {
+                if (_staticRefinePending && !_videoPending && !_needsVideoSync && _lastEncodedBuffer != NULL &&
+                    (_streamWidth == 0 || (CVPixelBufferGetWidth(_lastEncodedBuffer) == _streamWidth &&
+                                           CVPixelBufferGetHeight(_lastEncodedBuffer) == _streamHeight))) {
+                    cached = CVPixelBufferRetain(_lastEncodedBuffer);
+                    quality = _qualityPreset;
+                    _refineContentSeq = _contentSeq;
+                    canH264Refine = YES;
+                }
+            } else {
+                if (_jpegRefinePending && !_awaitingAck && _jpegRefAcked) {
+                    dirtyEnabled = _jpegDirtyEnabled;
+                    zoomed = _zoomed;
+                    quality = _qualityPreset;
+                    rttMs = _emaRttMs;
+                    hasRtt = _hasRtt;
+                    expectedRevision = _viewRevision;
+                    canJpegRefine = YES;
+                }
+            }
+        }
+        [_stateLock unlock];
+
+        if (useH264) {
+            if (!canH264Refine || !cached) {
+                if (cached) CVPixelBufferRelease(cached);
+                return;
+            }
+            size_t w = CVPixelBufferGetWidth(cached) & ~(size_t)1;
+            size_t h = CVPixelBufferGetHeight(cached) & ~(size_t)1;
+            if (w < 2 || h < 2) {
+                CVPixelBufferRelease(cached);
+                return;
+            }
+
+            int baseQP = (quality == TANDEM_RD_QUALITY_HIGH) ? 18 :
+                         (quality == TANDEM_RD_QUALITY_SAVER) ? 24 : 20;
+            size_t pixels = w * h;
+            if (pixels > (size_t)3840 * 1600) baseQP += 4;
+            else if (pixels > (size_t)1920 * 1080) baseQP += 2;
+            if (_rateScale < 0.45) baseQP += 4;
+            int targetQP = baseQP + (int)_refineQpBackoff;
+            if (targetQP > 36) targetQP = 36;
+
+            int32_t burstRate = [self staticRefineBitrateForWidth:w height:h quality:quality];
+            // Recreate the low-latency VT session with a clean VBV bucket so the single crisp
+            // static HD IDR neither drops nor overflows rate control for subsequent motion frames.
+            BOOL readyVt = [self ensureVtSessionForWidth:w
+                                                  height:h
+                                                 quality:quality
+                                         overrideBitrate:burstRate
+                                                   maxQP:targetQP
+                                           forceRecreate:YES];
+            if (readyVt && _vtSession) {
+                _forceNextKeyframe = NO;
+                NSDictionary *frameProps = @{ (__bridge NSString *)kVTEncodeFrameOptionKey_ForceKeyFrame : @YES };
+                CMTime pts = CMTimeMake(_vtFrameIndex++, tandem_rd_fps_for_quality(quality));
+                CMTime duration = CMTimeMake(1, tandem_rd_fps_for_quality(quality));
+                VTEncodeInfoFlags flags = 0;
+                VTCompressionSessionEncodeFrame(
+                    _vtSession,
+                    cached,
+                    pts,
+                    duration,
+                    (__bridge CFDictionaryRef)frameProps,
+                    (void *)TANDEM_VT_TAG_STATIC_REFINE,
+                    &flags);
+                // Complete the single refine frame before restoring normal motion rate control.
+                VTCompressionSessionCompleteFrames(_vtSession, kCMTimeInvalid);
+                [self applyNormalVtRateOnEncodeQueueForWidth:w height:h quality:quality];
+            }
+            CVPixelBufferRelease(cached);
+            return;
+        }
+
+        if (!canJpegRefine || !_jpegRefValid || !_jpegRefPixels || _jpegRefRevision != expectedRevision) {
+            return;
+        }
+        CIImage *fullImg = [self makeCIImageFromJpegRefOnEncodeQueue];
+        if (!fullImg) return;
+
+        size_t w = _jpegRefW;
+        size_t h = _jpegRefH;
+        CGRect refineRect = CGRectIntersection(_jpegRefineRect, CGRectMake(0, 0, (CGFloat)w, (CGFloat)h));
+        BOOL hasRect = !CGRectIsEmpty(refineRect) && refineRect.size.width > 0 && refineRect.size.height > 0;
+        if (!hasRect) {
+            refineRect = CGRectMake(0, 0, (CGFloat)w, (CGFloat)h);
+        }
+        uint64_t rectArea = (uint64_t)refineRect.size.width * (uint64_t)refineRect.size.height;
+        uint64_t fullArea = (uint64_t)w * (uint64_t)h;
+        BOOL hasRectCb = NO;
+        [_callbackLock lock];
+        hasRectCb = (_rectCb != NULL);
+        [_callbackLock unlock];
+        BOOL sendPatch = (dirtyEnabled && hasRectCb && w <= 4096 && h <= 4096 && rectArea * 100 < fullArea * 65);
+
+        CIImage *targetImg = sendPatch ? [self cropCIImage:fullImg fullHeight:h topLeftRect:refineRect] : fullImg;
+        NSData *jpeg = [self encodeImage:targetImg zoomed:zoomed quality:quality rttMs:rttMs hasRtt:hasRtt staticRefine:YES outQuality:NULL];
+        if (!jpeg || jpeg.length == 0 || jpeg.length > TANDEM_RD_MAX_JPEG_BYTES) return;
+
+        BOOL shouldSend = NO;
+        NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
+        [_stateLock lock];
+        if (!_stopped && _streaming && !_useH264 && !_awaitingAck && _latestBuffer == NULL && expectedRevision == _viewRevision) {
+            _lastSentJpeg = sendPatch ? nil : jpeg;
+            _lastSentTime = now;
+            _awaitingAck = YES;
+            _jpegRefAcked = NO;
+            _jpegRefinePending = NO;
+            _jpegRefineRect = CGRectZero;
+            shouldSend = YES;
+        }
+        [_stateLock unlock];
+
+        if (shouldSend) {
+            if (sendPatch) {
+                [self invokeRectX:(uint16_t)refineRect.origin.x
+                                y:(uint16_t)refineRect.origin.y
+                                w:(uint16_t)refineRect.size.width
+                                h:(uint16_t)refineRect.size.height
+                            bytes:(const uint8_t *)jpeg.bytes
+                              len:jpeg.length];
+            } else {
+                [self invokeFrameBytes:(const uint8_t *)jpeg.bytes len:jpeg.length];
+            }
+        }
+    }
 }
 
 - (void)encodeAndEmitLatest {
@@ -2500,6 +3136,9 @@ static CGEventRef tandem_rd_local_exit_event_tap_cb(
         double rttMs = 0.0;
         BOOL hasRtt = NO;
         uint64_t expectedRevision = 0;
+        BOOL dirtyEnabled = NO;
+        BOOL refAcked = NO;
+        BOOL forceFullJpeg = NO;
 
         [_stateLock lock];
         if (_stopped || !_streaming || (_useH264 ? _videoPending : _awaitingAck) || _latestBuffer == NULL) {
@@ -2515,48 +3154,112 @@ static CGEventRef tandem_rd_local_exit_event_tap_cb(
         rttMs = _emaRttMs;
         hasRtt = _hasRtt;
         expectedRevision = _latestBufferRevision;
+        dirtyEnabled = _jpegDirtyEnabled;
+        refAcked = _jpegRefAcked;
+        forceFullJpeg = _forceFullJpeg;
         [_stateLock unlock];
 
         if (useH264) {
-            BOOL ok = [self encodeH264BufferOnEncodeQueue:buffer quality:quality];
+            BOOL ok = [self encodeH264BufferOnEncodeQueue:buffer quality:quality tag:TANDEM_VT_TAG_NORMAL];
             if (ok) {
+                _refineQpBackoff = 0;
+                _staticRefineRetries = 0;
                 [_stateLock lock];
                 if (_lastEncodedBuffer) {
                     CVPixelBufferRelease(_lastEncodedBuffer);
                 }
                 _lastEncodedBuffer = CVPixelBufferRetain(buffer);
+                _staticRefinePending = YES;
                 BOOL shouldLoop = (!_stopped && _streaming && !_videoPending && _latestBuffer != NULL);
                 if (!shouldLoop) _encoding = NO;
                 [_stateLock unlock];
                 CVPixelBufferRelease(buffer);
                 if (shouldLoop) {
+                    [self cancelStaticRefineTimerOnEncodeQueue];
                     dispatch_async(_encodeQueue, ^{
                         [self encodeAndEmitLatest];
                     });
+                } else {
+                    [self armStaticRefineTimerWithDelay:TANDEM_RD_STATIC_REFINE_DELAY];
                 }
                 return;
             }
             // Hardware H.264 failed — fall back cleanly to JPEG.
             [_stateLock lock];
             _useH264 = NO;
+            _forceFullJpeg = YES;
+            _jpegRefAcked = NO;
             [_stateLock unlock];
+            forceFullJpeg = YES;
+            refAcked = NO;
             [self invokeReady];
         }
 
-        NSData *jpeg = [self encodePixelBuffer:buffer zoomed:zoomed quality:quality rttMs:rttMs hasRtt:hasRtt];
-        CVPixelBufferRelease(buffer);
+        size_t w = CVPixelBufferGetWidth(buffer);
+        size_t h = CVPixelBufferGetHeight(buffer);
+        NSTimeInterval now = [[NSProcessInfo processInfo] systemUptime];
+        BOOL hasMatchingRef = (_jpegRefValid && _jpegRefPixels != NULL &&
+                               _jpegRefW == w && _jpegRefH == h && _jpegRefRevision == expectedRevision);
+        BOOL sendPatch = NO;
+        CGRect dirtyRect = CGRectZero;
+        NSData *jpeg = nil;
+        double usedQ = 0.85;
+        BOOL identicalSkip = NO;
+
+        if (hasMatchingRef && !forceFullJpeg) {
+            BOOL hasDiff = [self findDirtyRectInBuffer:buffer width:w height:h outRect:&dirtyRect];
+            if (!hasDiff) {
+                identicalSkip = YES;
+            } else {
+                uint64_t dirtyArea = (uint64_t)dirtyRect.size.width * (uint64_t)dirtyRect.size.height;
+                uint64_t fullArea = (uint64_t)w * (uint64_t)h;
+                BOOL hasRectCb = NO;
+                [_callbackLock lock];
+                hasRectCb = (_rectCb != NULL);
+                [_callbackLock unlock];
+                if (dirtyEnabled && refAcked && hasRectCb && w <= 4096 && h <= 4096 &&
+                    dirtyRect.size.width > 0 && dirtyRect.size.height > 0 &&
+                    dirtyArea * 100 < fullArea * 65) {
+                    sendPatch = YES;
+                }
+            }
+        }
+
+        if (!identicalSkip) {
+            CIImage *fullImg = [CIImage imageWithCVPixelBuffer:buffer];
+            CIImage *targetImg = sendPatch ? [self cropCIImage:fullImg fullHeight:h topLeftRect:dirtyRect] : fullImg;
+            jpeg = [self encodeImage:targetImg zoomed:zoomed quality:quality rttMs:rttMs hasRtt:hasRtt staticRefine:NO outQuality:&usedQ];
+        } else {
+            // Identical frame: only send if keepalive is due.
+            [_stateLock lock];
+            BOOL keepaliveDue = (now - _lastSentTime) >= TANDEM_RD_KEEPALIVE_SECONDS;
+            NSData *cachedFull = _lastSentJpeg;
+            [_stateLock unlock];
+            if (keepaliveDue) {
+                if (cachedFull) {
+                    jpeg = cachedFull;
+                } else {
+                    CIImage *fullImg = [CIImage imageWithCVPixelBuffer:buffer];
+                    jpeg = [self encodeImage:fullImg zoomed:zoomed quality:quality rttMs:rttMs hasRtt:hasRtt staticRefine:NO outQuality:&usedQ];
+                }
+                identicalSkip = NO;
+            }
+        }
 
         BOOL shouldSend = NO;
         BOOL shouldLoop = NO;
-        NSTimeInterval now = [[NSProcessInfo processInfo] systemUptime];
 
         [_stateLock lock];
-        if (!_stopped && _streaming && !_awaitingAck && jpeg && jpeg.length > 0 && jpeg.length <= TANDEM_RD_MAX_JPEG_BYTES && expectedRevision == _viewRevision) {
-            BOOL sameAsLast = (_lastSentJpeg != nil && [_lastSentJpeg isEqualToData:jpeg]);
+        if (!identicalSkip && !_stopped && _streaming && !_awaitingAck && jpeg && jpeg.length > 0 && jpeg.length <= TANDEM_RD_MAX_JPEG_BYTES && expectedRevision == _viewRevision) {
+            BOOL sameAsLast = (!sendPatch && !forceFullJpeg && _lastSentJpeg != nil && [_lastSentJpeg isEqualToData:jpeg]);
             if (!sameAsLast || (now - _lastSentTime) >= TANDEM_RD_KEEPALIVE_SECONDS) {
-                _lastSentJpeg = jpeg;
+                _lastSentJpeg = sendPatch ? nil : jpeg;
                 _lastSentTime = now;
                 _awaitingAck = YES;
+                _jpegRefAcked = NO;
+                if (!sendPatch) {
+                    _forceFullJpeg = NO;
+                }
                 shouldSend = YES;
             }
         }
@@ -2568,11 +3271,40 @@ static CGEventRef tandem_rd_local_exit_event_tap_cb(
         [_stateLock unlock];
 
         if (shouldSend) {
-            [self invokeFrameBytes:(const uint8_t *)jpeg.bytes len:jpeg.length];
-        } else if (shouldLoop) {
-            dispatch_async(_encodeQueue, ^{
-                [self encodeAndEmitLatest];
-            });
+            CGRect updateRect = sendPatch ? dirtyRect : CGRectMake(0, 0, (CGFloat)w, (CGFloat)h);
+            [self updateJpegRefFromBuffer:buffer width:w height:h rect:updateRect revision:expectedRevision];
+            [_stateLock lock];
+            if (usedQ < 0.85) {
+                if (_jpegRefinePending && !CGRectIsEmpty(_jpegRefineRect)) {
+                    _jpegRefineRect = CGRectUnion(_jpegRefineRect, updateRect);
+                } else {
+                    _jpegRefineRect = updateRect;
+                }
+                _jpegRefinePending = YES;
+            } else if (!sendPatch) {
+                _jpegRefinePending = NO;
+                _jpegRefineRect = CGRectZero;
+            }
+            [_stateLock unlock];
+            CVPixelBufferRelease(buffer);
+
+            if (sendPatch) {
+                [self invokeRectX:(uint16_t)dirtyRect.origin.x
+                                y:(uint16_t)dirtyRect.origin.y
+                                w:(uint16_t)dirtyRect.size.width
+                                h:(uint16_t)dirtyRect.size.height
+                            bytes:(const uint8_t *)jpeg.bytes
+                              len:jpeg.length];
+            } else {
+                [self invokeFrameBytes:(const uint8_t *)jpeg.bytes len:jpeg.length];
+            }
+        } else {
+            CVPixelBufferRelease(buffer);
+            if (shouldLoop) {
+                dispatch_async(_encodeQueue, ^{
+                    [self encodeAndEmitLatest];
+                });
+            }
         }
     }
 }
@@ -2580,21 +3312,85 @@ static CGEventRef tandem_rd_local_exit_event_tap_cb(
 - (void)maybeSendKeepalive {
     @autoreleasepool {
         NSData *cached = nil;
+        BOOL needReencodeFullJpeg = NO;
+        BOOL jpegAckTimedOut = NO;
+        BOOL forceVideoKey = NO;
+        BOOL runVideoRefine = NO;
+        BOOL sendVideoKeepalive = NO;
+        CVPixelBufferRef keepaliveBuf = NULL;
+        uint8_t quality = TANDEM_RD_QUALITY_AUTO;
+        BOOL zoomed = NO;
+        double rttMs = 0.0;
+        BOOL hasRtt = NO;
+        uint64_t expectedRevision = 0;
         NSTimeInterval now = [[NSProcessInfo processInfo] systemUptime];
 
         [_stateLock lock];
-        BOOL refreshVideo = !_stopped && _streaming && _useH264 && !_encoding && _lastEncodedBuffer &&
-            (_needsVideoSync || now - _lastVideoTime >= 4.0);
-        if (!_stopped && _streaming && !_useH264 && !_awaitingAck && !_encoding && _lastSentJpeg != nil) {
-            if ((now - _lastSentTime) >= TANDEM_RD_KEEPALIVE_SECONDS) {
-                cached = _lastSentJpeg;
-                _lastSentTime = now;
-                _awaitingAck = YES;
+        if (!_stopped && _streaming && _useH264 && !_encoding && _lastEncodedBuffer) {
+            if (_needsVideoSync) {
+                forceVideoKey = YES;
+            } else if (!_videoPending && now - _lastVideoTime >= 4.0) {
+                if (_staticRefinePending) {
+                    runVideoRefine = YES;
+                } else if (_streamWidth == 0 || (CVPixelBufferGetWidth(_lastEncodedBuffer) == _streamWidth &&
+                                                 CVPixelBufferGetHeight(_lastEncodedBuffer) == _streamHeight)) {
+                    keepaliveBuf = CVPixelBufferRetain(_lastEncodedBuffer);
+                    quality = _qualityPreset;
+                    sendVideoKeepalive = YES;
+                }
+            }
+        }
+        if (!_stopped && _streaming && !_useH264 && !_encoding) {
+            if (_awaitingAck && (now - _lastSentTime) >= TANDEM_RD_JPEG_ACK_TIMEOUT) {
+                jpegAckTimedOut = YES;
+            } else if (!_awaitingAck && (now - _lastSentTime) >= TANDEM_RD_KEEPALIVE_SECONDS) {
+                if (_lastSentJpeg != nil) {
+                    cached = _lastSentJpeg;
+                    _lastSentTime = now;
+                    _awaitingAck = YES;
+                    _jpegRefAcked = NO;
+                } else if (_jpegRefValid && _jpegRefPixels != NULL) {
+                    needReencodeFullJpeg = YES;
+                    zoomed = _zoomed;
+                    quality = _qualityPreset;
+                    rttMs = _emaRttMs;
+                    hasRtt = _hasRtt;
+                    expectedRevision = _viewRevision;
+                }
             }
         }
         [_stateLock unlock];
 
-        if (refreshVideo) [self forceKeyframe];
+        if (forceVideoKey) {
+            [self forceKeyframe];
+        } else if (runVideoRefine) {
+            [self runStaticRefineOnEncodeQueue];
+        } else if (sendVideoKeepalive && keepaliveBuf) {
+            [self encodeH264BufferOnEncodeQueue:keepaliveBuf quality:quality tag:TANDEM_VT_TAG_KEEPALIVE];
+        }
+        if (keepaliveBuf) {
+            CVPixelBufferRelease(keepaliveBuf);
+        }
+
+        if (jpegAckTimedOut) {
+            [self forceKeyframe];
+            return;
+        }
+        if (needReencodeFullJpeg && _jpegRefValid && _jpegRefRevision == expectedRevision) {
+            CIImage *img = [self makeCIImageFromJpegRefOnEncodeQueue];
+            NSData *jpeg = img ? [self encodeImage:img zoomed:zoomed quality:quality rttMs:rttMs hasRtt:hasRtt staticRefine:NO outQuality:NULL] : nil;
+            if (jpeg && jpeg.length > 0 && jpeg.length <= TANDEM_RD_MAX_JPEG_BYTES) {
+                [_stateLock lock];
+                if (!_stopped && _streaming && !_useH264 && !_awaitingAck && expectedRevision == _viewRevision) {
+                    _lastSentJpeg = jpeg;
+                    _lastSentTime = now;
+                    _awaitingAck = YES;
+                    _jpegRefAcked = NO;
+                    cached = jpeg;
+                }
+                [_stateLock unlock];
+            }
+        }
         if (cached) {
             [self invokeFrameBytes:(const uint8_t *)cached.bytes len:cached.length];
         }
@@ -2641,6 +3437,7 @@ didOutputSampleBuffer:(CMSampleBufferRef)sampleBuffer
         }
         _latestBuffer = CVPixelBufferRetain(imageBuffer);
         _latestBufferRevision = _viewRevision;
+        _contentSeq += 1;
         if (_streaming && (_useH264 ? !_videoPending : !_awaitingAck) && !_encoding) {
             _encoding = YES;
             shouldKick = YES;
@@ -3010,6 +3807,7 @@ static BOOL screenIsLocked(void) {
     [_callbackLock lock];
     _readyCb = NULL;
     _frameCb = NULL;
+    _rectCb = NULL;
     _videoCb = NULL;
     _endedCb = NULL;
     _userData = NULL;
@@ -3039,6 +3837,8 @@ static BOOL screenIsLocked(void) {
         stream = nil;
     }
     dispatch_sync(_encodeQueue, ^{
+        [self cancelStaticRefineTimerOnEncodeQueue];
+        [self freeJpegRefOnEncodeQueue];
         [self teardownVtSessionOnEncodeQueue];
     });
     // Restore physical displays (re-enable / unmirror + original dual-monitor origins) BEFORE releasing virtual display.
@@ -3067,12 +3867,31 @@ static BOOL screenIsLocked(void) {
     BOOL _active;
     int64_t _ptsIndex;
     NSLock *_decodeLock;
+    CGContextRef _jpegCanvas;
+    size_t _jpegCanvasW;
+    size_t _jpegCanvasH;
+    CGColorSpaceRef _srgbSpace;
 }
 - (void)pushH264AnnexB:(NSData *)annexB width:(uint32_t)width height:(uint32_t)height isKeyframe:(BOOL)isKeyframe;
 - (void)pushJpegData:(NSData *)jpegData;
+- (BOOL)pushJpegFullBytes:(const uint8_t *)bytes length:(size_t)len outSize:(CGSize *)outSize;
+- (int)pushJpegRectBytes:(const uint8_t *)bytes length:(size_t)len x:(uint16_t)x y:(uint16_t)y w:(uint16_t)w h:(uint16_t)h;
+- (BOOL)copyJpegCanvasPixelAtX:(size_t)x y:(size_t)y r:(uint8_t *)r g:(uint8_t *)g b:(uint8_t *)b;
 - (void)flushSurface;
 - (void)setSurfaceActive:(BOOL)active;
 @end
+
+static CGImageRef tandem_rd_decode_jpeg_cgimage(const uint8_t *bytes, size_t len) {
+    if (!bytes || len < 4) return NULL;
+    CFDataRef cfData = CFDataCreate(kCFAllocatorDefault, bytes, (CFIndex)len);
+    if (!cfData) return NULL;
+    CGImageSourceRef src = CGImageSourceCreateWithData(cfData, NULL);
+    CFRelease(cfData);
+    if (!src) return NULL;
+    CGImageRef img = CGImageSourceCreateImageAtIndex(src, 0, NULL);
+    CFRelease(src);
+    return img;
+}
 
 static BOOL tandem_rd_is_start_code(const uint8_t *buf, size_t len, size_t pos, size_t *code_len) {
     if (pos + 4 <= len && buf[pos] == 0x00 && buf[pos + 1] == 0x00 && buf[pos + 2] == 0x00 && buf[pos + 3] == 0x01) {
@@ -3093,6 +3912,7 @@ static BOOL tandem_rd_is_start_code(const uint8_t *buf, size_t len, size_t pos, 
     if (!self) return nil;
     _active = YES;
     _decodeLock = [[NSLock alloc] init];
+    _srgbSpace = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
 
     self.wantsLayer = YES;
     self.layer.backgroundColor = [NSColor blackColor].CGColor;
@@ -3113,6 +3933,14 @@ static BOOL tandem_rd_is_start_code(const uint8_t *buf, size_t len, size_t pos, 
 }
 
 - (void)dealloc {
+    if (_jpegCanvas) {
+        CGContextRelease(_jpegCanvas);
+        _jpegCanvas = NULL;
+    }
+    if (_srgbSpace) {
+        CGColorSpaceRelease(_srgbSpace);
+        _srgbSpace = NULL;
+    }
     if (_formatDesc) {
         CFRelease(_formatDesc);
         _formatDesc = NULL;
@@ -3181,6 +4009,12 @@ static BOOL tandem_rd_is_start_code(const uint8_t *buf, size_t len, size_t pos, 
     if (!_active) {
         [_decodeLock unlock];
         return;
+    }
+    if (_jpegCanvas) {
+        CGContextRelease(_jpegCanvas);
+        _jpegCanvas = NULL;
+        _jpegCanvasW = 0;
+        _jpegCanvasH = 0;
     }
 
     NSData *newSps = nil;
@@ -3310,21 +4144,145 @@ static BOOL tandem_rd_is_start_code(const uint8_t *buf, size_t len, size_t pos, 
     CFRelease(sampleBuf);
 }
 
-- (void)pushJpegData:(NSData *)jpegData {
-    if (!jpegData || jpegData.length == 0) return;
-    NSImage *image = [[NSImage alloc] initWithData:jpegData];
+- (void)presentJpegCGImage:(CGImageRef)cgImg width:(size_t)w height:(size_t)h {
+    if (!cgImg) return;
+    NSImage *image = [[NSImage alloc] initWithCGImage:cgImg size:NSMakeSize((CGFloat)w, (CGFloat)h)];
     if (!image) return;
-    dispatch_async(dispatch_get_main_queue(), ^{
+    dispatch_block_t apply = ^{
         if (!self->_active) return;
         self->_displayLayer.hidden = YES;
         self->_jpegView.hidden = NO;
         self->_jpegView.image = image;
-    });
+    };
+    if ([NSThread isMainThread]) {
+        apply();
+    } else {
+        dispatch_async(dispatch_get_main_queue(), apply);
+    }
+}
+
+- (BOOL)pushJpegFullBytes:(const uint8_t *)bytes length:(size_t)len outSize:(CGSize *)outSize {
+    if (!bytes || len < 4 || len > TANDEM_RD_MAX_JPEG_BYTES) return NO;
+    CGImageRef img = tandem_rd_decode_jpeg_cgimage(bytes, len);
+    if (!img) return NO;
+
+    size_t w = CGImageGetWidth(img);
+    size_t h = CGImageGetHeight(img);
+    if (w == 0 || h == 0 || w > 4096 || h > 4096) {
+        CGImageRelease(img);
+        return NO;
+    }
+
+    CGImageRef composed = NULL;
+    [_decodeLock lock];
+    if (!_active) {
+        [_decodeLock unlock];
+        CGImageRelease(img);
+        return NO;
+    }
+    if (!_jpegCanvas || _jpegCanvasW != w || _jpegCanvasH != h) {
+        if (_jpegCanvas) {
+            CGContextRelease(_jpegCanvas);
+            _jpegCanvas = NULL;
+        }
+        _jpegCanvasW = 0;
+        _jpegCanvasH = 0;
+        _jpegCanvas = CGBitmapContextCreate(
+            NULL, w, h, 8, w * 4, _srgbSpace,
+            kCGImageAlphaNoneSkipFirst | kCGBitmapByteOrder32Little);
+        if (_jpegCanvas) {
+            _jpegCanvasW = w;
+            _jpegCanvasH = h;
+            CGContextSetBlendMode(_jpegCanvas, kCGBlendModeCopy);
+            CGContextSetInterpolationQuality(_jpegCanvas, kCGInterpolationNone);
+        }
+    }
+    if (_jpegCanvas) {
+        CGContextDrawImage(_jpegCanvas, CGRectMake(0, 0, (CGFloat)w, (CGFloat)h), img);
+        composed = CGBitmapContextCreateImage(_jpegCanvas);
+    }
+    [_decodeLock unlock];
+    CGImageRelease(img);
+
+    if (!composed) return NO;
+    if (outSize) *outSize = CGSizeMake((CGFloat)w, (CGFloat)h);
+    [self presentJpegCGImage:composed width:w height:h];
+    CGImageRelease(composed);
+    return YES;
+}
+
+- (int)pushJpegRectBytes:(const uint8_t *)bytes length:(size_t)len x:(uint16_t)x y:(uint16_t)y w:(uint16_t)w h:(uint16_t)h {
+    if (!bytes || len < 4 || len > TANDEM_RD_MAX_JPEG_BYTES) return 0;
+    if (w == 0 || h == 0 || (uint32_t)x + (uint32_t)w > 4096 || (uint32_t)y + (uint32_t)h > 4096) return 0;
+    CGImageRef img = tandem_rd_decode_jpeg_cgimage(bytes, len);
+    if (!img) return 0;
+
+    if (CGImageGetWidth(img) != (size_t)w || CGImageGetHeight(img) != (size_t)h) {
+        CGImageRelease(img);
+        return 0;
+    }
+
+    CGImageRef composed = NULL;
+    size_t cw = 0, ch = 0;
+    int result = 1;
+    [_decodeLock lock];
+    if (!_active) {
+        result = 0;
+    } else if (!_jpegCanvas || _jpegCanvasW == 0 || _jpegCanvasH == 0 ||
+               (size_t)x + (size_t)w > _jpegCanvasW || (size_t)y + (size_t)h > _jpegCanvasH) {
+        result = -1;
+    } else {
+        CGRect dstRect = CGRectMake((CGFloat)x, (CGFloat)(_jpegCanvasH - (size_t)y - (size_t)h), (CGFloat)w, (CGFloat)h);
+        CGContextSetBlendMode(_jpegCanvas, kCGBlendModeCopy);
+        CGContextSetInterpolationQuality(_jpegCanvas, kCGInterpolationNone);
+        CGContextDrawImage(_jpegCanvas, dstRect, img);
+        composed = CGBitmapContextCreateImage(_jpegCanvas);
+        cw = _jpegCanvasW;
+        ch = _jpegCanvasH;
+        if (!composed) result = 0;
+    }
+    [_decodeLock unlock];
+    CGImageRelease(img);
+
+    if (result == 1 && composed) {
+        [self presentJpegCGImage:composed width:cw height:ch];
+    }
+    if (composed) CGImageRelease(composed);
+    return result;
+}
+
+- (BOOL)copyJpegCanvasPixelAtX:(size_t)x y:(size_t)y r:(uint8_t *)r g:(uint8_t *)g b:(uint8_t *)b {
+    BOOL ok = NO;
+    [_decodeLock lock];
+    if (_jpegCanvas && x < _jpegCanvasW && y < _jpegCanvasH) {
+        const uint8_t *base = (const uint8_t *)CGBitmapContextGetData(_jpegCanvas);
+        size_t stride = CGBitmapContextGetBytesPerRow(_jpegCanvas);
+        if (base && stride >= _jpegCanvasW * 4) {
+            const uint8_t *px = base + y * stride + x * 4;
+            if (b) *b = px[0];
+            if (g) *g = px[1];
+            if (r) *r = px[2];
+            ok = YES;
+        }
+    }
+    [_decodeLock unlock];
+    return ok;
+}
+
+- (void)pushJpegData:(NSData *)jpegData {
+    if (!jpegData || jpegData.length == 0) return;
+    [self pushJpegFullBytes:(const uint8_t *)jpegData.bytes length:jpegData.length outSize:NULL];
 }
 
 - (void)flushSurface {
     [_decodeLock lock];
     _hasReceivedKeyframe = NO;
+    if (_jpegCanvas) {
+        CGContextRelease(_jpegCanvas);
+        _jpegCanvas = NULL;
+        _jpegCanvasW = 0;
+        _jpegCanvasH = 0;
+    }
     [_decodeLock unlock];
     dispatch_async(dispatch_get_main_queue(), ^{
         if (@available(macOS 14.0, *)) {
@@ -3434,6 +4392,26 @@ void tandem_rd_session_set_quality(void *handle, uint8_t quality_preset, uint32_
         if (@available(macOS 12.3, *)) {
             TandemRemoteDesktopSession *session = (__bridge TandemRemoteDesktopSession *)handle;
             [session setQualityPreset:quality_preset maxPixelW:max_pixel_w maxPixelH:max_pixel_h];
+        }
+    }
+}
+
+void tandem_rd_session_set_rect_cb(void *handle, TandemRdRectCb rect_cb) {
+    if (!handle) return;
+    @autoreleasepool {
+        if (@available(macOS 12.3, *)) {
+            TandemRemoteDesktopSession *session = (__bridge TandemRemoteDesktopSession *)handle;
+            [session setRectCb:rect_cb];
+        }
+    }
+}
+
+void tandem_rd_session_set_jpeg_dirty(void *handle, uint8_t enabled) {
+    if (!handle) return;
+    @autoreleasepool {
+        if (@available(macOS 12.3, *)) {
+            TandemRemoteDesktopSession *session = (__bridge TandemRemoteDesktopSession *)handle;
+            [session setJpegDirtyEnabled:(enabled != 0)];
         }
     }
 }

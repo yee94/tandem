@@ -1,0 +1,78 @@
+namespace tandem
+
+priv struct InputLane {
+    sender: transport.InputSender = transport.InputSender {}
+    receiver: transport.InputReceiver = transport.InputReceiver {}
+}
+
+priv const INPUT_LAN_DRAIN_NS: u64 = 250_000_000
+
+// Flush buffered LAN reliable inputs over relay TCP on path change or LAN write
+// failure. Duplicate records are dropped harmlessly by the receiver.
+priv fn flush_lan_inputs(mut lane: InputLane, mut l: Link, fd: std.os.Fd) needs { Sodium, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    let history = lane.sender.take_lan_history()
+    if history.is_empty() { return }
+    let until = std.perf.now_ns() + HELLO_LIMIT
+    for item in history {
+        let n = pack(mut l, transport.INPUT, 0, item.seq, item.payload)?
+        write_all(fd, l.wire[0..n], until)?
+    }
+}
+
+// Attempt a non-blocking write onto the LAN TCP socket first so a full video
+// send buffer never blocks input or leaves a partial TDL1 frame behind.
+priv fn try_send_lan_input(sock: std.os.Fd, data: [u8]) -> bool needs { std.sys.Net, std.sys.Poll } {
+    let attempt: std.Result<u64, std.sys.IoError> = try std.sys.Net.send_vectored2(sock, data, "")
+    let .Ok(first) = attempt else { return false }
+    if first == 0 { return false }
+    if first == data.len { return true }
+    if (try write_bounded(sock, data[first..data.len], std.perf.now_ns() + HELLO_LIMIT, INPUT_LAN_DRAIN_NS)).is_ok() { return true }
+    // A later record must never be appended to a truncated one.
+    std.sys.Net.shutdown_write(sock) ?? ()
+    false
+}
+
+priv fn send_input(mut lane: InputLane, mut l: Link, fd: std.os.Fd, udp: Option<std.os.Fd>, lan: Vec<std.os.Fd>, b: [u8]) needs { Sodium, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    let .Some(pkt) = lane.sender.prepare(b) else { fail refused() }
+    if l.lan_active && lan.len_linear() > 0 {
+        if lane.sender.lan_changed(l.ipv6, l.lan_remote) {
+            flush_lan_inputs(mut lane, mut l, fd)?
+        }
+        let n = pack(mut l, transport.INPUT, 0, pkt.seq, pkt.payload)?
+        if try_send_lan_input(lan.view_linear()[0], l.wire[0..n]) {
+            if pkt.reliable {
+                lane.sender.record_lan(pkt.seq, pkt.payload, l.ipv6, l.lan_remote)
+            }
+            l.measure.up += b.len
+            return
+        }
+        let size = n
+        if !lane.sender.lan_history.is_empty() {
+            flush_lan_inputs(mut lane, mut l, fd)?
+            size = pack(mut l, transport.INPUT, 0, pkt.seq, pkt.payload)?
+        }
+        write_all(fd, l.wire[0..size], std.perf.now_ns() + HELLO_LIMIT)?
+        l.measure.up += b.len
+        return
+    }
+    if !lane.sender.lan_history.is_empty() {
+        flush_lan_inputs(mut lane, mut l, fd)?
+    }
+    let n = pack(mut l, transport.INPUT, 0, pkt.seq, pkt.payload)?
+    if l.direct is .Some(addr) && udp is .Some(sock) {
+        if n <= 1200 { let _ = std.sys.Net.send_to(sock, addr, l.wire[0..n]) ?? 0 }
+        if pkt.reliable {
+            write_all(fd, l.wire[0..n], std.perf.now_ns() + HELLO_LIMIT)?
+        }
+    } else {
+        write_all(fd, l.wire[0..n], std.perf.now_ns() + HELLO_LIMIT)?
+    }
+    l.measure.up += b.len
+}
+
+priv fn receive_input(mut lane: InputLane, seq: u64, b: [u8]) needs { Screen } fails { std.sys.IoError } {
+    let .Some(messages) = lane.receiver.push(seq, b, std.perf.now_ns()) else { fail refused() }
+    for msg in messages {
+        if Screen.apply(msg) != 1 { fail refused() }
+    }
+}

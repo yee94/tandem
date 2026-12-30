@@ -184,8 +184,29 @@ with contextlib.ExitStack() as stack:
         s.sendall(struct.pack('<I4BIII B',12,10,0,1,0,1280,720,1,17))
         assert read(s,4)==struct.pack('<I',524289)
         assert read(s,524289)==b'\x01\xff\xd8'+b'*'*524286
+        s.sendall(struct.pack('<IB',1,17))
+        assert read(s,4)==struct.pack('<I',22)
+        frame = read(s,22)
+        assert frame[15:17] == bytes([1,0xa3]) and frame[17:] == b'\x00\x00\x00\x01\x67'
         s.close()
         print('screen-v1 viewport, input and fragmented frame passed')
+        env['TD_TEST_DESKTOP_PAIR'] = '1'
+        for flags in ([], ['--udp']):
+            sender = run('Bob','link','host',alice,*flags,job=True,cli=host)
+            assert line(sender) == b'waiting'
+            viewer = run('Alice','link','desktop',bob,*flags,job=True,cli=host)
+            for _ in range(10):
+                event = line(viewer)
+                assert event, 'desktop closed before input confirmation'
+                if event == b'pair-ok':
+                    break
+            else:
+                raise AssertionError('no desktop input confirmation')
+            viewer.terminate()
+            viewer.wait(5)
+            sender.wait(5)
+            print('desktop capability negotiation, frames and key release passed', flags)
+        del env['TD_TEST_DESKTOP_PAIR']
     proc = share()
     s = connect(config.replace(b'\trelay',b'\tsplit'),port)
     s.sendall(b'hello')
