@@ -26,6 +26,10 @@ fn disconnect_transport(mut s: State, mut c: vein.Cmds<Msg>) {
 
 fn close_desktop(mut s: State, mut c: vein.Cmds<Msg>) {
     if !s.rd.open { return }
+    if c.env.platform == .Ios || c.env.platform == .Android {
+        mobile.turn(mut c, .Any)
+        mobile.status_bar(mut c, .Auto, false)
+    }
     system.ask_swift(mut c, "rd.close", s.rd.owner.clone(), .RdBridgeReplied)
     s.rd = RdSession {}
 }
@@ -43,6 +47,9 @@ fn open_desktop(mut s: State, mut c: vein.Cmds<Msg>, card: str) {
             peer_name: d.name.clone(), peer_card: card.clone(), peer_host: qualified(d.host_label, s.zone)
         }
         let _ = s.rd.sync_viewport(c.env.platform, c.env.w, c.env.h, rd_default_scale(c.env.platform))
+        if c.env.platform == .Ios || c.env.platform == .Android {
+            mobile.status_bar(mut c, .Light, true)
+        }
         let r = s.rd
         let payload = "${r.owner}\t${r.peer_host}\t${r.device_kind.code()}\t${r.viewport.width}\t${r.viewport.height}\t${r.viewport.scale}\t${r.quality.code()}\t${r.mode.cursor_mode_code()}\t$card"
         system.ask_swift(mut c, "rd.open", payload, .RdOpened(r.owner.clone()))

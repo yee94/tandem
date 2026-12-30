@@ -5,6 +5,7 @@ Package {
     deps: [
         Dep { name: "vein", allow_ffi: true }
         Dep { name: "native", allow_ffi: true }
+        Dep { name: "mobile", allow_ffi: true }
         Dep { name: "system", allow_ffi: true }
     ]
     ffi: .Some { value: Ffi { symbols: ["vein_*", "arc4random_buf"] } }

@@ -500,9 +500,9 @@ pub fn view(s: State, mut v: vein.View<Msg>) {
     if s.rd.open {
         let kb_h: f32 = if s.rd.keyboard_open { 108.0 + std.f32.max(e.safe.b, 10.0) } else { 0.0 }
         let stage_w = std.f32.max(200.0, e.w)
-        let stage_h = std.f32.max(200.0, e.h - kb_h)
-        if std.f32.abs(stage_w - s.rd.gesture.view_w) >= 1.0 || std.f32.abs(stage_h - s.rd.gesture.view_h) >= 1.0 {
-            v.send(.RdSyncViewport(stage_w, stage_h))
+        let stage_h = std.f32.max(1.0, e.h - kb_h)
+        if std.f32.abs(stage_w - s.rd.gesture.view_w) >= 1.0 || std.f32.abs(stage_h - s.rd.gesture.view_h) >= 1.0 || (!s.rd.keyboard_open && std.f32.abs(e.h - s.rd.page_h) >= 1.0) {
+            v.every("rd-layout", 32, .RdSyncViewport(stage_w, stage_h))
         }
         remote_desktop_page(s, pal, mut v)
         return
@@ -1121,7 +1121,13 @@ pub fn on(mut s: State, move msg: Msg, mut c: vein.Cmds<Msg>) {
                     if s.logs.len() > 40 { s.logs.truncate(40) }
                 }
             } else if name == "rd.event" {
+                let connecting = s.rd.phase == .Connecting
                 handle_rd_host_event(mut s, text)
+                if connecting && s.rd.phase == .Live && s.rd.resize_pending {
+                    s.rd.resize_pending = false
+                    let out: Vec<RdInput> = [.Resize(s.rd.device_kind, s.rd.viewport.width, s.rd.viewport.height, s.rd.viewport.scale, s.rd.quality)]
+                    dispatch_rd_inputs(mut s, out, mut c)
+                }
             }
         }
         .Tick => {
@@ -1334,15 +1340,14 @@ pub fn on(mut s: State, move msg: Msg, mut c: vein.Cmds<Msg>) {
             system.haptic(mut c, .Selection)
         }
         .RdToggleRotate => {
-            s.rd.rotated_landscape = !s.rd.rotated_landscape
+            if !s.rd.open { return }
+            let wide = s.rd.page_w > s.rd.page_h
+            s.rd.keyboard_open = false
+            s.rd.modifiers = 0
             let out: Vec<RdInput> = []
             s.rd.gesture.reset(mut out)
-            s.rd.last_resize_key = ""
-            if s.rd.sync_viewport(c.env.platform, c.env.w, c.env.h, rd_default_scale(c.env.platform)) {
-                out.push(.Resize(s.rd.device_kind, s.rd.viewport.width, s.rd.viewport.height, s.rd.viewport.scale, s.rd.quality))
-            }
-            s.rd.bar_place = rd_bar_standard(s.rd.rotated_landscape || c.env.w > c.env.h || s.rd.device_kind == .Desktop)
             dispatch_rd_inputs(mut s, out, mut c)
+            mobile.turn(mut c, if wide { .Portrait } else { .Landscape })
             system.haptic(mut c, .Selection)
         }
         .RdWakeRefresh => {
@@ -1450,10 +1455,17 @@ pub fn on(mut s: State, move msg: Msg, mut c: vein.Cmds<Msg>) {
         }
         .RdSyncViewport(vw, vh) => {
             if !s.rd.open { return }
-            let changed = s.rd.sync_viewport(c.env.platform, vw, vh, rd_default_scale(c.env.platform))
+            let was_wide = s.rd.page_w > s.rd.page_h
+            let changed = s.rd.sync_viewport(c.env.platform, c.env.w, c.env.h, rd_default_scale(c.env.platform))
+            let wide = s.rd.page_w > s.rd.page_h
+            s.rd.bar_place = rd_bar_standard(wide)
+            s.rd.gesture.view_w = vw
+            s.rd.gesture.view_h = vh
             let out: Vec<RdInput> = []
-            s.rd.gesture.refit(s.rd.mode, mut out)
+            if wide != was_wide { s.rd.gesture.reset(mut out) }
+            else { s.rd.gesture.refit(s.rd.mode, mut out) }
             if changed {
+                s.rd.resize_pending = s.rd.phase == .Connecting
                 out.push(.Resize(s.rd.device_kind, s.rd.viewport.width, s.rd.viewport.height, s.rd.viewport.scale, s.rd.quality))
             }
             dispatch_rd_inputs(mut s, out, mut c)
