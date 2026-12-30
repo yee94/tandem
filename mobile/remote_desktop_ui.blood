@@ -2,7 +2,7 @@
 /// - Adaptive layout across desktop windows, tablets, portrait phones, and landscape phones.
 /// - Native video surface with a transparent local pointer overlay.
 /// - Quick 3-mode switcher pill (`触控板` / `直点` / `拖拽`) + Yuri-style collapsible Liquid Glass
-///   floating control bar (fold, health dot, mode cycle, cursor size L/M/S, quality A/HD/SD,
+///   floating control bar (fold, health dot, mode cycle, cursor size, quality,
 ///   fit-to-screen, keyboard & modifier accessory bar, rotate portrait/landscape, wake/refresh, close).
 namespace tandem_mobile
 
@@ -80,25 +80,47 @@ priv fn draw_remote_stage(mut c: vein.Canvas, r: RdSession, stage_w: f32, stage_
     }
 }
 
-priv fn rd_bar_btn(mut v: vein.View<Msg>, key: str, icon: str, text_badge: str, label: str, selected: bool, disabled: bool, pal: Palette, move msg: Msg) {
+priv fn rd_bar_btn(mut v: vein.View<Msg>, key: str, icon: RdIcon, label: str, selected: bool, disabled: bool, move msg: Msg) {
     v.stack(key, vein.Style {
         w: .Fixed(38.0)
         h: .Fixed(38.0)
         align: .Center
         justify: .Center
-        bg: if selected { vein.argb(0x404C_8DFF, 0x404C_8DFF) } else { vein.CLEAR }
+        bg: if selected { vein.argb(0x33FF_FFFF, 0x33FF_FFFF) } else { vein.CLEAR }
         radius: 19.0
         opacity: if disabled { 0.42 } else { 1.0 }
     }) { mut v =>
         if !disabled { v.on_press(move msg) }
         v.states(vein.States { pressed: vein.Look { scale: 0.90, opacity: 0.78 }, fade: 0.1 })
         v.access(label, vein.Access { role: .Button, selected })
-        if text_badge.len() > 0 {
-            v.text(text_badge, vein.Style { font: vein.font(12.0, 800), fg: if selected { pal.accent } else { vein.rgb(0xFFFFFF) }, lines: 1 })
-        } else {
-            v.icon(icon, vein.Style { font: vein.font(16.0, 600), fg: if selected { pal.accent } else { vein.rgb(0xFFFFFF) } })
-        }
+        rd_icon(mut v, icon, 18.0, vein.rgb(0xFFFFFF))
     }
+}
+
+priv fn rd_controls(s: State, pal: Palette, mut v: vein.View<Msg>, extras: bool) {
+    let r = s.rd
+    let live = r.phase == .Live
+    rd_bar_btn(mut v, "rd-fold", .Fold, tr(s.lang, "收起控制栏", "Hide controls"), false, false, .RdToggleBarFold)
+    v.stack("rd-health", vein.Style { w: .Fixed(18.0), h: .Fixed(18.0), align: .Center, justify: .Center }) { mut v =>
+        v.rect(vein.Style { w: .Fixed(7.0), h: .Fixed(7.0), bg: rd_health_color(r, pal), radius: 3.5 })
+    }
+    rd_bar_btn(mut v, "rd-cycle-mode", .Mode(r.mode), r.mode.label(s.lang), r.mode == .Trackpad, !live, .RdCycleMode)
+    if r.mode == .Trackpad && live {
+        rd_bar_btn(mut v, "rd-cursor-size", .Size(r.cursor_size), r.cursor_size.label(s.lang), false, false, .RdCycleCursorSize)
+    }
+    if live {
+        rd_bar_btn(mut v, "rd-quality", .Quality(r.quality), r.quality.label(s.lang), false, false, .RdCycleQuality)
+    }
+    if r.gesture.transform.scale > 1.01 {
+        rd_bar_btn(mut v, "rd-fit", .Fit, tr(s.lang, "适应屏幕", "Fit screen"), false, false, .RdResetZoom)
+    }
+    if extras && r.mode == .Trackpad && live {
+        rd_bar_btn(mut v, "rd-right-click", .RightClick, tr(s.lang, "右键点击", "Right click"), false, false, .RdRightClickNow)
+    }
+    rd_bar_btn(mut v, "rd-keyboard", .Keyboard, tr(s.lang, "键盘与快捷键", "Keyboard"), r.keyboard_open, !live, .RdToggleKeyboard)
+    rd_bar_btn(mut v, "rd-rotate", .Rotate, tr(s.lang, "旋转画面", "Rotate"), false, false, .RdToggleRotate)
+    if extras { rd_bar_btn(mut v, "rd-wake", .Wake, tr(s.lang, "唤醒并刷新画面", "Wake & refresh"), false, !live, .RdWakeRefresh) }
+    rd_bar_btn(mut v, "rd-close", .Close, tr(s.lang, "断开远程桌面", "Close"), false, false, .CloseRemoteDesktop)
 }
 
 priv fn rd_mode_chip(mut v: vein.View<Msg>, mode: RdMode, active: RdMode, lang: Lang, pal: Palette) {
@@ -115,7 +137,7 @@ priv fn rd_mode_chip(mut v: vein.View<Msg>, mode: RdMode, active: RdMode, lang: 
         v.on_press(.RdSetMode(mode))
         v.states(vein.States { pressed: vein.Look { scale: 0.94, opacity: 0.85 }, fade: 0.1 })
         v.access(mode.label(lang), vein.Access { role: .Button, selected: is_on })
-        v.icon(mode.icon(), vein.Style { font: vein.font(12.0, 700), fg: if is_on { pal.accent_fg } else { vein.rgb(0xDCE6F5) } })
+        rd_icon(mut v, .Mode(mode), 14.0, if is_on { pal.accent_fg } else { vein.rgb(0xDCE6F5) })
         v.text(mode.label(lang), vein.Style { font: vein.font(12.0, 700), fg: if is_on { pal.accent_fg } else { vein.rgb(0xDCE6F5) }, lines: 1 })
     }
 }
@@ -245,10 +267,13 @@ priv fn rd_keyboard_accessory(r: RdSession, pal: Palette, lang: Lang, mut v: vei
 pub fn remote_desktop_page(s: State, pal: Palette, mut v: vein.View<Msg>) {
     let r = s.rd
     let e = v.env
-    let wide = e.w > e.h || r.rotated_landscape
+    let wide = if r.keyboard_open && std.f32.abs(e.w - r.page_w) < 2.0 { r.page_w > r.page_h } else { e.w > e.h }
     let kb_h: f32 = if r.keyboard_open { 108.0 + std.f32.max(e.safe.b, 10.0) } else { 0.0 }
     let stage_w = std.f32.max(200.0, e.w)
-    let stage_h = std.f32.max(200.0, e.h - kb_h)
+    let stage_h = std.f32.max(1.0, e.h - kb_h)
+    let vertical_room = stage_h - e.safe.t - std.f32.max(e.safe.b, 14.0) - 14.0
+    let bar_vertical = wide && vertical_room >= (if r.gesture.transform.scale > 1.01 { 346.0 } else { 306.0 })
+    let extras = bar_vertical && vertical_room >= 426.0
 
     // 16ms inertia & click-pulse driver while gesture inertia or click pulse/ripple is active.
     if r.phase == .Connecting { v.every("rd-deadline", 1000, .RdDeadline) }
@@ -318,6 +343,12 @@ pub fn remote_desktop_page(s: State, pal: Palette, mut v: vein.View<Msg>) {
                 rd_mode_chip(mut v, .Trackpad, r.mode, s.lang, pal)
                 rd_mode_chip(mut v, .Cursor, r.mode, s.lang, pal)
                 rd_mode_chip(mut v, .Drag, r.mode, s.lang, pal)
+                if wide && !extras && r.phase == .Live && !r.bar_folded {
+                    if r.mode == .Trackpad {
+                        rd_bar_btn(mut v, "rd-right-click", .RightClick, tr(s.lang, "右键点击", "Right click"), false, false, .RdRightClickNow)
+                    }
+                    rd_bar_btn(mut v, "rd-wake", .Wake, tr(s.lang, "唤醒并刷新画面", "Wake & refresh"), false, false, .RdWakeRefresh)
+                }
 
                 // Compact live telemetry badge on wider viewports
                 if stage_w >= 460.0 && r.video_active && r.fps > 0 {
@@ -383,8 +414,7 @@ pub fn remote_desktop_page(s: State, pal: Palette, mut v: vein.View<Msg>) {
 
         // 4. Yuri-style collapsible dark HUD floating control bar
         //    Snaps to bottom in portrait or trailing-edge vertical in landscape/wide windows.
-        let bar_vertical = wide
-        let bar_pin: u32 = if bar_vertical { vein.PIN_R | vein.PIN_B } else { vein.PIN_R | vein.PIN_B }
+        let bar_pin: u32 = vein.PIN_R | vein.PIN_B
         let bar_insets = vein.Insets {
             l: 12.0
             t: e.safe.t + 62.0
@@ -410,7 +440,6 @@ pub fn remote_desktop_page(s: State, pal: Palette, mut v: vein.View<Msg>) {
                 v.rect(vein.Style { w: .Fixed(10.0), h: .Fixed(10.0), bg: rd_health_color(r, pal), radius: 5.0 })
             }
         } else {
-            let live = r.phase == .Live
             let bar_style = vein.Style {
                 pad: vein.all(4.0)
                 gap: 2.0
@@ -424,49 +453,13 @@ pub fn remote_desktop_page(s: State, pal: Palette, mut v: vein.View<Msg>) {
                 v.col("rd-bar", bar_style) { mut v =>
                     v.pin(bar_pin, bar_insets)
                     rd_glass_hud(mut v, s.liquid_glass)
-                    rd_bar_btn(mut v, "rd-fold", "arrow.down.right.and.arrow.up.left", "", tr(s.lang, "收起控制栏", "Hide controls"), false, false, pal, .RdToggleBarFold)
-                    v.stack("rd-health", vein.Style { w: .Fixed(26.0), h: .Fixed(18.0), align: .Center, justify: .Center }) { mut v =>
-                        v.rect(vein.Style { w: .Fixed(7.0), h: .Fixed(7.0), bg: rd_health_color(r, pal), radius: 3.5 })
-                    }
-                    rd_bar_btn(mut v, "rd-cycle-mode", r.mode.icon(), "", r.mode.label(s.lang), r.mode == .Trackpad, !live, pal, .RdCycleMode)
-                    if r.mode == .Trackpad && live {
-                        rd_bar_btn(mut v, "rd-cursor-size", "", r.cursor_size.tag(), tr(s.lang, "光标大小", "Cursor size"), false, false, pal, .RdCycleCursorSize)
-                    }
-                    if live {
-                        rd_bar_btn(mut v, "rd-quality", "", r.quality.badge(), r.quality.label(s.lang), r.quality == .High, false, pal, .RdCycleQuality)
-                    }
-                    if r.gesture.transform.scale > 1.01 {
-                        rd_bar_btn(mut v, "rd-fit", "viewfinder", "", tr(s.lang, "适应屏幕", "Fit screen"), false, false, pal, .RdResetZoom)
-                    }
-                    if r.mode == .Trackpad && live {
-                        rd_bar_btn(mut v, "rd-right-click", "contextualmenu.and.cursorarrow", "", tr(s.lang, "右键点击", "Right click"), false, false, pal, .RdRightClickNow)
-                    }
-                    rd_bar_btn(mut v, "rd-keyboard", "keyboard", "", tr(s.lang, "键盘与快捷键", "Keyboard"), r.keyboard_open, !live, pal, .RdToggleKeyboard)
-                    rd_bar_btn(mut v, "rd-rotate", "rotate.right", "", tr(s.lang, "旋转画面", "Rotate"), r.rotated_landscape, false, pal, .RdToggleRotate)
-                    rd_bar_btn(mut v, "rd-wake", "sun.max", "", tr(s.lang, "唤醒并刷新画面", "Wake & refresh"), false, !live, pal, .RdWakeRefresh)
-                    rd_bar_btn(mut v, "rd-close", "xmark", "", tr(s.lang, "断开远程桌面", "Close"), false, false, pal, .CloseRemoteDesktop)
+                    rd_controls(s, pal, mut v, extras)
                 }
             } else {
                 v.row("rd-bar", bar_style) { mut v =>
                     v.pin(bar_pin, bar_insets)
                     rd_glass_hud(mut v, s.liquid_glass)
-                    rd_bar_btn(mut v, "rd-fold", "arrow.down.right.and.arrow.up.left", "", tr(s.lang, "收起控制栏", "Hide controls"), false, false, pal, .RdToggleBarFold)
-                    v.stack("rd-health", vein.Style { w: .Fixed(18.0), h: .Fixed(26.0), align: .Center, justify: .Center }) { mut v =>
-                        v.rect(vein.Style { w: .Fixed(7.0), h: .Fixed(7.0), bg: rd_health_color(r, pal), radius: 3.5 })
-                    }
-                    rd_bar_btn(mut v, "rd-cycle-mode", r.mode.icon(), "", r.mode.label(s.lang), r.mode == .Trackpad, !live, pal, .RdCycleMode)
-                    if r.mode == .Trackpad && live {
-                        rd_bar_btn(mut v, "rd-cursor-size", "", r.cursor_size.tag(), tr(s.lang, "光标大小", "Cursor size"), false, false, pal, .RdCycleCursorSize)
-                    }
-                    if live {
-                        rd_bar_btn(mut v, "rd-quality", "", r.quality.badge(), r.quality.label(s.lang), r.quality == .High, false, pal, .RdCycleQuality)
-                    }
-                    if r.gesture.transform.scale > 1.01 {
-                        rd_bar_btn(mut v, "rd-fit", "viewfinder", "", tr(s.lang, "适应屏幕", "Fit screen"), false, false, pal, .RdResetZoom)
-                    }
-                    rd_bar_btn(mut v, "rd-keyboard", "keyboard", "", tr(s.lang, "键盘与快捷键", "Keyboard"), r.keyboard_open, !live, pal, .RdToggleKeyboard)
-                    rd_bar_btn(mut v, "rd-rotate", "rotate.right", "", tr(s.lang, "旋转画面", "Rotate"), r.rotated_landscape, false, pal, .RdToggleRotate)
-                    rd_bar_btn(mut v, "rd-close", "xmark", "", tr(s.lang, "断开远程桌面", "Close"), false, false, pal, .CloseRemoteDesktop)
+                    rd_controls(s, pal, mut v, extras)
                 }
             }
         }

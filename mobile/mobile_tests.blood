@@ -705,6 +705,35 @@ test "trackpad, cursor, and drag modes + wire encoders follow Yuri semantics" {
     assert cm_host.len() == 2 && cm_host.byte(0) == 23 && cm_host.byte(1) == 0
 }
 
+test "remote desktop follows native rotation before the first frame and maps touches to the displayed image" {
+    for env in [IOS_PHONE, ANDROID_PHONE] {
+        let t = open_logged_in_app(env)
+        t.tap("quick-rd")
+        let owner = t.state().rd.owner.clone()
+        let wide = vein.Env { w: env.h, h: env.w, platform: env.platform }
+        t.set_env(wide)
+        t.wait(48)
+        assert t.state().rd.resize_pending && t.state().rd.viewport.width == 1280
+        for frame in ["1600\t2560", "2560\t1440"] {
+            let b = std.bytes.Bytes.new()
+            vein.put_str(mut b, "rd.event")
+            vein.put_str(mut b, "$owner\tvideo\t$frame\th264")
+            t.answer("host", 0, b.view_of())
+            assert !t.state().rd.resize_pending && t.state().rd.phase == .Live
+            let g = t.state().rd.gesture
+            let p = rd_project_cursor(RdPoint { x: 0.25, y: 0.7 }, g.view_w, g.view_h, g.remote_w, g.remote_h, g.transform)
+            let .Some(hit) = rd_desktop_point(p.x, p.y, g.view_w, g.view_h, g.remote_w, g.remote_h, g.transform) else { assert false; return }
+            assert std.f32.abs(hit.x - 0.25) < 0.001 && std.f32.abs(hit.y - 0.7) < 0.001
+        }
+        t.tap("rd-rotate")
+        assert t.state().rd.viewport.width == 1280
+        t.set_env(env)
+        t.wait(48)
+        assert t.state().rd.viewport.width == 800 && t.state().rd.gesture.view_h == env.h
+        t.tap("rd-close")
+    }
+}
+
 test "vein.Probe end-to-end Remote Desktop workflow across iPhone, Android, and Desktop viewports" {
     let t = open_logged_in_app(IOS_PHONE)
     pick_tab(mut t, 1)
@@ -731,8 +760,26 @@ test "vein.Probe end-to-end Remote Desktop workflow across iPhone, Android, and 
     t.tap("rd-cycle-mode")
     assert t.state().rd.mode == .Trackpad && t.state().rd.mode.cursor_mode_code() == 1
 
+    for preset in [RdCursorSize.Medium, RdCursorSize.Small, RdCursorSize.Large] {
+        t.tap("rd-cursor-size")
+        assert t.state().rd.cursor_size == preset
+    }
+    for q in [RdQuality.High, RdQuality.Saver, RdQuality.Auto] {
+        t.tap("rd-quality")
+        assert t.state().rd.quality == q
+    }
+    t.tap("rd-keyboard")
+    t.wait(48)
+    assert t.state().rd.viewport.height == 1280 && t.state().rd.gesture.view_h < IOS_PHONE.h
     t.tap("rd-rotate")
-    assert t.state().rd.rotated_landscape && t.state().rd.viewport.width == 1280 && t.state().rd.viewport.height == 720
+    assert !t.state().rd.keyboard_open && t.state().rd.viewport.width == 800
+    t.set_env(vein.Env { w: 874.0, h: 402.0, platform: .Ios })
+    t.wait(48)
+    assert t.state().rd.viewport.width == 1280 && t.state().rd.viewport.height == 720
+    assert t.state().rd.gesture.view_w == 874.0 && t.state().rd.gesture.view_h == 402.0
+    t.set_env(IOS_PHONE)
+    t.wait(48)
+    assert t.state().rd.viewport.width == 800 && t.state().rd.viewport.height == 1280
     t.tap("rd-close")
     assert !t.state().rd.open && t.shows("devices-card")
 

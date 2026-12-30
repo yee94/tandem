@@ -101,10 +101,6 @@ pub fn RdQuality.label(q: RdQuality, lang: Lang) -> str {
     }
 }
 
-pub fn RdQuality.badge(q: RdQuality) -> str {
-    match q { .Auto => "A", .High => "HD", .Saver => "SD" }
-}
-
 /// Three Yuri-aligned interaction modes.
 @derive(Copy, Eq)
 pub enum RdMode { Trackpad, Cursor, Drag }
@@ -139,14 +135,6 @@ pub fn RdMode.hint(m: RdMode, lang: Lang) -> str {
     }
 }
 
-pub fn RdMode.icon(m: RdMode) -> str {
-    match m {
-        .Trackpad => "cursorarrow.motionlines"
-        .Cursor => "hand.point.up.left"
-        .Drag => "hand.draw"
-    }
-}
-
 /// Local cursor size presets in Trackpad mode (aligned with Yuri: L=36, M=28, S=22).
 @derive(Copy, Eq)
 pub enum RdCursorSize { Large, Medium, Small }
@@ -159,8 +147,12 @@ pub fn RdCursorSize.px(c: RdCursorSize) -> f32 {
     match c { .Large => 36.0, .Medium => 28.0, .Small => 22.0 }
 }
 
-pub fn RdCursorSize.tag(c: RdCursorSize) -> str {
-    match c { .Large => "L", .Medium => "M", .Small => "S" }
+pub fn RdCursorSize.label(c: RdCursorSize, lang: Lang) -> str {
+    match c {
+        .Large => tr(lang, "大光标", "Large cursor")
+        .Medium => tr(lang, "中光标", "Medium cursor")
+        .Small => tr(lang, "小光标", "Small cursor")
+    }
 }
 
 /// Connection lifecycle phase.
@@ -1134,7 +1126,9 @@ pub struct RdSession {
     // Adaptive display & rotation
     pub device_kind: RdDeviceKind = .Phone
     pub quality: RdQuality = .Auto
-    pub rotated_landscape: bool = false
+    pub page_w: f32 = 0.0
+    pub page_h: f32 = 0.0
+    pub resize_pending: bool = false
     pub viewport: RdViewport = RdViewport { width: 800, height: 1280, scale: 2, pixels_w: 1600, pixels_h: 2560 }
     pub last_resize_key: str = ""
 
@@ -1171,10 +1165,13 @@ pub fn RdSession.host_is_windows(r: RdSession) -> bool {
 /// orientation, screen bounds, pixel ratio, and quality preset.
 /// Returns `true` if the target viewport changed and a `resize` packet should be sent.
 pub fn RdSession.sync_viewport(mut r: RdSession, platform: vein.Platform, raw_w: f32, raw_h: f32, scale: f32) -> bool {
-    let w_eff = if r.rotated_landscape && raw_h > raw_w { raw_h } else { raw_w }
-    let h_eff = if r.rotated_landscape && raw_h > raw_w { raw_w } else { raw_h }
-    let vw = std.f32.max(200.0, w_eff)
-    let vh = std.f32.max(200.0, h_eff)
+    // A keyboard can shrink the local surface without changing the remote display.
+    if !r.keyboard_open || std.f32.abs(r.page_w - raw_w) >= 2.0 {
+        r.page_w = raw_w
+        r.page_h = raw_h
+    }
+    let vw = std.f32.max(200.0, r.page_w)
+    let vh = std.f32.max(200.0, r.page_h)
     let dev = rd_detect_device_kind(platform, vw, vh)
     let scale_x100 = (std.f32.max(1.0, std.f32.min(4.0, scale)) * 100.0 + 0.5).to_u32()
     let vp = rd_recommended_viewport(dev, vw.to_u32(), vh.to_u32(), scale_x100, r.quality)
@@ -1182,8 +1179,6 @@ pub fn RdSession.sync_viewport(mut r: RdSession, platform: vein.Platform, raw_w:
 
     r.device_kind = dev
     r.viewport = vp
-    r.gesture.view_w = raw_w
-    r.gesture.view_h = raw_h
     if !r.video_active {
         r.gesture.remote_w = vp.width.to_f32()
         r.gesture.remote_h = vp.height.to_f32()

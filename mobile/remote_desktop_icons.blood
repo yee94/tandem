@@ -1,0 +1,138 @@
+namespace tandem_mobile
+
+// Shared 24-unit artwork for both orientations and the mode switcher.
+@derive(Copy)
+priv enum RdIcon { Fold, Mode(RdMode), Size(RdCursorSize), Quality(RdQuality), Fit, Keyboard, Rotate, Close, RightClick, Wake }
+
+priv fn rd_icon(mut v: vein.View<Msg>, icon: RdIcon, size: f32, ink: vein.Color) {
+    v.canvas(vein.Style { w: .Fixed(size), h: .Fixed(size) }) { mut c =>
+        c.scale(size / 24.0, size / 24.0)
+        c.line_style(1.8, .Round, .Round)
+        c.begin()
+        match icon {
+            .Size(preset) => {
+                let k: f32 = match preset { .Large => 1.0, .Medium => 0.84, .Small => 0.68 }
+                c.save()
+                c.translate(3.5 * (1.0 - k), 3.5 * (1.0 - k))
+                c.scale(k, k)
+                c.move_to(4.5, 3.5)
+                c.line_to(4.5, 17.5)
+                c.line_to(8.6, 13.7)
+                c.line_to(11.4, 19.2)
+                c.line_to(13.8, 18.0)
+                c.line_to(11.0, 12.6)
+                c.line_to(16.2, 12.3)
+                c.close()
+                c.stroke_path(ink)
+                c.restore()
+                c.begin()
+                c.line_style(1.6, .Round, .Round)
+                c.move_to(16.5, 4.5); c.line_to(20.0, 4.5); c.line_to(20.0, 8.0)
+                c.move_to(20.0, 4.5); c.line_to(15.5, 9.0)
+            }
+            .Quality(q) => match q {
+                .Auto => {
+                    c.move_to(3.0, 5.0); c.line_to(10.0, 5.0)
+                    c.move_to(14.0, 5.0); c.line_to(21.0, 5.0)
+                    c.move_to(14.0, 3.0); c.line_to(14.0, 7.0)
+                    c.move_to(3.0, 12.0); c.line_to(8.0, 12.0)
+                    c.move_to(12.0, 12.0); c.line_to(21.0, 12.0)
+                    c.move_to(8.0, 10.0); c.line_to(8.0, 14.0)
+                    c.move_to(3.0, 19.0); c.line_to(12.0, 19.0)
+                    c.move_to(16.0, 19.0); c.line_to(21.0, 19.0)
+                    c.move_to(16.0, 17.0); c.line_to(16.0, 21.0)
+                }
+                .High => {
+                    c.move_to(12.0, 2.5)
+                    c.cubic_to(14.0, 11.0, 13.0, 10.0, 21.5, 12.0)
+                    c.cubic_to(13.0, 14.0, 14.0, 13.0, 12.0, 21.5)
+                    c.cubic_to(10.0, 13.0, 11.0, 14.0, 2.5, 12.0)
+                    c.cubic_to(11.0, 10.0, 10.0, 11.0, 12.0, 2.5)
+                    c.close(); c.fill_path(ink, .NonZero); c.stroke_path(ink)
+                    c.dot(4.0, 20.0, 2.0, ink)
+                    c.begin()
+                    c.move_to(18.0, 4.0); c.line_to(22.0, 4.0)
+                    c.move_to(20.0, 2.0); c.line_to(20.0, 6.0)
+                }
+                .Saver => {
+                    c.move_to(11.0, 20.0)
+                    c.cubic_to(2.4, 20.0, 1.4, 7.6, 9.8, 6.1)
+                    c.cubic_to(15.5, 5.0, 17.0, 4.48, 19.0, 2.0)
+                    c.cubic_to(20.0, 4.0, 21.0, 6.18, 21.0, 10.0)
+                    c.cubic_to(21.0, 15.5, 16.22, 20.0, 11.0, 20.0)
+                    c.move_to(2.0, 21.0)
+                    c.cubic_to(2.0, 18.0, 3.85, 15.64, 7.08, 15.0)
+                    c.cubic_to(9.5, 14.52, 12.0, 13.0, 13.0, 12.0)
+                }
+            }
+            .Mode(mode) => match mode {
+                .Trackpad => {
+                    c.move_to(3.0, 3.0); c.line_to(20.0, 10.0); c.line_to(12.5, 12.5)
+                    c.line_to(10.0, 20.0); c.close()
+                    c.move_to(12.5, 12.5); c.line_to(19.0, 19.0)
+                }
+                .Cursor => {
+                    c.ellipse(12.0, 12.0, 10.0, 10.0)
+                    c.ellipse(12.0, 12.0, 6.0, 6.0)
+                    c.ellipse(12.0, 12.0, 2.0, 2.0)
+                }
+                .Drag => {
+                    c.move_to(8.0, 13.0); c.line_to(8.0, 4.5)
+                    c.cubic_to(8.0, 2.5, 11.0, 2.5, 11.0, 4.5); c.line_to(11.0, 11.0)
+                    c.move_to(11.0, 4.5); c.line_to(11.0, 2.5)
+                    c.cubic_to(11.0, 0.5, 14.0, 0.5, 14.0, 2.5); c.line_to(14.0, 11.0)
+                    c.move_to(14.0, 4.0); c.cubic_to(14.0, 2.0, 17.0, 2.0, 17.0, 4.0); c.line_to(17.0, 11.0)
+                    c.move_to(17.0, 7.0); c.cubic_to(17.0, 5.0, 20.0, 5.0, 20.0, 7.0); c.line_to(20.0, 15.5)
+                    c.cubic_to(20.0, 23.0, 9.0, 25.0, 5.5, 15.5)
+                    c.line_to(3.5, 11.0); c.quad_to(5.5, 9.0, 8.0, 13.0)
+                }
+            }
+            .Keyboard => {
+                for i in 0u64..4u64 {
+                    let x = 3.0 + i.to_f32() * 5.0
+                    c.fill(x, 5.0, 3.0, 3.0, 0.0, ink)
+                    c.fill(x, 11.0, 3.0, 3.0, 0.0, ink)
+                }
+                c.fill(3.0, 17.0, 18.0, 2.0, 0.0, ink)
+                return
+            }
+            .Rotate => {
+                c.translate(12.0, 12.0); c.rotate(0.7853982)
+                c.round_rect(-7.0, -10.0, 14.0, 20.0, 2.0)
+                c.dot(0.0, 6.0, 1.0, ink)
+            }
+            .Close => {
+                c.move_to(6.0, 6.0); c.line_to(18.0, 18.0)
+                c.move_to(6.0, 18.0); c.line_to(18.0, 6.0)
+            }
+            .Fold => {
+                c.move_to(14.0, 10.0); c.line_to(21.0, 3.0)
+                c.move_to(20.0, 10.0); c.line_to(14.0, 10.0); c.line_to(14.0, 4.0)
+                c.move_to(3.0, 21.0); c.line_to(10.0, 14.0)
+                c.move_to(4.0, 14.0); c.line_to(10.0, 14.0); c.line_to(10.0, 20.0)
+            }
+            .Fit => {
+                c.move_to(3.0, 7.0); c.line_to(3.0, 5.0); c.quad_to(3.0, 3.0, 5.0, 3.0); c.line_to(7.0, 3.0)
+                c.move_to(17.0, 3.0); c.line_to(19.0, 3.0); c.quad_to(21.0, 3.0, 21.0, 5.0); c.line_to(21.0, 7.0)
+                c.move_to(21.0, 17.0); c.line_to(21.0, 19.0); c.quad_to(21.0, 21.0, 19.0, 21.0); c.line_to(17.0, 21.0)
+                c.move_to(7.0, 21.0); c.line_to(5.0, 21.0); c.quad_to(3.0, 21.0, 3.0, 19.0); c.line_to(3.0, 17.0)
+            }
+            .RightClick => {
+                c.round_rect(5.0, 2.0, 14.0, 20.0, 7.0)
+                c.move_to(5.0, 10.0); c.line_to(19.0, 10.0)
+                c.move_to(12.0, 2.0); c.line_to(12.0, 10.0)
+                c.dot(15.4, 6.8, 1.6, ink)
+            }
+            .Wake => {
+                c.ellipse(12.0, 12.0, 4.5, 4.5)
+                for i in 0u64..8u64 {
+                    let a = i.to_f32() * 0.7853982
+                    let x = std.f32.cos(a)
+                    let y = std.f32.sin(a)
+                    c.move_to(12.0 + 8.0*x, 12.0 + 8.0*y); c.line_to(12.0 + 10.0*x, 12.0 + 10.0*y)
+                }
+            }
+        }
+        c.stroke_path(ink)
+    }
+}
