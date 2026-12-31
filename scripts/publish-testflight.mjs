@@ -169,7 +169,7 @@ async function isBuildAssociated(groupId, buildId, visibility) {
   return false;
 }
 
-async function associateBuild(groupId, buildId, visibility, refreshBuild) {
+async function associateBuild(groupId, buildId, visibility, refreshBuild, automaticallyDistributes = false) {
   const relationship = `/v1/betaGroups/${groupId}/relationships/builds`;
   if (await isBuildAssociated(groupId, buildId, visibility)) return buildId;
   let result;
@@ -179,6 +179,12 @@ async function associateBuild(groupId, buildId, visibility, refreshBuild) {
       body: JSON.stringify({ data: [{ type: 'builds', id: buildId }] }),
     });
     if (result.response.ok || result.response.status === 409) break;
+    if (automaticallyDistributes && result.response.status === 422 && reviewErrorText(result).includes('Cannot add internal group to a build')) {
+      const detail = assertSuccess(await api(`/v1/builds/${buildId}/buildBetaDetail`), 'Verify automatic internal TestFlight distribution');
+      const state = detail?.data?.attributes?.internalBuildState;
+      if (state === 'IN_BETA_TESTING') return buildId;
+      throw new Error(`TestFlight automatically distributes to this internal group, but build ${buildId} has internal state ${state ?? 'unknown'}.`);
+    }
     if (result.response.status === 404) {
       if (await isBuildAssociated(groupId, buildId, visibility)) return buildId;
       const inverse = await api(`/v1/builds/${buildId}/relationships/betaGroups`, {
@@ -285,12 +291,13 @@ async function main() {
     if (internalGroups.length !== 1) {
       throw new Error(`Expected one internal TestFlight group for ${bundleId}; found ${internalGroups.length}.`);
     }
-    build.id = await associateBuild(internalGroups[0].id, build.id, 'internal', () => waitForProcessedBuild(app.id));
+    const internalGroup = internalGroups[0];
+    build.id = await associateBuild(internalGroup.id, build.id, 'internal', () => waitForProcessedBuild(app.id), internalGroup.attributes.hasAccessToAllBuilds === true);
     console.log(`Internal TestFlight build ${marketingVersion} (${buildNumber}): verified`);
     if (process.env.GITHUB_STEP_SUMMARY) {
       appendFileSync(
         process.env.GITHUB_STEP_SUMMARY,
-        `## iOS Internal TestFlight\n\n- Version: \`${releaseVersion}\` (Build \`${buildNumber}\`)\n- Group: \`${internalGroups[0].attributes.name}\`\n- Status: verified\n\n`,
+        `## iOS Internal TestFlight\n\n- Version: \`${releaseVersion}\` (Build \`${buildNumber}\`)\n- Group: \`${internalGroup.attributes.name}\`\n- Status: verified\n\n`,
       );
     }
   }
