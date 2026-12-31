@@ -40,7 +40,7 @@ priv fn check_join(root: str, nonce: [u8], box: std.bytes.Bytes, auto: bool) -> 
         let scope = parts[0].split("/")
         udp_enabled = scope.len() == 2
         if (!udp_enabled && (scope.len() != 3 || scope[2] != "tcp")) || scope[0] != "TDP2" { fail refused() }
-        if scope[1] != "host-v1" { let _ = local_port(scope[1])? }
+        if scope[1] != "host-v1" && scope[1] != "service-v1" { let _ = local_port(scope[1])? }
         service = scope[1].clone()
     } else if parts[0] != "Tandem/bridge/v1" { fail refused() }
     let duplex = parts[4] == "connect" || parts[4] == "share"

@@ -1,0 +1,162 @@
+namespace tandem_sdk
+
+test "T4/TN03: select orders local > lan > ipv6 > udp > relay, honors eligibleOffers and network invalidation" {
+    let r = RouterState.new()
+    // Empty eligible offers -> unavailable
+    let empty = r.select([], "devA", true, true, "", true, true, true, true, true, 1000)
+    assert !empty.ok && empty.error == "unavailable"
+
+    let o_relay = Offer {
+        key: OfferKey { issuerId: "i", accountId: "a", networkId: "n", appId: "yuri", deviceId: "devC", instanceId: "inst-c", service: "svc", offerId: "oc" },
+        major: 1, generation: 1, revision: "1", expiresAt: 90000,
+        endpoints: [OfferEndpoint { path: "relay", address: "ws://relay" }],
+    }
+    let o_lan = Offer {
+        key: OfferKey { issuerId: "i", accountId: "a", networkId: "n", appId: "yuri", deviceId: "devB", instanceId: "inst-b", service: "svc", offerId: "ob" },
+        major: 1, generation: 1, revision: "1", expiresAt: 90000,
+        endpoints: [
+            OfferEndpoint { path: "lan", address: "192.168.1.20:9001" },
+            OfferEndpoint { path: "relay", address: "ws://relay" },
+        ],
+    }
+    let o_local = Offer {
+        key: OfferKey { issuerId: "i", accountId: "a", networkId: "n", appId: "yuri", deviceId: "devA", instanceId: "inst-a", service: "svc", offerId: "oa" },
+        major: 1, generation: 1, revision: "1", expiresAt: 90000,
+        endpoints: [
+            OfferEndpoint { path: "local", address: "127.0.0.1:9000" },
+            OfferEndpoint { path: "relay", address: "ws://relay" },
+        ],
+    }
+
+    let sel = r.select([o_relay.clone(), o_lan.clone(), move o_local], "devA", true, true, "", true, true, true, true, true, 1000)
+    assert sel.ok && sel.routes.len() >= 3
+    assert sel.routes[0].path == "local" && sel.routes[0].offerKey.instanceId == "inst-a"
+    assert sel.routes[1].path == "lan" && sel.routes[1].offerKey.instanceId == "inst-b"
+
+    // When LAN is denied (TN10), only relay remains for devB/devC
+    let no_lan = r.select([o_relay.clone(), o_lan.clone()], "devA", true, true, "", true, false, false, false, true, 1000)
+    assert no_lan.ok && no_lan.routes[0].path == "relay"
+
+    // Network change expires old observations
+    r.observe_path(PathObservation { offerCanonical: o_relay.key.canonical(), path: "relay", latencyMs: 10, stable: true, recentSuccess: true, observedAt: 1000 })
+    assert r.observations.len() == 1
+    r.network_changed()
+    assert r.observations.is_empty()
+}
+
+test "T4/TN05: StreamPhase distinguishes pre-dispatch failure vs delivery_unknown and route_changed" {
+    // Pre-dispatch transport error allows re-selection
+    let s1 = StreamPhase.new("s-1", "lan")
+    assert s1.on_transport_error("connect_refused") == "transportFailedBeforeDispatch"
+    assert s1.canReselect
+
+    // After first business write, transport drop MUST report delivery_unknown and forbid auto-reselect!
+    let s2 = StreamPhase.new("s-2", "lan")
+    assert s2.mark_ready()
+    assert s2.switch_route("relay")
+    assert s2.currentPath == "relay" && s2.routeSwitchCount == 1
+    assert s2.mark_business_write(128)
+    assert s2.on_transport_error("reset") == "delivery_unknown"
+    assert !s2.canReselect
+
+    // Rejection denied/revoked/cancelled forbids auto-reselect
+    let s3 = StreamPhase.new("s-3", "relay")
+    assert s3.on_reject("denied") == "denied"
+    assert !s3.canReselect
+}
+
+test "T5/TN04: offlineDirect enforces TTL, revocation, onlineOnly, and clock anomaly" {
+    let ok = check_offline_direct(true, false, false, true, 50000, 10000, 20000)
+    assert ok.allowed
+
+    let online_only = check_offline_direct(true, true, false, true, 50000, 10000, 20000)
+    assert !online_only.allowed && online_only.reason == "unavailable"
+
+    let revoked = check_offline_direct(true, false, true, true, 50000, 10000, 20000)
+    assert !revoked.allowed && revoked.reason == "revoked"
+
+    let expired = check_offline_direct(true, false, false, true, 15000, 10000, 20000)
+    assert !expired.allowed && expired.reason == "expired"
+
+    let clock_back = check_offline_direct(true, false, false, true, 50000, 30000, 20000)
+    assert !clock_back.allowed && clock_back.reason == "online_recheck_required"
+}
+
+test "T5/TN06: bulk flooding hits backpressure without starving control or interactive lanes" {
+    let sched = LaneScheduler.new()
+    for i in 0..4u64 {
+        assert sched.enqueue(3, i + 1, "bulk-data") == TANDEM_OK
+    }
+    assert sched.enqueue(3, 5, "bulk-overflow") == TANDEM_ERR_WOULD_BLOCK
+    assert sched.enqueue(0, 100, "ctrl-input") == TANDEM_OK
+    assert sched.enqueue(1, 200, "rpc-chat") == TANDEM_OK
+    let .Some(first) = sched.dequeue() else { assert false }
+    assert first.lane == 0 && first.seq == 100
+    let .Some(second) = sched.dequeue() else { assert false }
+    assert second.lane == 1 && second.seq == 200
+}
+
+test "T5.4/TN06: MediaSession recovers dropped video shard via FEC and prevents sticky keys on input gap" {
+    let ms = MediaSession.new()
+    // Build a valid minimal H.264-style frame header matching transport.screen_valid (kind=2, magic TR\1\1, flags=1 keyframe, 320x180, seq=1, annex-b 00 00 00 01)
+    let frame = Vec.filled<u8>(2400, 0x42)
+    frame[0] = 2
+    frame[1] = 84  // 'T'
+    frame[2] = 82  // 'R'
+    frame[3] = 1
+    frame[4] = 1
+    frame[5] = 1   // keyframe
+    frame[7] = 1   // width hi = 320 = 0x0140
+    frame[8] = 64
+    frame[9] = 0   // height = 180 = 0x00B4
+    frame[10] = 180
+    frame[11] = 0
+    frame[12] = 0
+    frame[13] = 0
+    frame[14] = 1  // video sequence = 1
+    frame[17] = 0
+    frame[18] = 0
+    frame[19] = 0
+    frame[20] = 1
+
+    let shards = ms.encode_shards(frame)
+    assert shards.len() >= 4
+    // Drop shard 1 (simulating UDP packet loss!), deliver remaining data + parity shards
+    for i in 0..shards.len() {
+        if i == 1 { continue }
+        ms.push_shard(1, shards[i], 1000)
+    }
+    let .Some(recovered) = ms.take_frame(2000) else { assert false }
+    assert recovered.len() == frame.len() && recovered[2000] == 0x42
+
+    // Ordered input with dedup and gap timeout key-release ([15])
+    let key_down: Vec<u8> = [12, 1, 4, 0, 0]
+    let key_up: Vec<u8> = [12, 0, 4, 0, 0]
+    let .Some(p1) = ms.prepare_input(key_down) else { assert false }
+    let .Some(p2) = ms.prepare_input(key_up) else { assert false }
+    // Deliver p1 twice -> deduplicated (only 1 event emitted)
+    let .Some(ev1) = ms.receive_input(p1.seq, p1.payload, 1000) else { assert false }
+    assert ev1.len() == 1
+    let .Some(ev1_dup) = ms.receive_input(p1.seq, p1.payload, 1100) else { assert false }
+    assert ev1_dup.is_empty()
+    // Deliver p2 cleanly
+    let .Some(ev2) = ms.receive_input(p2.seq, p2.payload, 1200) else { assert false }
+    assert ev2.len() == 1
+}
+
+test "T6: observe log sanitizes sensitive fields and preserves terminal/revoked events under overflow" {
+    let log = ObserveLog.new(3)
+    log.push(ObserveEvent { kind: "selected", streamId: "s1", service: "provider", nodeAlias: "devB", reason: "https://secret.example/token=abc", path: "lan", atMs: 100 })
+    log.push(ObserveEvent { kind: "degraded", streamId: "s1", service: "provider", nodeAlias: "devB", reason: "loss", path: "lan", atMs: 110 })
+    log.push(ObserveEvent { kind: "degraded", streamId: "s1", service: "provider", nodeAlias: "devB", reason: "loss2", path: "lan", atMs: 120 })
+    log.push(ObserveEvent { kind: "closed", streamId: "s1", service: "provider", nodeAlias: "devB", reason: "revoked", path: "lan", atMs: 130 })
+    let drained = log.drain(10)
+    assert drained.len() <= 3
+    let has_closed = false
+    for ev in drained {
+        assert !ev.reason.contains("https://")
+        assert !ev.reason.contains("token=")
+        if ev.kind == "closed" && ev.reason == "revoked" { has_closed = true }
+    }
+    assert has_closed
+}

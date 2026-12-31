@@ -1,0 +1,144 @@
+namespace tandem_sdk
+
+test "T3/TN02: two instances on same machine, stale generation rejection, app isolation, cutpoint pagination, withdraw tombstone" {
+    let d = DirectoryState.new()
+    let k1 = OfferKey {
+        issuerId: "iss1", accountId: "acc1", networkId: "net1", appId: "yuri",
+        deviceId: "devA", instanceId: "inst-1", service: "catalog", offerId: "o1",
+    }
+    let k2 = OfferKey {
+        issuerId: "iss1", accountId: "acc1", networkId: "net1", appId: "yuri",
+        deviceId: "devA", instanceId: "inst-2", service: "catalog", offerId: "o2",
+    }
+    let k_other_app = OfferKey {
+        issuerId: "iss1", accountId: "acc1", networkId: "net1", appId: "other-app",
+        deviceId: "devA", instanceId: "inst-x", service: "catalog", offerId: "ox",
+    }
+
+    let p1 = d.publish("pub-1", Offer { key: k1.clone(), major: 1, membershipEpoch: 1, generation: 1, revision: "r1", expiresAt: 50000, opaqueMetadata: "m1" }, 0, 1000)
+    assert p1.ok && p1.generation == 1
+
+    let p2 = d.publish("pub-2", Offer { key: move k2, major: 1, membershipEpoch: 1, generation: 1, revision: "r1", expiresAt: 50000, opaqueMetadata: "m2" }, 0, 1010)
+    assert p2.ok && p2.generation == 1
+
+    let px = d.publish("pub-x", Offer { key: move k_other_app, major: 1, membershipEpoch: 1, generation: 1, revision: "r1", expiresAt: 50000, opaqueMetadata: "mx" }, 0, 1020)
+    assert px.ok
+
+    // Snapshot for appId="yuri" sees ONLY k1 and k2 (never k_other_app), paginated 1 per page at fixed cutpoint
+    let page0 = d.snapshot("iss1", "acc1", "net1", "yuri", "catalog", 1, 1, "", 0, 1030)
+    assert page0.ok && page0.items.len() == 1 && !page0.next.is_empty()
+    let page1 = d.snapshot("iss1", "acc1", "net1", "yuri", "catalog", 1, 1, page0.snapshotId, 1, 1035)
+    assert page1.ok && page1.items.len() == 1 && page1.next.is_empty()
+    assert page0.cursor == page1.cursor
+
+    // Update k1 to generation 2, then reject late out-of-order generation 1
+    let p1_v2 = d.publish("pub-1-v2", Offer { key: k1.clone(), major: 1, membershipEpoch: 1, generation: 2, revision: "r2", expiresAt: 60000, opaqueMetadata: "m1-v2" }, 1, 1100)
+    assert p1_v2.ok && p1_v2.generation == 2
+
+    let stale = d.publish("pub-1-stale", Offer { key: k1.clone(), major: 1, membershipEpoch: 1, generation: 1, revision: "r1", expiresAt: 60000, opaqueMetadata: "old" }, 0, 1110)
+    assert !stale.ok && stale.error == "stale_offer"
+
+    // Withdraw k1 must not affect k2, and tombstone prevents old generation resurrection
+    let w1 = d.withdraw("wd-1", k1.clone(), 2, "devA", "inst-1", 1200)
+    assert w1.ok
+    let resurrect = d.publish("pub-1-old", Offer { key: k1.clone(), major: 1, membershipEpoch: 1, generation: 2, revision: "r2", expiresAt: 70000, opaqueMetadata: "old" }, 0, 1210)
+    assert !resurrect.ok && resurrect.error == "stale_offer"
+
+    // Delta since snapshot cutpoint contains changed + removed(withdrawn) for k1
+    let delta = d.delta("iss1", "acc1", "net1", "yuri", "catalog", 1, page0.cursor)
+    assert delta.ok && delta.events.len() == 2
+    assert delta.events[0].kind == "changed" && delta.events[0].generation == 2
+    assert delta.events[1].kind == "removed" && delta.events[1].reason == "withdrawn"
+}
+
+test "T3/TN02: WatchView retains old view on mid-page disconnect, distinguishes expired vs revoked, detects cursor_expired" {
+    let d = DirectoryState.new()
+    d.max_log = 2
+    let k1 = OfferKey {
+        issuerId: "iss1", accountId: "acc1", networkId: "net1", appId: "yuri",
+        deviceId: "devA", instanceId: "inst-1", service: "provider", offerId: "o1",
+    }
+    let k2 = OfferKey {
+        issuerId: "iss1", accountId: "acc1", networkId: "net1", appId: "yuri",
+        deviceId: "devB", instanceId: "inst-2", service: "provider", offerId: "o2",
+    }
+
+    assert d.publish("p1", Offer { key: k1.clone(), major: 1, membershipEpoch: 1, generation: 1, revision: "r1", expiresAt: 2000, opaqueMetadata: "a" }, 0, 1000).ok
+    assert d.publish("p2", Offer { key: move k2, major: 1, membershipEpoch: 1, generation: 1, revision: "r1", expiresAt: 9000, opaqueMetadata: "b" }, 0, 1010).ok
+
+    // Build initial view
+    let view = WatchView.new()
+    let s0 = d.snapshot("iss1", "acc1", "net1", "yuri", "provider", 1, 1, "", 0, 1020)
+    assert !view.apply_snapshot_page(s0.clone())
+    let s1 = d.snapshot("iss1", "acc1", "net1", "yuri", "provider", 1, 1, s0.snapshotId, 1, 1025)
+    assert view.apply_snapshot_page(s1)
+    assert view.offers.len() == 2
+
+    // Simulate cross-page disconnect during rebuild: old view MUST remain intact (never empty!)
+    let r0 = d.snapshot("iss1", "acc1", "net1", "yuri", "provider", 1, 1, "", 0, 1030)
+    assert !view.apply_snapshot_page(r0)
+    view.abort_snapshot("disconnected")
+    assert view.offers.len() == 2
+    assert view.staleReason == "disconnected"
+
+    // Wrong actor cannot renew k1
+    let bad_renew = d.renew("rn-bad", k1.clone(), 1, 8000, "devB", "inst-2", 1500)
+    assert !bad_renew.ok && bad_renew.error == "denied"
+
+    // Expire k1 (reason=expired), revoke devB (reason=revoked) -> distinct reasons & cursor_expired on old cursor
+    assert d.expire_stale(3000) == 1
+    assert d.revoke_device("acc1", "devB") == 1
+    let old_delta = d.delta("iss1", "acc1", "net1", "yuri", "provider", 1, 0)
+    assert !old_delta.ok && old_delta.error == "cursor_expired"
+    let fresh_delta = d.delta("iss1", "acc1", "net1", "yuri", "provider", 1, 2)
+    assert fresh_delta.ok && fresh_delta.events.len() == 2
+    assert fresh_delta.events[0].reason == "expired"
+    assert fresh_delta.events[1].reason == "revoked"
+}
+
+test "T3-auth: snapshotId scope binding prevents cross-account/cross-app leak, lease TTL and count are bounded" {
+    let d = DirectoryState.new()
+    let k_a1 = OfferKey {
+        issuerId: "iss1", accountId: "accA", networkId: "netA", appId: "yuri",
+        deviceId: "devA", instanceId: "inst-1", service: "catalog", offerId: "o1",
+    }
+    let k_a2 = OfferKey {
+        issuerId: "iss1", accountId: "accA", networkId: "netA", appId: "yuri",
+        deviceId: "devA", instanceId: "inst-1", service: "catalog", offerId: "o2",
+    }
+
+    assert d.publish("p-a1", Offer { key: move k_a1, major: 1, membershipEpoch: 1, generation: 1, revision: "r1", expiresAt: 50000, opaqueMetadata: "secret-a1" }, 0, 1000).ok
+    assert d.publish("p-a2", Offer { key: move k_a2, major: 1, membershipEpoch: 1, generation: 1, revision: "r1", expiresAt: 50000, opaqueMetadata: "secret-a2" }, 0, 1010).ok
+
+    let s0 = d.snapshot("iss1", "accA", "netA", "yuri", "catalog", 1, 1, "", 0, 1020)
+    assert s0.ok && !s0.snapshotId.is_empty()
+
+    // Another account or app guessing snapshotId MUST NOT read accA's page 1!
+    let leak_acc = d.snapshot("iss1", "accB", "netB", "yuri", "catalog", 1, 1, s0.snapshotId, 1, 1025)
+    assert !leak_acc.ok && leak_acc.error == "denied"
+    let leak_app = d.snapshot("iss1", "accA", "netA", "other-app", "catalog", 1, 1, s0.snapshotId, 1, 1025)
+    assert !leak_app.ok && leak_app.error == "denied"
+
+    // Excessive TTL (> 24h) MUST be rejected!
+    let bad_ttl_key = OfferKey {
+        issuerId: "iss1", accountId: "accA", networkId: "netA", appId: "yuri",
+        deviceId: "devA", instanceId: "inst-1", service: "catalog", offerId: "o-ttl",
+    }
+    let bad_ttl = d.publish("p-bad-ttl", Offer { key: move bad_ttl_key, major: 1, membershipEpoch: 1, generation: 1, revision: "r1", expiresAt: 1000 + 86_400_000 + 1, opaqueMetadata: "m" }, 0, 1000)
+    assert !bad_ttl.ok && bad_ttl.error == "invalid_arg"
+
+    // Per-instance active lease count is bounded (MAX_LEASES_PER_INSTANCE = 64)
+    for i in 0..64 {
+        let ki = OfferKey {
+            issuerId: "iss1", accountId: "accA", networkId: "netA", appId: "yuri",
+            deviceId: "devA", instanceId: "inst-1", service: "catalog", offerId: "cap-$i",
+        }
+        let res = d.publish("p-cap-$i", Offer { key: move ki, major: 1, membershipEpoch: 1, generation: 1, revision: "r1", expiresAt: 50000, opaqueMetadata: "m" }, 0, 1030)
+        if i >= 62 {
+            // 2 existing active leases (o1, o2) + 62 = 64; 63rd+ MUST fail with would_block!
+            assert !res.ok && res.error == "would_block"
+        } else {
+            assert res.ok
+        }
+    }
+}

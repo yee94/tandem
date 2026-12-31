@@ -143,6 +143,15 @@ ensure_vein() {
         git -C "$src" fetch --depth=1 https://github.com/atresnjo/vein.git "$rev"
         git -C "$src" checkout --detach "$rev"
     fi
+    blood_bin=$(command -v blood)
+    export VEIN_BLOOD=$(dirname "$blood_bin")
+    blood_ver=$("$blood_bin" --version 2>/dev/null | awk '{print $2}' || true)
+    if [ -n "$blood_ver" ]; then
+        perl -pi -e "s/^BLOOD=.*/BLOOD=${blood_ver}/" "$src/bin/vein"
+        if [ -f "$src/package.lock" ] && ! grep -q "refs/tags/v${blood_ver}" "$src/package.lock"; then
+            (cd "$src" && "$blood_bin" pkg update)
+        fi
+    fi
 }
 
 do_sync() {

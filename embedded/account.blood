@@ -1,0 +1,959 @@
+namespace tandem_sdk
+
+// T1 · Account, Network, Device Approval, Revocation, Recovery & Multi-App Isolation
+
+pub const DEFAULT_MEMBERSHIP_TTL_MS: i64 = 86_400_000
+pub const DEFAULT_OFFLINE_TTL_MS: i64 = 300_000
+pub const DEFAULT_JOIN_TTL_MS: i64 = 300_000
+pub const MAX_PENDING_PER_ACCOUNT: u64 = 64
+pub const MAX_DECISIONS_PER_ACCOUNT: u64 = 256
+pub const MAX_APPLIED_OPS_PER_ACCOUNT: u64 = 512
+pub const MAX_DEVICES_PER_ACCOUNT: u64 = 256
+
+@derive(std.Json)
+pub struct DecisionTarget {
+    pub requestId: str = ""
+    pub deviceId: str = ""
+    pub appId: str = ""
+    pub instanceId: str = ""
+}
+
+@derive(std.Json)
+pub struct AccountDevice {
+    pub deviceId: str = ""
+    pub displayName: str = ""
+    pub role: str = "member"
+    pub active: bool = true
+    pub revoked: bool = false
+    pub joinedEpoch: u64 = 1
+    pub allowedApps: Vec<str> = []
+    pub instances: Vec<str> = []
+}
+
+@derive(std.Json)
+pub struct AccountRecord {
+    pub accountId: str = ""
+    pub networkId: str = ""
+    pub recoveryPkHex: str = ""
+    pub founderDeviceId: str = ""
+    pub membershipEpoch: u64 = 1
+    pub registerRequestId: str = ""
+    pub devices: Vec<AccountDevice> = []
+    pub pendingRequests: Vec<JoinRequest> = []
+    pub decisions: Vec<JoinDecision> = []
+    pub decisionTargets: Vec<DecisionTarget> = []
+    pub appliedOps: Vec<str> = []
+}
+
+@derive(std.Json)
+pub struct AuthorityState {
+    pub issuer_id: str = ""
+    pub issuer_sk_hex: str = ""
+    pub accounts: Vec<AccountRecord> = []
+}
+
+@derive(std.Json)
+pub struct RegisterOut {
+    pub ok: bool = false
+    pub error: str = ""
+    pub membership: Membership = Membership {}
+    pub network_id: str = ""
+    pub recovery_key: str = ""
+    pub app_grant: str = ""
+}
+
+@derive(std.Json)
+pub struct SignInOut {
+    pub ok: bool = false
+    pub error: str = ""
+    pub state: str = ""
+    pub membership: Membership = Membership {}
+    pub join_request: JoinRequest = JoinRequest {}
+    pub decision: JoinDecision = JoinDecision {}
+    pub app_grant: str = ""
+}
+
+@derive(std.Json)
+pub struct DecisionOut {
+    pub ok: bool = false
+    pub error: str = ""
+    pub latest_epoch: u64 = 0
+    pub decision: JoinDecision = JoinDecision {}
+}
+
+@derive(std.Json)
+pub struct RevokeOut {
+    pub ok: bool = false
+    pub error: str = ""
+    pub latest_epoch: u64 = 0
+    pub membership_epoch: u64 = 0
+    pub revoked_device_id: str = ""
+    pub network_id: str = ""
+}
+
+@derive(std.Json)
+pub struct JoinAppOut {
+    pub ok: bool = false
+    pub error: str = ""
+    pub membership: Membership = Membership {}
+}
+
+@derive(std.Json)
+pub struct SignOutOut {
+    pub ok: bool = false
+    pub error: str = ""
+    pub membership_epoch: u64 = 0
+}
+
+pub fn AuthorityState.new_random() -> Option<AuthorityState> needs { Sodium } {
+    let kp = generate_keypair()?
+    .Some(AuthorityState { issuer_id: kp.pk_hex, issuer_sk_hex: kp.sk_hex, accounts: [] })
+}
+
+pub fn AuthorityState.from_seed_hex(seed_hex: str) -> Option<AuthorityState> needs { Sodium } {
+    let kp = keypair_from_seed_hex(seed_hex)?
+    .Some(AuthorityState { issuer_id: kp.pk_hex, issuer_sk_hex: kp.sk_hex, accounts: [] })
+}
+
+priv fn app_grant_payload(
+    issuer_id: str,
+    account_id: str,
+    network_id: str,
+    app_id: str,
+    device_id: str,
+    instance_id: str,
+    epoch: u64,
+    expires_at: i64,
+) -> str {
+    "Tandem/app-grant/v1|$issuer_id|$account_id|$network_id|$app_id|$device_id|$instance_id|$epoch|$expires_at"
+}
+
+pub fn issue_app_grant(
+    issuer_sk_hex: str,
+    issuer_id: str,
+    account_id: str,
+    network_id: str,
+    app_id: str,
+    device_id: str,
+    instance_id: str,
+    epoch: u64,
+    expires_at: i64,
+) -> Option<str> needs { Sodium } {
+    let body = app_grant_payload(issuer_id, account_id, network_id, app_id, device_id, instance_id, epoch, expires_at)
+    let sig = sign_hex(issuer_sk_hex, body)?
+    .Some("$body|$sig")
+}
+
+pub fn verify_app_grant(
+    issuer_id: str,
+    grant: str,
+    expected_account_id: str,
+    expected_network_id: str,
+    expected_app_id: str,
+    expected_device_id: str,
+    expected_instance_id: str,
+    min_epoch: u64,
+    now_ms: i64,
+) -> bool needs { Sodium } {
+    let parts = grant.split("|")
+    if parts.len() != 10 { return false }
+    if parts[0] != "Tandem/app-grant/v1" { return false }
+    if parts[1] != issuer_id { return false }
+    if parts[2] != expected_account_id { return false }
+    if parts[3] != expected_network_id { return false }
+    if parts[4] != expected_app_id { return false }
+    if parts[5] != expected_device_id { return false }
+    if parts[6] != expected_instance_id { return false }
+    let epoch = std.num.parse_u64(parts[7]) ?? 0
+    let expires_at = std.num.parse_i64(parts[8]) ?? 0
+    if epoch == 0 || epoch < min_epoch || expires_at <= now_ms { return false }
+    let body = app_grant_payload(parts[1], parts[2], parts[3], parts[4], parts[5], parts[6], epoch, expires_at)
+    verify_hex(issuer_id, body, parts[9])
+}
+
+priv fn find_account(accounts: Vec<AccountRecord>, account_id: str) -> Option<u64> {
+    for i in 0..accounts.len() {
+        if accounts[i].accountId == account_id { return .Some(i) }
+    }
+    .None
+}
+
+priv fn find_account_by_network(accounts: Vec<AccountRecord>, network_id: str) -> Option<u64> {
+    for i in 0..accounts.len() {
+        if accounts[i].networkId == network_id { return .Some(i) }
+    }
+    .None
+}
+
+priv fn find_device(devices: Vec<AccountDevice>, device_id: str) -> Option<u64> {
+    for i in 0..devices.len() {
+        if devices[i].deviceId == device_id { return .Some(i) }
+    }
+    .None
+}
+
+priv fn find_decision_target(targets: Vec<DecisionTarget>, request_id: str) -> Option<u64> {
+    for i in 0..targets.len() {
+        if targets[i].requestId == request_id { return .Some(i) }
+    }
+    .None
+}
+
+priv fn is_approver_role(role: str) -> bool {
+    role == "admin" || role == "approver"
+}
+
+priv fn push_applied_op(mut ops: Vec<str>, op_id: str) {
+    if ops.contains(op_id) { return }
+    ops.push(op_id.clone())
+    while ops.len() > MAX_APPLIED_OPS_PER_ACCOUNT {
+        let _ = ops.try_remove(0)
+    }
+}
+
+priv fn push_decision(mut rec: AccountRecord, dec: JoinDecision, target: DecisionTarget) {
+    rec.decisions.push(dec.clone())
+    rec.decisionTargets.push(target.clone())
+    while rec.decisions.len() > MAX_DECISIONS_PER_ACCOUNT {
+        let removed_id = rec.decisions[0].requestId.clone()
+        let _ = rec.decisions.try_remove(0)
+        rec.decisionTargets.retain { t => t.requestId != removed_id }
+    }
+}
+
+priv fn prune_expired_pending(mut reqs: Vec<JoinRequest>, keep_request_id: str, now_ms: i64) {
+    reqs.retain { p => p.requestId == keep_request_id || p.expiresAt > now_ms }
+}
+
+priv fn build_membership(
+    issuer_id: str,
+    account_id: str,
+    network_id: str,
+    app_id: str,
+    device_id: str,
+    instance_id: str,
+    epoch: u64,
+    role: str,
+    now_ms: i64,
+) -> Membership {
+    Membership {
+        principal: Principal {
+            issuerId: issuer_id.clone(),
+            accountId: account_id.clone(),
+            networkId: network_id.clone(),
+            appId: app_id.clone(),
+            deviceId: device_id.clone(),
+            instanceId: instance_id.clone(),
+        },
+        membershipEpoch: epoch,
+        allowedServices: ["*"],
+        issuedAt: now_ms,
+        expiresAt: now_ms + DEFAULT_MEMBERSHIP_TTL_MS,
+        role: role.clone(),
+        offlineExpiresAt: now_ms + DEFAULT_OFFLINE_TTL_MS,
+    }
+}
+
+pub fn AuthorityState.register(
+    mut s: AuthorityState,
+    request_id: str,
+    account_id: str,
+    app_id: str,
+    device_id: str,
+    instance_id: str,
+    display_name: str,
+    now_ms: i64,
+) -> RegisterOut needs { Sodium } {
+    if !valid_identifier(request_id, 128)
+        || !valid_identifier(account_id, 64)
+        || !valid_identifier(app_id, 64)
+        || !valid_hex_key(device_id)
+        || !valid_identifier(instance_id, 128)
+    {
+        return RegisterOut { ok: false, error: "invalid_arg" }
+    }
+
+    if find_account(s.accounts, account_id) is .Some(idx) {
+        if s.accounts[idx].registerRequestId == request_id && s.accounts[idx].founderDeviceId == device_id {
+            let mem = build_membership(
+                s.issuer_id,
+                account_id,
+                s.accounts[idx].networkId,
+                app_id,
+                device_id,
+                instance_id,
+                s.accounts[idx].membershipEpoch,
+                "admin",
+                now_ms,
+            )
+            let grant = issue_app_grant(
+                s.issuer_sk_hex,
+                s.issuer_id,
+                account_id,
+                s.accounts[idx].networkId,
+                app_id,
+                device_id,
+                instance_id,
+                s.accounts[idx].membershipEpoch,
+                mem.expiresAt,
+            ) ?? ""
+            return RegisterOut {
+                ok: true,
+                error: "",
+                membership: move mem,
+                network_id: s.accounts[idx].networkId.clone(),
+                recovery_key: "",
+                app_grant: move grant,
+            }
+        }
+        return RegisterOut { ok: false, error: "already_exists" }
+    }
+
+    let .Some(recovery_kp) = generate_keypair() else {
+        return RegisterOut { ok: false, error: "internal" }
+    }
+    let net_hash = blake2b_hex("${s.issuer_id}|$account_id|$request_id", 16) ?? "net0"
+    let network_id = "net-$net_hash"
+    let name = if display_name.is_empty() { "device-1" } else { display_name.clone() }
+    let dev = AccountDevice {
+        deviceId: device_id.clone(),
+        displayName: move name,
+        role: "admin",
+        active: true,
+        revoked: false,
+        joinedEpoch: 1,
+        allowedApps: [app_id.clone()],
+        instances: [instance_id.clone()],
+    }
+    let rec = AccountRecord {
+        accountId: account_id.clone(),
+        networkId: network_id.clone(),
+        recoveryPkHex: recovery_kp.pk_hex.clone(),
+        founderDeviceId: device_id.clone(),
+        membershipEpoch: 1,
+        registerRequestId: request_id.clone(),
+        devices: [move dev],
+        pendingRequests: [],
+        decisions: [],
+        appliedOps: [request_id.clone()],
+    }
+    s.accounts.push(move rec)
+    let mem = build_membership(s.issuer_id, account_id, network_id, app_id, device_id, instance_id, 1, "admin", now_ms)
+    let grant = issue_app_grant(
+        s.issuer_sk_hex,
+        s.issuer_id,
+        account_id,
+        network_id,
+        app_id,
+        device_id,
+        instance_id,
+        1,
+        mem.expiresAt,
+    ) ?? ""
+    RegisterOut {
+        ok: true,
+        error: "",
+        membership: move mem,
+        network_id: move network_id,
+        recovery_key: recovery_kp.seed_hex.clone(),
+        app_grant: move grant,
+    }
+}
+
+pub fn AuthorityState.sign_in(
+    mut s: AuthorityState,
+    request_id: str,
+    account_id: str,
+    network_id: str,
+    app_id: str,
+    device_id: str,
+    instance_id: str,
+    display_name: str,
+    now_ms: i64,
+) -> SignInOut needs { Sodium } {
+    if !valid_identifier(request_id, 128)
+        || !valid_identifier(account_id, 64)
+        || !valid_identifier(network_id, 128)
+        || !valid_identifier(app_id, 64)
+        || !valid_hex_key(device_id)
+        || !valid_identifier(instance_id, 128)
+    {
+        return SignInOut { ok: false, error: "invalid_arg" }
+    }
+    let .Some(acc_idx) = find_account(s.accounts, account_id) else {
+        return SignInOut { ok: false, error: "not_found" }
+    }
+    if s.accounts[acc_idx].networkId != network_id {
+        return SignInOut { ok: false, error: "denied" }
+    }
+
+    // Check existing decision by request_id (idempotent retry — strictly bound to target device/app/instance)
+    for d in s.accounts[acc_idx].decisions {
+        if d.requestId == request_id {
+            let .Some(ti) = find_decision_target(s.accounts[acc_idx].decisionTargets, request_id) else {
+                return SignInOut { ok: false, error: "denied" }
+            }
+            let tgt = s.accounts[acc_idx].decisionTargets[ti].clone()
+            if tgt.deviceId != device_id || tgt.appId != app_id || tgt.instanceId != instance_id {
+                return SignInOut { ok: false, error: "denied" }
+            }
+            if d.decision == "approved" {
+                let .Some(di) = find_device(s.accounts[acc_idx].devices, device_id) else {
+                    return SignInOut { ok: false, error: "denied" }
+                }
+                if s.accounts[acc_idx].devices[di].revoked {
+                    return SignInOut { ok: false, error: "revoked", state: "rejected" }
+                }
+                if !s.accounts[acc_idx].devices[di].active || !s.accounts[acc_idx].devices[di].allowedApps.contains(app_id) {
+                    return SignInOut { ok: false, error: "denied" }
+                }
+                let role = s.accounts[acc_idx].devices[di].role.clone()
+                let mem = build_membership(
+                    s.issuer_id,
+                    account_id,
+                    network_id,
+                    app_id,
+                    device_id,
+                    instance_id,
+                    s.accounts[acc_idx].membershipEpoch,
+                    role,
+                    now_ms,
+                )
+                let grant = issue_app_grant(
+                    s.issuer_sk_hex,
+                    s.issuer_id,
+                    account_id,
+                    network_id,
+                    app_id,
+                    device_id,
+                    instance_id,
+                    s.accounts[acc_idx].membershipEpoch,
+                    mem.expiresAt,
+                ) ?? ""
+                return SignInOut {
+                    ok: true,
+                    error: "",
+                    state: "active",
+                    membership: move mem,
+                    decision: d.clone(),
+                    app_grant: move grant,
+                }
+            }
+            return SignInOut { ok: true, error: "", state: d.decision.clone(), decision: d.clone() }
+        }
+    }
+
+    // Check if device already exists
+    if find_device(s.accounts[acc_idx].devices, device_id) is .Some(dev_idx) {
+        if s.accounts[acc_idx].devices[dev_idx].revoked {
+            return SignInOut { ok: false, error: "revoked", state: "rejected" }
+        }
+        // Only allow direct re-login for an ALREADY authorized app on this active device.
+        // Joining a new app requires explicit approval (app isolation).
+        if s.accounts[acc_idx].devices[dev_idx].active && s.accounts[acc_idx].devices[dev_idx].allowedApps.contains(app_id) {
+            if !s.accounts[acc_idx].devices[dev_idx].instances.contains(instance_id) {
+                s.accounts[acc_idx].devices[dev_idx].instances.push(instance_id.clone())
+            }
+            let role = s.accounts[acc_idx].devices[dev_idx].role.clone()
+            let epoch = s.accounts[acc_idx].membershipEpoch
+            let mem = build_membership(s.issuer_id, account_id, network_id, app_id, device_id, instance_id, epoch, role, now_ms)
+            let grant = issue_app_grant(
+                s.issuer_sk_hex,
+                s.issuer_id,
+                account_id,
+                network_id,
+                app_id,
+                device_id,
+                instance_id,
+                epoch,
+                mem.expiresAt,
+            ) ?? ""
+            return SignInOut {
+                ok: true,
+                error: "",
+                state: "active",
+                membership: move mem,
+                app_grant: move grant,
+            }
+        }
+    }
+
+    // Check existing pending request by request_id (strictly bound to applicant device/app/instance)
+    for i in 0..s.accounts[acc_idx].pendingRequests.len() {
+        if s.accounts[acc_idx].pendingRequests[i].requestId == request_id {
+            if s.accounts[acc_idx].pendingRequests[i].deviceIdentity != device_id
+                || s.accounts[acc_idx].pendingRequests[i].appId != app_id
+                || s.accounts[acc_idx].pendingRequests[i].instanceId != instance_id
+            {
+                return SignInOut { ok: false, error: "denied" }
+            }
+            if s.accounts[acc_idx].pendingRequests[i].expiresAt <= now_ms {
+                s.accounts[acc_idx].pendingRequests[i].status = "expired"
+                return SignInOut {
+                    ok: true,
+                    error: "",
+                    state: "expired",
+                    join_request: s.accounts[acc_idx].pendingRequests[i].clone(),
+                }
+            }
+            return SignInOut {
+                ok: true,
+                error: "",
+                state: "pending",
+                join_request: s.accounts[acc_idx].pendingRequests[i].clone(),
+            }
+        }
+    }
+
+    prune_expired_pending(mut s.accounts[acc_idx].pendingRequests, "", now_ms)
+    if s.accounts[acc_idx].pendingRequests.len() >= MAX_PENDING_PER_ACCOUNT {
+        return SignInOut { ok: false, error: "would_block" }
+    }
+
+    let req = JoinRequest {
+        requestId: request_id.clone(),
+        accountId: account_id.clone(),
+        appId: app_id.clone(),
+        networkId: network_id.clone(),
+        deviceIdentity: device_id.clone(),
+        instanceId: instance_id.clone(),
+        displayName: if display_name.is_empty() { "device" } else { display_name.clone() },
+        expiresAt: now_ms + DEFAULT_JOIN_TTL_MS,
+        status: "pending",
+    }
+    s.accounts[acc_idx].pendingRequests.push(req.clone())
+    SignInOut { ok: true, error: "", state: "pending", join_request: move req }
+}
+
+pub fn AuthorityState.decide_join(
+    mut s: AuthorityState,
+    op_request_id: str,
+    account_id: str,
+    approver_device_id: str,
+    approver_app_id: str,
+    approver_instance_id: str,
+    join_request_id: str,
+    approve: bool,
+    expected_epoch: u64,
+    now_ms: i64,
+) -> DecisionOut needs { Sodium } {
+    let .Some(acc_idx) = find_account(s.accounts, account_id) else {
+        return DecisionOut { ok: false, error: "not_found" }
+    }
+    let current_epoch = s.accounts[acc_idx].membershipEpoch
+    let network_id = s.accounts[acc_idx].networkId.clone()
+
+    // Verify approver is an active, non-revoked admin/approver FIRST (before any idempotent/decision lookup)
+    let .Some(app_idx) = find_device(s.accounts[acc_idx].devices, approver_device_id) else {
+        return DecisionOut { ok: false, error: "denied", latest_epoch: current_epoch }
+    }
+    if s.accounts[acc_idx].devices[app_idx].revoked {
+        return DecisionOut { ok: false, error: "revoked", latest_epoch: current_epoch }
+    }
+    if !s.accounts[acc_idx].devices[app_idx].active || !is_approver_role(s.accounts[acc_idx].devices[app_idx].role) {
+        return DecisionOut { ok: false, error: "denied", latest_epoch: current_epoch }
+    }
+
+    // Idempotent retry on same decision op or already decided join_request_id
+    let op_tag = "decide:${op_request_id}:${join_request_id}"
+    for d in s.accounts[acc_idx].decisions {
+        if d.requestId == join_request_id {
+            if s.accounts[acc_idx].appliedOps.contains(op_tag) || s.accounts[acc_idx].appliedOps.contains(op_request_id) {
+                return DecisionOut { ok: true, error: "", latest_epoch: current_epoch, decision: d.clone() }
+            }
+            return DecisionOut { ok: false, error: "already_decided", latest_epoch: current_epoch, decision: d.clone() }
+        }
+    }
+
+    // Epoch concurrency guard (T1: conflict returns stale_membership + latestEpoch)
+    if expected_epoch != current_epoch {
+        return DecisionOut { ok: false, error: "stale_membership", latest_epoch: current_epoch }
+    }
+
+    // Locate pending request
+    let found: Option<u64> = .None
+    for i in 0..s.accounts[acc_idx].pendingRequests.len() {
+        if s.accounts[acc_idx].pendingRequests[i].requestId == join_request_id {
+            found = .Some(i)
+            break
+        }
+    }
+    let .Some(req_idx) = found else {
+        return DecisionOut { ok: false, error: "not_found", latest_epoch: current_epoch }
+    }
+    let req = s.accounts[acc_idx].pendingRequests[req_idx].clone()
+    if req.expiresAt <= now_ms {
+        let _ = s.accounts[acc_idx].pendingRequests.try_remove(req_idx)
+        return DecisionOut { ok: false, error: "expired", latest_epoch: current_epoch }
+    }
+    if approve {
+        if find_device(s.accounts[acc_idx].devices, req.deviceIdentity) is .Some(di) {
+            if s.accounts[acc_idx].devices[di].revoked {
+                let _ = s.accounts[acc_idx].pendingRequests.try_remove(req_idx)
+                return DecisionOut { ok: false, error: "revoked", latest_epoch: current_epoch }
+            }
+        } else if s.accounts[acc_idx].devices.len() >= MAX_DEVICES_PER_ACCOUNT {
+            return DecisionOut { ok: false, error: "would_block", latest_epoch: current_epoch }
+        }
+    }
+    let _ = s.accounts[acc_idx].pendingRequests.try_remove(req_idx)
+
+    let next_epoch = current_epoch + 1
+    s.accounts[acc_idx].membershipEpoch = next_epoch
+    push_applied_op(mut s.accounts[acc_idx].appliedOps, op_tag)
+
+    let approver = Principal {
+        issuerId: s.issuer_id.clone(),
+        accountId: account_id.clone(),
+        networkId: network_id.clone(),
+        appId: approver_app_id.clone(),
+        deviceId: approver_device_id.clone(),
+        instanceId: approver_instance_id.clone(),
+    }
+
+    let sealed_grant = ""
+    if approve {
+        // Enroll device (granting approver authority too so founder can go offline and others still approve/operate)
+        if find_device(s.accounts[acc_idx].devices, req.deviceIdentity) is .Some(di) {
+            s.accounts[acc_idx].devices[di].active = true
+            s.accounts[acc_idx].devices[di].displayName = req.displayName.clone()
+            if !s.accounts[acc_idx].devices[di].allowedApps.contains(req.appId) {
+                s.accounts[acc_idx].devices[di].allowedApps.push(req.appId.clone())
+            }
+            if !s.accounts[acc_idx].devices[di].instances.contains(req.instanceId) {
+                s.accounts[acc_idx].devices[di].instances.push(req.instanceId.clone())
+            }
+        } else {
+            s.accounts[acc_idx].devices.push(AccountDevice {
+                deviceId: req.deviceIdentity.clone(),
+                displayName: req.displayName.clone(),
+                role: "approver",
+                active: true,
+                revoked: false,
+                joinedEpoch: next_epoch,
+                allowedApps: [req.appId.clone()],
+                instances: [req.instanceId.clone()],
+            })
+        }
+        let raw_grant = issue_app_grant(
+            s.issuer_sk_hex,
+            s.issuer_id,
+            account_id,
+            network_id,
+            req.appId,
+            req.deviceIdentity,
+            req.instanceId,
+            next_epoch,
+            now_ms + DEFAULT_MEMBERSHIP_TTL_MS,
+        ) ?? ""
+        sealed_grant = seal_hex(req.deviceIdentity, raw_grant) ?? ""
+    }
+
+    let decision = JoinDecision {
+        requestId: join_request_id.clone(),
+        decision: if approve { "approved" } else { "rejected" },
+        approver: move approver,
+        membershipEpoch: next_epoch,
+        sealedGrant: move sealed_grant,
+        claimed: false,
+    }
+    let target = DecisionTarget {
+        requestId: join_request_id.clone(),
+        deviceId: req.deviceIdentity.clone(),
+        appId: req.appId.clone(),
+        instanceId: req.instanceId.clone(),
+    }
+    push_decision(mut s.accounts[acc_idx], decision.clone(), target)
+    DecisionOut { ok: true, error: "", latest_epoch: next_epoch, decision: move decision }
+}
+
+// Applicant claims its sealed decision once; retries by requestId return same decision without re-minting.
+pub fn AuthorityState.claim_decision(
+    mut s: AuthorityState,
+    account_id: str,
+    join_request_id: str,
+    device_id: str,
+    app_id: str,
+    instance_id: str,
+    now_ms: i64,
+) -> SignInOut needs { Sodium } {
+    let .Some(acc_idx) = find_account(s.accounts, account_id) else {
+        return SignInOut { ok: false, error: "not_found" }
+    }
+    for i in 0..s.accounts[acc_idx].pendingRequests.len() {
+        if s.accounts[acc_idx].pendingRequests[i].requestId == join_request_id {
+            if s.accounts[acc_idx].pendingRequests[i].deviceIdentity != device_id
+                || s.accounts[acc_idx].pendingRequests[i].appId != app_id
+                || s.accounts[acc_idx].pendingRequests[i].instanceId != instance_id
+            {
+                return SignInOut { ok: false, error: "denied" }
+            }
+            if s.accounts[acc_idx].pendingRequests[i].expiresAt <= now_ms {
+                s.accounts[acc_idx].pendingRequests[i].status = "expired"
+                return SignInOut { ok: true, error: "", state: "expired", join_request: s.accounts[acc_idx].pendingRequests[i].clone() }
+            }
+            return SignInOut { ok: true, error: "", state: "pending", join_request: s.accounts[acc_idx].pendingRequests[i].clone() }
+        }
+    }
+    for i in 0..s.accounts[acc_idx].decisions.len() {
+        if s.accounts[acc_idx].decisions[i].requestId == join_request_id {
+            let .Some(ti) = find_decision_target(s.accounts[acc_idx].decisionTargets, join_request_id) else {
+                return SignInOut { ok: false, error: "denied" }
+            }
+            let tgt = s.accounts[acc_idx].decisionTargets[ti].clone()
+            if tgt.deviceId != device_id || tgt.appId != app_id || tgt.instanceId != instance_id {
+                return SignInOut { ok: false, error: "denied" }
+            }
+            let dec = s.accounts[acc_idx].decisions[i].clone()
+            if dec.decision != "approved" {
+                return SignInOut { ok: true, error: "", state: "rejected", decision: move dec }
+            }
+            let .Some(di) = find_device(s.accounts[acc_idx].devices, device_id) else {
+                return SignInOut { ok: false, error: "denied" }
+            }
+            if s.accounts[acc_idx].devices[di].revoked {
+                return SignInOut { ok: false, error: "revoked", state: "rejected" }
+            }
+            if !s.accounts[acc_idx].devices[di].active || !s.accounts[acc_idx].devices[di].allowedApps.contains(app_id) {
+                return SignInOut { ok: false, error: "denied" }
+            }
+            let first_claim = !s.accounts[acc_idx].decisions[i].claimed
+            s.accounts[acc_idx].decisions[i].claimed = true
+            let ret_dec = JoinDecision {
+                requestId: dec.requestId.clone(),
+                decision: dec.decision.clone(),
+                approver: dec.approver.clone(),
+                membershipEpoch: dec.membershipEpoch,
+                sealedGrant: if first_claim { dec.sealedGrant.clone() } else { "" },
+                claimed: true,
+            }
+            let mem = build_membership(
+                s.issuer_id,
+                account_id,
+                s.accounts[acc_idx].networkId,
+                app_id,
+                device_id,
+                instance_id,
+                s.accounts[acc_idx].membershipEpoch,
+                s.accounts[acc_idx].devices[di].role,
+                now_ms,
+            )
+            return SignInOut {
+                ok: true,
+                error: "",
+                state: "active",
+                membership: move mem,
+                decision: move ret_dec,
+            }
+        }
+    }
+    SignInOut { ok: false, error: "not_found" }
+}
+
+pub fn AuthorityState.revoke(
+    mut s: AuthorityState,
+    op_request_id: str,
+    account_id: str,
+    actor_device_id: str,
+    target_device_id: str,
+    expected_epoch: u64,
+) -> RevokeOut {
+    let .Some(acc_idx) = find_account(s.accounts, account_id) else {
+        return RevokeOut { ok: false, error: "not_found" }
+    }
+    let current_epoch = s.accounts[acc_idx].membershipEpoch
+    let network_id = s.accounts[acc_idx].networkId.clone()
+    let .Some(actor_idx) = find_device(s.accounts[acc_idx].devices, actor_device_id) else {
+        return RevokeOut { ok: false, error: "denied", latest_epoch: current_epoch }
+    }
+    if s.accounts[acc_idx].devices[actor_idx].revoked {
+        return RevokeOut { ok: false, error: "revoked", latest_epoch: current_epoch }
+    }
+    if !s.accounts[acc_idx].devices[actor_idx].active || !is_approver_role(s.accounts[acc_idx].devices[actor_idx].role) {
+        return RevokeOut { ok: false, error: "denied", latest_epoch: current_epoch }
+    }
+    let op_tag = "revoke:${op_request_id}:${target_device_id}"
+    if s.accounts[acc_idx].appliedOps.contains(op_tag) {
+        return RevokeOut { ok: true, error: "", latest_epoch: current_epoch, membership_epoch: current_epoch, revoked_device_id: target_device_id.clone(), network_id }
+    }
+    if expected_epoch != current_epoch {
+        return RevokeOut { ok: false, error: "stale_membership", latest_epoch: current_epoch }
+    }
+    let .Some(target_idx) = find_device(s.accounts[acc_idx].devices, target_device_id) else {
+        return RevokeOut { ok: false, error: "not_found", latest_epoch: current_epoch }
+    }
+    s.accounts[acc_idx].devices[target_idx].revoked = true
+    s.accounts[acc_idx].devices[target_idx].active = false
+    s.accounts[acc_idx].pendingRequests.retain { p => p.deviceIdentity != target_device_id }
+    let next_epoch = current_epoch + 1
+    s.accounts[acc_idx].membershipEpoch = next_epoch
+    push_applied_op(mut s.accounts[acc_idx].appliedOps, op_tag)
+    RevokeOut { ok: true, error: "", latest_epoch: next_epoch, membership_epoch: next_epoch, revoked_device_id: target_device_id.clone(), network_id }
+}
+
+pub fn AuthorityState.recover(
+    mut s: AuthorityState,
+    op_request_id: str,
+    account_id: str,
+    network_id: str,
+    recovery_seed_hex: str,
+    new_device_id: str,
+    app_id: str,
+    instance_id: str,
+    display_name: str,
+    expected_epoch: u64,
+    now_ms: i64,
+) -> SignInOut needs { Sodium } {
+    if !valid_identifier(op_request_id, 128)
+        || !valid_identifier(app_id, 64)
+        || !valid_identifier(instance_id, 128)
+    {
+        return SignInOut { ok: false, error: "invalid_arg" }
+    }
+    let .Some(acc_idx) = find_account(s.accounts, account_id) else {
+        return SignInOut { ok: false, error: "not_found" }
+    }
+    let current_epoch = s.accounts[acc_idx].membershipEpoch
+    if s.accounts[acc_idx].networkId != network_id || !valid_hex_key(new_device_id) {
+        return SignInOut { ok: false, error: "denied" }
+    }
+    let .Some(rkp) = keypair_from_seed_hex(recovery_seed_hex) else {
+        return SignInOut { ok: false, error: "denied" }
+    }
+    if rkp.pk_hex != s.accounts[acc_idx].recoveryPkHex {
+        return SignInOut { ok: false, error: "denied" }
+    }
+    // Check revoked status BEFORE mutating membershipEpoch or appliedOps!
+    if find_device(s.accounts[acc_idx].devices, new_device_id) is .Some(existing_di) {
+        if s.accounts[acc_idx].devices[existing_di].revoked {
+            return SignInOut { ok: false, error: "revoked" }
+        }
+    }
+    let op_tag = "recover:${op_request_id}:${new_device_id}"
+    let already_applied = s.accounts[acc_idx].appliedOps.contains(op_tag)
+    if expected_epoch != current_epoch && !already_applied {
+        return SignInOut { ok: false, error: "stale_membership" }
+    }
+    if !already_applied {
+        if find_device(s.accounts[acc_idx].devices, new_device_id) is .Some(di) {
+            s.accounts[acc_idx].devices[di].active = true
+            s.accounts[acc_idx].devices[di].role = "admin"
+            if !s.accounts[acc_idx].devices[di].allowedApps.contains(app_id) {
+                s.accounts[acc_idx].devices[di].allowedApps.push(app_id.clone())
+            }
+            if !s.accounts[acc_idx].devices[di].instances.contains(instance_id) {
+                s.accounts[acc_idx].devices[di].instances.push(instance_id.clone())
+            }
+        } else {
+            if s.accounts[acc_idx].devices.len() >= MAX_DEVICES_PER_ACCOUNT {
+                return SignInOut { ok: false, error: "would_block" }
+            }
+            s.accounts[acc_idx].devices.push(AccountDevice {
+                deviceId: new_device_id.clone(),
+                displayName: if display_name.is_empty() { "recovered" } else { display_name.clone() },
+                role: "admin",
+                active: true,
+                revoked: false,
+                joinedEpoch: current_epoch + 1,
+                allowedApps: [app_id.clone()],
+                instances: [instance_id.clone()],
+            })
+        }
+        let next_epoch = current_epoch + 1
+        s.accounts[acc_idx].membershipEpoch = next_epoch
+        push_applied_op(mut s.accounts[acc_idx].appliedOps, op_tag)
+    }
+    let epoch = s.accounts[acc_idx].membershipEpoch
+    let mem = build_membership(s.issuer_id, account_id, network_id, app_id, new_device_id, instance_id, epoch, "admin", now_ms)
+    let grant = issue_app_grant(s.issuer_sk_hex, s.issuer_id, account_id, network_id, app_id, new_device_id, instance_id, epoch, mem.expiresAt) ?? ""
+    SignInOut { ok: true, error: "", state: "active", membership: move mem, app_grant: move grant }
+}
+
+pub fn AuthorityState.sign_out(
+    mut s: AuthorityState,
+    account_id: str,
+    device_id: str,
+    confirm_recovery_or_transfer: bool,
+) -> SignOutOut {
+    let .Some(acc_idx) = find_account(s.accounts, account_id) else {
+        return SignOutOut { ok: false, error: "not_found" }
+    }
+    let .Some(dev_idx) = find_device(s.accounts[acc_idx].devices, device_id) else {
+        return SignOutOut { ok: false, error: "not_found" }
+    }
+    if s.accounts[acc_idx].devices[dev_idx].revoked {
+        return SignOutOut { ok: false, error: "revoked", membership_epoch: s.accounts[acc_idx].membershipEpoch }
+    }
+    if !s.accounts[acc_idx].devices[dev_idx].active {
+        return SignOutOut { ok: true, error: "", membership_epoch: s.accounts[acc_idx].membershipEpoch }
+    }
+    if is_approver_role(s.accounts[acc_idx].devices[dev_idx].role) {
+        let other_approvers: u64 = 0
+        for i in 0..s.accounts[acc_idx].devices.len() {
+            if i != dev_idx && s.accounts[acc_idx].devices[i].active && !s.accounts[acc_idx].devices[i].revoked {
+                if is_approver_role(s.accounts[acc_idx].devices[i].role) {
+                    other_approvers += 1
+                }
+            }
+        }
+        if other_approvers == 0 && !confirm_recovery_or_transfer {
+            return SignOutOut { ok: false, error: "last_admin_requires_recovery_confirm", membership_epoch: s.accounts[acc_idx].membershipEpoch }
+        }
+    }
+    s.accounts[acc_idx].devices[dev_idx].active = false
+    SignOutOut { ok: true, error: "", membership_epoch: s.accounts[acc_idx].membershipEpoch }
+}
+
+// App join requires an approved app-instance credential; claiming an arbitrary appId fails with denied.
+pub fn AuthorityState.join_app(
+    s: AuthorityState,
+    network_id: str,
+    app_id: str,
+    device_id: str,
+    instance_id: str,
+    app_grant: str,
+    now_ms: i64,
+) -> JoinAppOut needs { Sodium } {
+    let .Some(acc_idx) = find_account_by_network(s.accounts, network_id) else {
+        return JoinAppOut { ok: false, error: "not_found" }
+    }
+    let .Some(dev_idx) = find_device(s.accounts[acc_idx].devices, device_id) else {
+        return JoinAppOut { ok: false, error: "denied" }
+    }
+    if s.accounts[acc_idx].devices[dev_idx].revoked {
+        return JoinAppOut { ok: false, error: "revoked" }
+    }
+    if !s.accounts[acc_idx].devices[dev_idx].active {
+        return JoinAppOut { ok: false, error: "denied" }
+    }
+    if !s.accounts[acc_idx].devices[dev_idx].allowedApps.contains(app_id) {
+        return JoinAppOut { ok: false, error: "denied" }
+    }
+    let account_id = s.accounts[acc_idx].accountId.clone()
+    if !verify_app_grant(s.issuer_id, app_grant, account_id, network_id, app_id, device_id, instance_id, 1, now_ms) {
+        return JoinAppOut { ok: false, error: "denied" }
+    }
+    let mem = build_membership(
+        s.issuer_id,
+        account_id,
+        network_id,
+        app_id,
+        device_id,
+        instance_id,
+        s.accounts[acc_idx].membershipEpoch,
+        s.accounts[acc_idx].devices[dev_idx].role,
+        now_ms,
+    )
+    JoinAppOut { ok: true, error: "", membership: move mem }
+}
+
+pub fn AuthorityState.is_device_revoked(s: AuthorityState, account_id: str, device_id: str) -> bool {
+    let .Some(acc_idx) = find_account(s.accounts, account_id) else { return true }
+    let .Some(dev_idx) = find_device(s.accounts[acc_idx].devices, device_id) else { return true }
+    s.accounts[acc_idx].devices[dev_idx].revoked
+}
+
+pub fn AuthorityState.current_epoch(s: AuthorityState, account_id: str) -> u64 {
+    let .Some(acc_idx) = find_account(s.accounts, account_id) else { return 0 }
+    s.accounts[acc_idx].membershipEpoch
+}

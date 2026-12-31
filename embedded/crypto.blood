@@ -1,0 +1,214 @@
+namespace tandem_sdk
+
+// libsodium FFI bindings for embedded SDK (thread-safe C primitives, no VPN/TUN).
+pub shareable extern service Sodium {
+    fn init() -> i32 = "sodium_init"
+    fn random(mut buf: [u8]) = "randombytes_buf"
+    fn clear(mut buf: [u8]) = "sodium_memzero"
+    fn derive(@ptr mut pk: [u8], @ptr mut sk: [u8], @ptr seed: [u8]) -> i32 = "crypto_sign_seed_keypair"
+    fn sign(@ptr mut signature: [u8], mut length: u64, message: [u8], @ptr sk: [u8]) -> i32 = "crypto_sign_detached"
+    fn verify(@ptr signature: [u8], message: [u8], @ptr pk: [u8]) -> i32 = "crypto_sign_verify_detached"
+    fn valid(@ptr pk: [u8]) -> i32 = "crypto_core_ed25519_is_valid_point"
+    fn digest(mut out: [u8], msg: [u8], @ptr key: Option<[u8]>, len: u64) -> i32 = "crypto_generichash"
+    fn box_pk(@ptr mut out: [u8], @ptr pk: [u8]) -> i32 = "crypto_sign_ed25519_pk_to_curve25519"
+    fn box_sk(@ptr mut out: [u8], @ptr sk: [u8]) -> i32 = "crypto_sign_ed25519_sk_to_curve25519"
+    fn seal(@ptr mut out: [u8], message: [u8], @ptr pk: [u8]) -> i32 = "crypto_box_seal"
+    fn unseal(@ptr mut out: [u8], ciphertext: [u8], @ptr pk: [u8], @ptr sk: [u8]) -> i32 = "crypto_box_seal_open"
+    fn ephemeral(@ptr mut pk: [u8], @ptr mut sk: [u8]) -> i32 = "crypto_kx_keypair"
+    fn client_keys(@ptr mut rx: [u8], @ptr mut tx: [u8], @ptr pk: [u8], @ptr sk: [u8], @ptr peer: [u8]) -> i32 = "crypto_kx_client_session_keys"
+    fn server_keys(@ptr mut rx: [u8], @ptr mut tx: [u8], @ptr pk: [u8], @ptr sk: [u8], @ptr peer: [u8]) -> i32 = "crypto_kx_server_session_keys"
+    fn encrypt(@ptr mut out: [u8], mut length: u64, input: [u8], aad: [u8], @ptr unused: Option<[u8]>, @ptr nonce: [u8], @ptr key: [u8]) -> i32 = "crypto_aead_xchacha20poly1305_ietf_encrypt"
+    fn decrypt(@ptr mut out: [u8], mut length: u64, @ptr unused: Option<[u8]>, input: [u8], aad: [u8], @ptr nonce: [u8], @ptr key: [u8]) -> i32 = "crypto_aead_xchacha20poly1305_ietf_decrypt"
+}
+
+pub struct Keypair {
+    pub seed_hex: str
+    pub pk_hex: str
+    pub sk_hex: str
+}
+
+pub fn sodium_ready() -> bool needs { Sodium } {
+    Sodium.init() >= 0
+}
+
+pub fn valid_hex_key(hex_pk: str) -> bool needs { Sodium } {
+    if hex_pk.len() != 64 { return false }
+    let pk = std.enc.hex_decode_vec(hex_pk) ?? []
+    pk.len() == 32 && std.enc.hex_str(pk) == hex_pk && Sodium.valid(pk) == 1
+}
+
+pub fn generate_keypair() -> Option<Keypair> needs { Sodium } {
+    if Sodium.init() < 0 { return .None }
+    let seed = Vec.filled<u8>(32, 0)
+    defer Sodium.clear(mut seed)
+    Sodium.random(mut seed)
+    keypair_from_seed(seed)
+}
+
+pub fn keypair_from_seed(seed: [u8]) -> Option<Keypair> needs { Sodium } {
+    if Sodium.init() < 0 || seed.len != 32 { return .None }
+    let pk = Vec.filled<u8>(32, 0)
+    let sk = Vec.filled<u8>(64, 0)
+    defer Sodium.clear(mut sk)
+    if Sodium.derive(mut pk, mut sk, seed) != 0 { return .None }
+    .Some(Keypair {
+        seed_hex: std.enc.hex_str(seed),
+        pk_hex: std.enc.hex_str(pk),
+        sk_hex: std.enc.hex_str(sk),
+    })
+}
+
+pub fn keypair_from_seed_hex(seed_hex: str) -> Option<Keypair> needs { Sodium } {
+    let seed = std.enc.hex_decode_vec(seed_hex) ?? []
+    defer Sodium.clear(mut seed)
+    keypair_from_seed(seed)
+}
+
+pub fn sign_hex(sk_hex: str, message: [u8]) -> Option<str> needs { Sodium } {
+    if Sodium.init() < 0 { return .None }
+    let sk = std.enc.hex_decode_vec(sk_hex) ?? []
+    defer Sodium.clear(mut sk)
+    if sk.len() != 64 { return .None }
+    let sig = Vec.filled<u8>(64, 0)
+    let n: u64 = 0
+    if Sodium.sign(mut sig, mut n, message, sk) != 0 || n != 64 { return .None }
+    .Some(std.enc.hex_str(sig))
+}
+
+pub fn verify_hex(pk_hex: str, message: [u8], sig_hex: str) -> bool needs { Sodium } {
+    if Sodium.init() < 0 || !valid_hex_key(pk_hex) || sig_hex.len() != 128 { return false }
+    let pk = std.enc.hex_decode_vec(pk_hex) ?? []
+    let sig = std.enc.hex_decode_vec(sig_hex) ?? []
+    pk.len() == 32 && sig.len() == 64 && Sodium.verify(sig, message, pk) == 0
+}
+
+pub fn seal_hex(recipient_ed_pk_hex: str, plaintext: [u8]) -> Option<str> needs { Sodium } {
+    if Sodium.init() < 0 || !valid_hex_key(recipient_ed_pk_hex) || plaintext.len > 65536 { return .None }
+    let ed = std.enc.hex_decode_vec(recipient_ed_pk_hex) ?? []
+    let xpk = Vec.filled<u8>(32, 0)
+    if ed.len() != 32 || Sodium.box_pk(mut xpk, ed) != 0 { return .None }
+    let out = Vec.filled<u8>(plaintext.len + 48, 0)
+    if Sodium.seal(mut out, plaintext, xpk) != 0 { return .None }
+    .Some(std.enc.hex_str(out))
+}
+
+pub fn unseal_hex(recipient_ed_sk_hex: str, cipher_hex: str) -> Option<Vec<u8>> needs { Sodium } {
+    if Sodium.init() < 0 { return .None }
+    let sk = std.enc.hex_decode_vec(recipient_ed_sk_hex) ?? []
+    defer Sodium.clear(mut sk)
+    let cipher = std.enc.hex_decode_vec(cipher_hex) ?? []
+    if sk.len() != 64 || cipher.len() <= 48 { return .None }
+    let xsk = Vec.filled<u8>(32, 0)
+    defer Sodium.clear(mut xsk)
+    let xpk = Vec.filled<u8>(32, 0)
+    let out = Vec.filled<u8>(cipher.len() - 48, 0)
+    if Sodium.box_sk(mut xsk, sk) != 0 || Sodium.box_pk(mut xpk, sk[32..64]) != 0 || Sodium.unseal(mut out, cipher, xpk, xsk) != 0 {
+        return .None
+    }
+    .Some(move out)
+}
+
+pub fn blake2b_hex(data: [u8], out_len: u64) -> Option<str> needs { Sodium } {
+    if Sodium.init() < 0 || out_len < 16 || out_len > 64 { return .None }
+    let out = Vec.filled<u8>(out_len, 0)
+    if Sodium.digest(mut out, data, .None, 0) != 0 { return .None }
+    .Some(std.enc.hex_str(out))
+}
+
+pub fn random_hex(byte_len: u64) -> Option<str> needs { Sodium } {
+    if Sodium.init() < 0 || byte_len == 0 || byte_len > 128 { return .None }
+    let out = Vec.filled<u8>(byte_len, 0)
+    Sodium.random(mut out)
+    .Some(std.enc.hex_str(out))
+}
+
+pub struct EphemeralPair {
+    pub pk_hex: str
+    pub sk_hex: str
+}
+
+pub fn generate_ephemeral() -> Option<EphemeralPair> needs { Sodium } {
+    if Sodium.init() < 0 { return .None }
+    let pk = Vec.filled<u8>(32, 0)
+    let sk = Vec.filled<u8>(32, 0)
+    defer Sodium.clear(mut sk)
+    if Sodium.ephemeral(mut pk, mut sk) != 0 { return .None }
+    .Some(EphemeralPair { pk_hex: std.enc.hex_str(pk), sk_hex: std.enc.hex_str(sk) })
+}
+
+pub struct SessionKeys {
+    pub rx_hex: str
+    pub tx_hex: str
+}
+
+pub fn derive_session_keys(client: bool, local_pk_hex: str, local_sk_hex: str, peer_pk_hex: str) -> Option<SessionKeys> needs { Sodium } {
+    if Sodium.init() < 0 { return .None }
+    let pk = std.enc.hex_decode_vec(local_pk_hex) ?? []
+    let sk = std.enc.hex_decode_vec(local_sk_hex) ?? []
+    let peer = std.enc.hex_decode_vec(peer_pk_hex) ?? []
+    defer Sodium.clear(mut sk)
+    if pk.len() != 32 || sk.len() != 32 || peer.len() != 32 { return .None }
+    let rx = Vec.filled<u8>(32, 0)
+    let tx = Vec.filled<u8>(32, 0)
+    defer Sodium.clear(mut rx)
+    defer Sodium.clear(mut tx)
+    let rc = if client {
+        Sodium.client_keys(mut rx, mut tx, pk, sk, peer)
+    } else {
+        Sodium.server_keys(mut rx, mut tx, pk, sk, peer)
+    }
+    if rc != 0 { return .None }
+    .Some(SessionKeys { rx_hex: std.enc.hex_str(rx), tx_hex: std.enc.hex_str(tx) })
+}
+
+// TDL1 + TDP2 authenticated frame encryption (XChaCha20-Poly1305 with 16-byte TDL1 header as AAD).
+pub fn seal_tdl1_frame(tx_key: [u8], kind: u8, stream_id: u32, seq: u64, payload: [u8]) -> Option<Vec<u8>> needs { Sodium } {
+    if Sodium.init() < 0 || tx_key.len != 32 || payload.len > transport.TCP_BODY { return .None }
+    let plain = transport.encode(kind, stream_id, payload)
+    let body_size: u32 = (24 + plain.len() + 16).to_u32()
+    let header = std.bytes.Bytes.with_capacity(16)
+    header.push_str("TDL1")
+    header.push_u32_le(body_size)
+    header.push_u64_le(seq)
+    let nonce = Vec.filled<u8>(24, 0)
+    Sodium.random(mut nonce)
+    let cipher = Vec.filled<u8>(plain.len() + 16, 0)
+    let clen: u64 = 0
+    if Sodium.encrypt(mut cipher, mut clen, plain.view_of(), header.view_of(), .None, nonce, tx_key) != 0 {
+        return .None
+    }
+    let out = std.bytes.Bytes.with_capacity(16 + 24 + clen)
+    out.push_bytes(header.view_of())
+    out.push_bytes(nonce)
+    out.push_bytes(cipher[0..clen])
+    .Some(std.bytes.Bytes.into_vec(move out))
+}
+
+pub struct DecryptedTdl1 {
+    pub seq: u64
+    pub kind: u8
+    pub stream_id: u32
+    pub payload: Vec<u8>
+}
+
+pub fn open_tdl1_frame(rx_key: [u8], wire: [u8]) -> Option<DecryptedTdl1> needs { Sodium } {
+    if Sodium.init() < 0 || rx_key.len != 32 || wire.len < 65 || wire.len > 65536 { return .None }
+    if !std.bytes.eq(wire[0..4], "TDL1") { return .None }
+    let body_size = std.bytes.load_u32_le(wire, 4).to_u64()
+    if body_size + 16 != wire.len || body_size < 49 { return .None }
+    let seq = std.bytes.load_u64_le(wire, 8)
+    let aad = wire[0..16]
+    let nonce = wire[16..40]
+    let cipher = wire[40..wire.len]
+    let plain = Vec.filled<u8>(cipher.len - 16, 0)
+    let plen: u64 = 0
+    if Sodium.decrypt(mut plain, mut plen, .None, cipher, aad, nonce, rx_key) != 0 {
+        return .None
+    }
+    if plen < 9 || !std.bytes.eq(plain[0..4], "TDP2") { return .None }
+    let kind = plain[4]
+    let stream_id = std.bytes.load_u32_le(plain, 5)
+    let payload = Vec.new<u8>()
+    if plen > 9 { payload.push_bytes(plain[9..plen]) }
+    .Some(DecryptedTdl1 { seq, kind, stream_id, payload: move payload })
+}

@@ -3,7 +3,7 @@ set -eu
 cd "$(dirname "$0")/.."
 export PATH="$HOME/.blood/bin:$PATH"
 sh scripts/build.sh
-set -- cli i18n routes web transport
+set -- cli embedded i18n routes web transport
 if [ "$(uname -s)" = Darwin ]; then set -- "$@" desktop updater; fi
 blood check "$@"
 blood lint "$@"

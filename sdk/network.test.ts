@@ -1,0 +1,449 @@
+import { describe, expect, test } from "bun:test";
+import {
+  Tandem,
+  TandemError,
+  TandemDirectoryServer,
+  createYuriNetworkAdapter,
+  createMemoryKeyStore,
+  type TandemNetwork,
+  type Offer,
+} from "./network.ts";
+import { TandemBrowserClient } from "./browser.ts";
+
+describe("Tandem 001 Embedded Network SDK (Real Native Blood + Real Sockets)", () => {
+  test("TN01: 5 devices join same account, founder shuts down, two apps publish same service name with strict isolation and spoofed appId rejection", async () => {
+    const server = await TandemDirectoryServer.start({ host: "127.0.0.1", port: 0 });
+    const nets: TandemNetwork[] = [];
+    try {
+      const mkProfile = (instanceId: string, displayName: string) => ({
+        directoryUrl: server.directoryUrl,
+        relayUrl: server.relayUrl,
+        issuerId: server.issuerId,
+        instanceId,
+        displayName,
+      });
+
+      // 1. Founder (device 1) registers account + personal network in app "yuri"
+      const d1 = await Tandem.open("yuri", mkProfile("inst-1", "Node-1"), createMemoryKeyStore(), {});
+      nets.push(d1);
+      const reg = await d1.account.register({ requestId: "reg-tn01", accountId: "team-alpha", displayName: "Node-1" });
+      expect(reg.membership.membershipEpoch).toBe(1);
+      const networkId = reg.networkId;
+
+      // 2. Join devices 2..5 via signIn -> pending -> approve -> claimDecision (no pairwise pairing!)
+      const joinDevice = async (appId: string, idx: number, approver: TandemNetwork) => {
+        const net = await Tandem.open(appId, mkProfile(`inst-${idx}`, `Node-${idx}`), createMemoryKeyStore(), {});
+        nets.push(net);
+        const si = await net.account.signIn({
+          requestId: `join-${idx}`,
+          accountId: "team-alpha",
+          networkId,
+          displayName: `Node-${idx}`,
+        });
+        expect(si.state).toBe("pending");
+        const st = await approver.account.status();
+        await approver.account.approve({
+          requestId: `app-${idx}`,
+          joinRequestId: `join-${idx}`,
+          expectedEpoch: st.membershipEpoch,
+        });
+        const claimed = await net.account.claimDecision(`join-${idx}`);
+        expect(claimed.state).toBe("active");
+        expect(claimed.membership?.principal.appId).toBe(appId);
+        return net;
+      };
+
+      const d2 = await joinDevice("yuri", 2, d1);
+      const d3 = await joinDevice("yuri", 3, d2); // d2 approves d3!
+      const d4 = await joinDevice("yuri", 4, d3);
+      const d5 = await joinDevice("other-app", 5, d2); // Different app on same account!
+
+      // 3. Shut down founder device 1 completely
+      await d1.close();
+
+      // 4. Both app "yuri" (d2) and app "other-app" (d5) publish the exact same service name "provider"
+      const leaseYuri = await d2.publish(
+        "provider",
+        1,
+        { tag: "yuri-secret" },
+        async (stream, caller) => {
+          const req = await stream.read();
+          const text = new TextDecoder().decode(req ?? new Uint8Array());
+          await stream.write(new TextEncoder().encode(`yuri-reply:${caller.principal.instanceId}:${text}`));
+          await stream.shutdownWrite();
+        },
+      );
+      const leaseOther = await d5.publish(
+        "provider",
+        1,
+        { tag: "other-secret" },
+        async (stream) => {
+          await stream.write(new TextEncoder().encode("other-reply"));
+          await stream.shutdownWrite();
+        },
+      );
+
+      // 5. d4 (in app "yuri") watches "provider" -> MUST see ONLY d2's offer, NEVER d5's offer!
+      const offersYuri = await d4.listOffers("provider", 1);
+      expect(offersYuri.length).toBe(1);
+      expect(offersYuri[0]!.key.appId).toBe("yuri");
+      expect(offersYuri[0]!.key.instanceId).toBe("inst-2");
+
+      // d5 (in app "other-app") watches "provider" -> sees ONLY its own app's offer
+      const offersOther = await d5.listOffers("provider", 1);
+      expect(offersOther.length).toBe(1);
+      expect(offersOther[0]!.key.appId).toBe("other-app");
+
+      // 6. Spoofed appId join attempt with wrong app grant MUST fail with denied!
+      await expect(d5.join(networkId, d5.currentAppGrant, "yuri")).rejects.toThrow(/denied/);
+
+      // 7. d4 calls d2 over real authenticated stream even though founder d1 is offline!
+      const routes = d4.select(offersYuri, { preferLocal: true, preferDirect: true });
+      expect(routes.length).toBeGreaterThan(0);
+      const stream = await d4.open(routes[0]!, "invoke", d4.currentAppGrant);
+      await stream.write(new TextEncoder().encode("hello-swarm"));
+      await stream.shutdownWrite();
+      const reply = await stream.read();
+      expect(new TextDecoder().decode(reply ?? new Uint8Array())).toBe("yuri-reply:inst-4:hello-swarm");
+      await stream.close();
+
+      await leaseYuri.withdraw();
+      await leaseOther.withdraw();
+    } finally {
+      for (const n of nets) await n.close();
+      await server.close();
+    }
+  });
+
+  test("TN03 & TN05 & Yuri Adapter: local -> direct -> relay fallback, open reject stops reselection, zero payload before ready, route_changed, delivery_unknown", async () => {
+    const server = await TandemDirectoryServer.start({ host: "127.0.0.1", port: 0 });
+    const nets: TandemNetwork[] = [];
+    try {
+      const mkProfile = (instanceId: string, enableDirectListen = true) => ({
+        directoryUrl: server.directoryUrl,
+        relayUrl: server.relayUrl,
+        issuerId: server.issuerId,
+        instanceId,
+        displayName: instanceId,
+        enableDirectListen,
+      });
+
+      const nodeA = await Tandem.open("yuri", mkProfile("inst-a", true), createMemoryKeyStore(), {});
+      nets.push(nodeA);
+      const reg = await nodeA.account.register({ requestId: "reg-tn03", accountId: "acct3" });
+
+      const nodeB = await Tandem.open("yuri", mkProfile("inst-b", true), createMemoryKeyStore(), {});
+      nets.push(nodeB);
+      await nodeB.account.signIn({ requestId: "join-b", accountId: "acct3", networkId: reg.networkId });
+      await nodeA.account.approve({ requestId: "app-b", joinRequestId: "join-b", expectedEpoch: 1 });
+      await nodeB.account.claimDecision("join-b");
+
+      // Node C disables direct listen so it is reachable ONLY via encrypted relay!
+      const nodeC = await Tandem.open("yuri", mkProfile("inst-c", false), createMemoryKeyStore(), {});
+      nets.push(nodeC);
+      await nodeC.account.signIn({ requestId: "join-c", accountId: "acct3", networkId: reg.networkId });
+      await nodeA.account.approve({ requestId: "app-c", joinRequestId: "join-c", expectedEpoch: 2 });
+      await nodeC.account.claimDecision("join-c");
+
+      // Yuri contracts.ts adapter test on all 3 nodes
+      const yuriA = createYuriNetworkAdapter(nodeA);
+      const yuriB = createYuriNetworkAdapter(nodeB);
+      const yuriC = createYuriNetworkAdapter(nodeC);
+
+      let bBusinessCalls = 0;
+      const unsubA = yuriA.publish("echo", { role: "local" }, async (req, caller) => {
+        return new Response(`from-A:${caller.principal.instanceId}:${await req.text()}`, { status: 200 });
+      });
+      const unsubB = yuriB.publish("echo", { role: "direct" }, async (req, caller) => {
+        bBusinessCalls += 1;
+        return new Response(`from-B:${caller.principal.instanceId}:${await req.text()}`, { status: 200 });
+      });
+      const unsubC = yuriC.publish("echo", { role: "relay" }, async (req, caller) => {
+        return new Response(`from-C:${caller.principal.instanceId}:${await req.text()}`, { status: 200 });
+      });
+
+      await nodeA.refreshOffers("echo", 1);
+      const allOffers = yuriA.list("echo");
+      expect(allOffers.length).toBe(3);
+
+      // 1. Prefer local -> hits A
+      const resp1 = await yuriA.request(allOffers, new Request("http://tandem.local/ping", { method: "POST", body: "m1" }));
+      expect(await resp1.text()).toBe("from-A:inst-a:m1");
+
+      // 2. Remove A from eligible -> hits B over direct TCP (lan)!
+      const withoutA = allOffers.filter((o) => o.instanceId !== "inst-a");
+      const resp2 = await yuriA.request(withoutA, new Request("http://tandem.local/ping", { method: "POST", body: "m2" }));
+      expect(await resp2.text()).toBe("from-B:inst-a:m2");
+
+      // 3. Remove A and B -> hits C over encrypted service-v1 relay!
+      const onlyC = allOffers.filter((o) => o.instanceId === "inst-c");
+      const resp3 = await yuriA.request(onlyC, new Request("http://tandem.local/ping", { method: "POST", body: "m3" }));
+      expect(await resp3.text()).toBe("from-C:inst-a:m3");
+
+      // 4. Open rejection (purpose="forbidden") MUST stop immediately without delivering payload or auto-reselecting!
+      const prevCalls = bBusinessCalls;
+      const rawOffers = await nodeA.listOffers("echo", 1);
+      const bOffer = rawOffers.find((o) => o.key.instanceId === "inst-b")!;
+      const bRoutes = nodeA.select([bOffer], { preferLocal: false, preferDirect: true });
+      let openErr: unknown = null;
+      try {
+        await nodeA.open(bRoutes[0]!, "forbidden-purpose", "invalid-grant-token");
+      } catch (err) {
+        openErr = err;
+      }
+      expect(openErr).toBeInstanceOf(TandemError);
+      expect((openErr as TandemError).code).toBe("denied");
+      expect(bBusinessCalls).toBe(prevCalls); // Zero business payload executed!
+
+      // 5. Mid-stream route switch (direct -> relay) preserves order and zero duplicates, and drop after first write -> delivery_unknown
+      const leaseStream = await nodeB.publish("stream-test", 1, {}, async (stream) => {
+        const chunks: string[] = [];
+        while (true) {
+          const chunk = await stream.read();
+          if (chunk === null) break;
+          chunks.push(new TextDecoder().decode(chunk));
+        }
+        await stream.write(new TextEncoder().encode(chunks.join("|")));
+        await stream.shutdownWrite();
+      });
+      const sOffers = await nodeA.listOffers("stream-test", 1);
+      const sRoutes = nodeA.select(sOffers, { preferLocal: false, preferDirect: true });
+      const st = await nodeA.open(sRoutes[0]!, "stream", nodeA.currentAppGrant);
+      await st.write(new TextEncoder().encode("part1"));
+      const switched = await st.switchRoute("relay");
+      expect(switched).toBe(true);
+      await st.write(new TextEncoder().encode("part2"));
+      await st.shutdownWrite();
+      const joined = await st.read();
+      expect(new TextDecoder().decode(joined ?? new Uint8Array())).toBe("part1|part2");
+      await st.close();
+
+      // Verify delivery_unknown if transport fails after first business write
+      const st2 = await nodeA.open(sRoutes[0]!, "stream", nodeA.currentAppGrant);
+      await st2.write(new TextEncoder().encode("committed-bytes"));
+      const failPhase = st2.simulateTransportDrop("connection_reset");
+      expect(failPhase).toBe("delivery_unknown");
+      await st2.close();
+
+      // Verify observe events contain selected/ready/route_changed/closed and ZERO secrets/URLs
+      const obsEvents = nodeA.drainObserveEvents(100);
+      expect(obsEvents.some((e) => e.kind === "route_changed")).toBe(true);
+      expect(obsEvents.some((e) => e.kind === "ready")).toBe(true);
+      for (const ev of obsEvents) {
+        expect(JSON.stringify(ev)).not.toContain("http://");
+        expect(JSON.stringify(ev)).not.toContain("ws://");
+      }
+
+      await leaseStream.withdraw();
+      unsubA();
+      unsubB();
+      unsubC();
+    } finally {
+      for (const n of nets) await n.close();
+      await server.close();
+    }
+  });
+
+  test("TN04 & TN07 & TN10: offlineDirect survives coordinator outage, revocation immediately cuts access, LAN-denied falls back to relay, restricted browser WS interop", async () => {
+    const server = await TandemDirectoryServer.start({ host: "127.0.0.1", port: 0 });
+    const nets: TandemNetwork[] = [];
+    try {
+      const mkProfile = (instanceId: string) => ({
+        directoryUrl: server.directoryUrl,
+        relayUrl: server.relayUrl,
+        issuerId: server.issuerId,
+        instanceId,
+        displayName: instanceId,
+      });
+
+      const a = await Tandem.open("yuri", mkProfile("inst-a"), createMemoryKeyStore(), { allowOfflineDirect: true });
+      nets.push(a);
+      const reg = await a.account.register({ requestId: "reg-tn04", accountId: "acct4" });
+
+      const b = await Tandem.open("yuri", mkProfile("inst-b"), createMemoryKeyStore(), { allowOfflineDirect: true });
+      nets.push(b);
+      await b.account.signIn({ requestId: "join-b4", accountId: "acct4", networkId: reg.networkId });
+      await a.account.approve({ requestId: "app-b4", joinRequestId: "join-b4", expectedEpoch: 1 });
+      await b.account.claimDecision("join-b4");
+
+      const leaseOfflineOk = await b.publish("local-sync", 1, {}, async (s) => {
+        const d = await s.read();
+        await s.write(new TextEncoder().encode("direct:" + new TextDecoder().decode(d ?? new Uint8Array())));
+        await s.shutdownWrite();
+      });
+      const leaseOnlineOnly = await b.publish("online-only-svc", 1, {}, async (s) => {
+        await s.write(new TextEncoder().encode("online"));
+        await s.shutdownWrite();
+      }, { onlineOnly: true });
+
+      const cachedSync = await a.listOffers("local-sync", 1);
+      const cachedOnline = await a.listOffers("online-only-svc", 1);
+
+      // Test restricted browser WebSocket client talking to b via encrypted relay (TN07)
+      const browser = new TandemBrowserClient({
+        directoryUrl: server.directoryUrl,
+        relayUrl: server.relayUrl,
+        issuerId: server.issuerId,
+        appId: "yuri",
+        accountId: "acct4",
+        networkId: reg.networkId,
+        deviceId: a.self.deviceId,
+        instanceId: a.self.instanceId,
+        appGrant: a.currentAppGrant,
+        sign: (msg) => a.signAuthMessage(msg),
+      });
+      const wsReply = await browser.invokeOnce(cachedSync[0]!, "browser-call", new TextEncoder().encode("hi-from-browser"));
+      expect(new TextDecoder().decode(wsReply)).toBe("direct:hi-from-browser");
+
+      // Test LAN-denied policy (TN10): forces encrypted relay without modifying system network/VPN
+      const lanDenied = await Tandem.open("yuri", mkProfile("inst-c"), createMemoryKeyStore(), {
+        allowLocal: false,
+        allowLan: false,
+        allowIpv6: false,
+        allowUdp: false,
+        allowRelay: true,
+      });
+      nets.push(lanDenied);
+      await lanDenied.account.signIn({ requestId: "join-c4", accountId: "acct4", networkId: reg.networkId });
+      await a.account.approve({ requestId: "app-c4", joinRequestId: "join-c4", expectedEpoch: 2 });
+      await lanDenied.account.claimDecision("join-c4");
+      const cRoutes = lanDenied.select(cachedSync, { preferLocal: false, preferDirect: true });
+      expect(cRoutes.length).toBe(1);
+      expect(cRoutes[0]!.path).toBe("relay");
+      const cStream = await lanDenied.open(cRoutes[0]!, "relay-only", lanDenied.currentAppGrant);
+      await cStream.write(new TextEncoder().encode("via-relay"));
+      await cStream.shutdownWrite();
+      expect(new TextDecoder().decode((await cStream.read()) ?? new Uint8Array())).toBe("direct:via-relay");
+      await cStream.close();
+
+      // Simulate coordinator outage -> offlineDirect still connects to cachedSync over direct TCP,
+      // while online-only-svc MUST fail closed!
+      a.setCoordinatorOfflineForTest(true);
+      const offlineRoute = a.select(cachedSync, { preferLocal: false, preferDirect: true })[0]!;
+      const offStream = await a.open(offlineRoute, "offline-sync", a.currentAppGrant);
+      await offStream.write(new TextEncoder().encode("offline-ok"));
+      await offStream.shutdownWrite();
+      expect(new TextDecoder().decode((await offStream.read()) ?? new Uint8Array())).toBe("direct:offline-ok");
+      await offStream.close();
+
+      const onlineOnlyRoute = a.select(cachedOnline, { preferLocal: false, preferDirect: true })[0]!;
+      await expect(a.open(onlineOnlyRoute, "online-only", a.currentAppGrant)).rejects.toThrow(/unavailable/);
+      a.setCoordinatorOfflineForTest(false);
+
+      // Revoke b -> subsequent open to b MUST immediately fail with revoked!
+      const stNow = await a.account.status();
+      await a.account.revoke({ requestId: "rev-b4", targetDeviceId: b.self.deviceId, expectedEpoch: stNow.membershipEpoch });
+      await expect(a.open(offlineRoute, "after-revoke", a.currentAppGrant)).rejects.toThrow(/revoked/);
+
+      await leaseOfflineOk.withdraw();
+      await leaseOnlineOnly.withdraw();
+    } finally {
+      for (const n of nets) await n.close();
+      await server.close();
+    }
+  });
+
+  test("TN02, TN05, TN06, TN07: same-machine multi-instance isolation, concurrent cancel/close safety, media FEC + input over encrypted stream, ABI mismatch unsupported", async () => {
+    const server = await TandemDirectoryServer.start({ host: "127.0.0.1", port: 0 });
+    const nets: TandemNetwork[] = [];
+    try {
+      const { verifyAbiHandshake, TANDEM_ABI_MAJOR, TANDEM_CAP_ALL } = await import("./native.ts");
+
+      // TN07: ABI major mismatch or missing capability MUST throw unsupported (never spawn CLI)
+      expect(() => verifyAbiHandshake(TANDEM_ABI_MAJOR + 1, 0, TANDEM_CAP_ALL)).toThrow(/unsupported/);
+      expect(() => verifyAbiHandshake(TANDEM_ABI_MAJOR, 0, 1n)).toThrow(/unsupported/);
+
+      const mkProfile = (instanceId: string) => ({
+        directoryUrl: server.directoryUrl,
+        relayUrl: server.relayUrl,
+        issuerId: server.issuerId,
+        instanceId,
+        displayName: instanceId,
+      });
+
+      // Two instances on the same machine sharing an account do not hijack each other (TN02)
+      const inst1 = await Tandem.open("yuri", mkProfile("host-inst-1"), createMemoryKeyStore(), {});
+      nets.push(inst1);
+      const reg = await inst1.account.register({ requestId: "reg-m", accountId: "acct-m" });
+
+      const inst2 = await Tandem.open("yuri", mkProfile("host-inst-2"), createMemoryKeyStore(), {});
+      nets.push(inst2);
+      await inst2.account.signIn({ requestId: "join-m2", accountId: "acct-m", networkId: reg.networkId });
+      await inst1.account.approve({ requestId: "app-m2", joinRequestId: "join-m2", expectedEpoch: 1 });
+      await inst2.account.claimDecision("join-m2");
+
+      const leaseA = await inst1.publish("svc-a", 1, { id: "a" }, async (s) => {
+        await s.write(new TextEncoder().encode("A"));
+        await s.shutdownWrite();
+      });
+      const leaseB = await inst1.publish("svc-b", 1, { id: "b" }, async (s) => {
+        await s.write(new TextEncoder().encode("B"));
+        await s.shutdownWrite();
+      });
+      // Withdrawing svc-a must NOT affect svc-b!
+      await leaseA.withdraw();
+      expect((await inst2.listOffers("svc-a", 1)).length).toBe(0);
+      expect((await inst2.listOffers("svc-b", 1)).length).toBe(1);
+
+      // TN06: Media frames + ordered input + interactive data over a real encrypted stream
+      let serverReceivedFrames = 0;
+      let serverReceivedInputs = 0;
+      const leaseMedia = await inst2.publish("desktop-media", 1, {}, async (s) => {
+        const msg = await s.read();
+        if (msg) {
+          await s.write(new TextEncoder().encode("ack:" + new TextDecoder().decode(msg)), "interactive");
+        }
+        await Bun.sleep(30);
+        serverReceivedFrames = s.pollMediaFrames().length;
+        serverReceivedInputs = s.pollInputEvents().length;
+        await s.shutdownWrite();
+      });
+
+      const mOffers = await inst1.listOffers("desktop-media", 1);
+      const mRoute = inst1.select(mOffers, { preferLocal: false, preferDirect: true })[0]!;
+      const ms = await inst1.open(mRoute, "screen-v1", inst1.currentAppGrant);
+
+      // Build valid H.264 synthetic frame matching transport.screen_valid
+      const frame = new Uint8Array(2400).fill(0x55);
+      frame[0] = 2;
+      frame[1] = 84;
+      frame[2] = 82;
+      frame[3] = 1;
+      frame[4] = 1;
+      frame[5] = 1;
+      frame[7] = 1;
+      frame[8] = 64;
+      frame[9] = 0;
+      frame[10] = 180;
+      frame[11] = 0;
+      frame[12] = 0;
+      frame[13] = 0;
+      frame[14] = 1;
+      frame[17] = 0;
+      frame[18] = 0;
+      frame[19] = 0;
+      frame[20] = 1;
+
+      await ms.sendMediaFrame(frame, 1);
+      await ms.sendInput(new Uint8Array([12, 1, 4, 0, 0])); // key down
+      await ms.sendInput(new Uint8Array([12, 0, 4, 0, 0])); // key up
+      await ms.write(new TextEncoder().encode("ctrl-ping"), "interactive");
+      await ms.shutdownWrite();
+      const ack = await ms.read();
+      expect(new TextDecoder().decode(ack ?? new Uint8Array())).toBe("ack:ctrl-ping");
+      await Bun.sleep(40);
+      expect(serverReceivedFrames).toBe(1);
+      expect(serverReceivedInputs).toBe(2);
+
+      // TN05: Concurrent cancel() and close() are idempotent with zero leaks or unhandled rejections
+      await Promise.all([ms.cancel("user_stop"), ms.close(), ms.close()]);
+      expect(ms.isClosed).toBe(true);
+
+      await leaseB.withdraw();
+      await leaseMedia.withdraw();
+    } finally {
+      for (const n of nets) await n.close();
+      await server.close();
+    }
+  });
+});

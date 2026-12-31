@@ -269,3 +269,9 @@ ACCOUNT='studio'
 - 在新设备上粘贴完整登录信息。`./tandem whoami` 应返回预期账号名。只提供公开的服务器信息无法加入新设备。
 - 在两台同账号设备上运行 `./tandem discover`，确认彼此可见。CGI 只处理账号请求。需要跨机访问时，使用相同的 `TANDEM_SERVER_DIR` 和系统账号另行启动 `./tandem link serve 0.0.0.0:8082`，按[设备域名与访问](#设备域名与访问)验证实际服务响应。
 - 只有在确认要撤销该设备时，才在服务器上运行 `./tandem server remove "$ACCOUNT" "$CARD"`。撤销后该设备不能再登录。移除本次创建的测试身份时，保留真实用户的设备登记和服务器身份。
+
+## 嵌入式 SDK 账号与服务目录（`tandem.network/1`）
+
+- 嵌入式宿主（如 Yuri）通过 `sdk/server.ts`（底层由 Blood `libtandem_sdk` 的 `tandem_directory_*` 驱动）提供自托管账号注册/审批/撤销、应用隔离服务目录与加密 `service-v1` WebSocket 中继，与原有 `authority.cgi` / `tandem link serve` 共享 `service-v1` 安全契约且互不破坏。
+- 自托管目录通过 `dataDir` 持久化发行方种子（`0600`）与目录状态，客户端只需普通应用出站 HTTP(S)/WebSocket/TCP 权限，无需系统 VPN、虚拟网卡或全局代理。
+- 与旧客户端兼容：`tandem link serve` 同时接纳 `host-v1`、数值端口与 `service-v1`，不同范围严格隔离不交叉匹配；未升级旧客户端无法加入 `service-v1` 命名服务。

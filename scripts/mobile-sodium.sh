@@ -14,7 +14,8 @@ case "$1" in
         sdk=$(xcrun --sdk "$1" --show-sdk-path)
         CFLAGS="-target $target -isysroot $sdk -fapplication-extension" ;;
     android)
-        llvm="${ANDROID_NDK_HOME:?}/toolchains/llvm/prebuilt/darwin-x86_64/bin"
+        llvm=$(find "${ANDROID_NDK_HOME:?}/toolchains/llvm/prebuilt" -maxdepth 2 -name bin -type d | head -n 1)
+        [ -n "$llvm" ] || { echo 'missing Android NDK llvm bin directory' >&2; exit 1; }
         host=aarch64-linux-android
         CC="$llvm/${host}28-clang"
         export AR="$llvm/llvm-ar" RANLIB="$llvm/llvm-ranlib" NM="$llvm/llvm-nm" STRIP="$llvm/llvm-strip"

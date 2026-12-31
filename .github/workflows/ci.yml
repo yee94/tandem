@@ -24,11 +24,17 @@ jobs:
           if (!$version) { throw 'Missing Blood version' }
           $root = "$env:RUNNER_TEMP/blood"
           $installer = "$env:RUNNER_TEMP/install.ps1"
-          Invoke-WebRequest 'https://raw.githubusercontent.com/anomalyco/blood/5e39bf1df33b6f948a10ad29dc8060682bf0233d/tools/install/install.ps1' -OutFile $installer
+          Invoke-WebRequest 'https://raw.githubusercontent.com/anomalyco/blood/c3b7430d145ebedb7248e0b92a86780d14c8c211/tools/install/install.ps1' -OutFile $installer
           pwsh -File $installer -Version $version -InstallRoot $root -NoPathUpdate
           if ($LASTEXITCODE) { throw 'Blood installation failed' }
           "$root/bin" >> $env:GITHUB_PATH
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        with:
+          bun-version: 1.5.0
       - run: ./scripts/windows.ps1
+        shell: pwsh
+      - name: Package and unpack-verify Windows x64 Embedded SDK
+        run: ./scripts/package-sdk-windows.ps1
         shell: pwsh
       - run: ./scripts/test-windows-network.ps1
         shell: pwsh
@@ -38,6 +44,12 @@ jobs:
         with:
           name: Tandem-Windows-x64
           path: build/Tandem-Windows-x64.zip*
+          if-no-files-found: error
+          retention-days: 14
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Tandem-SDK-windows-x64
+          path: build/dist/Tandem-SDK-windows-x64.zip*
           if-no-files-found: error
           retention-days: 14
   test:
@@ -51,7 +63,10 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - uses: anomalyco/blood/.github/actions/setup-blood@5e39bf1df33b6f948a10ad29dc8060682bf0233d # v0.0.26
+      - uses: anomalyco/blood/.github/actions/setup-blood@c3b7430d145ebedb7248e0b92a86780d14c8c211 # v0.0.28
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        with:
+          bun-version: 1.5.0
       - name: Install libsodium (macOS)
         if: runner.os == 'macOS'
         run: test -f /opt/homebrew/lib/libsodium.a || brew install libsodium
@@ -61,6 +76,16 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libsodium-dev clang
       - run: sh scripts/test.sh
+      - name: Test web/trial account directory
+        if: runner.os == 'Linux'
+        working-directory: web/trial
+        run: |
+          npm ci
+          node --test directory.test.js
+      - name: Package and unpack-verify desktop Embedded SDK
+        run: |
+          bash scripts/package-sdk.sh desktop
+          bash scripts/verify-sdk-package.sh build/dist --run-tests
       - name: Test system resolution and package the Linux client
         if: runner.os == 'Linux'
         run: |
@@ -77,10 +102,24 @@ jobs:
           if-no-files-found: error
           retention-days: 14
       - uses: actions/upload-artifact@v4
+        if: runner.os == 'Linux'
+        with:
+          name: Tandem-SDK-linux-x86_64
+          path: build/dist/Tandem-SDK-linux-x86_64.tar.gz*
+          if-no-files-found: error
+          retention-days: 14
+      - uses: actions/upload-artifact@v4
         if: runner.os == 'macOS'
         with:
           name: Tandem-macOS-arm64
           path: build/Tandem-macOS-arm64.zip*
+          if-no-files-found: error
+          retention-days: 14
+      - uses: actions/upload-artifact@v4
+        if: runner.os == 'macOS'
+        with:
+          name: Tandem-SDK-macos-arm64
+          path: build/dist/Tandem-SDK-macos-arm64.tar.gz*
           if-no-files-found: error
           retention-days: 14
 
@@ -91,7 +130,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - uses: anomalyco/blood/.github/actions/setup-blood@5e39bf1df33b6f948a10ad29dc8060682bf0233d # v0.0.26
+      - uses: anomalyco/blood/.github/actions/setup-blood@c3b7430d145ebedb7248e0b92a86780d14c8c211 # v0.0.28
       - uses: actions/cache@v4
         with:
           path: build/libsodium-*.tar.gz
@@ -157,9 +196,26 @@ jobs:
           mkdir -p build/ci-mobile
           cp build/mobile-vein-3fee6eb22f62ae3824d7347c3058fb757c69441c/build/tandem_mobile-android/Tandem.apk \
             build/ci-mobile/Tandem-debug-android-arm64.apk
+      - name: Package and verify iOS & Android arm64 Embedded SDKs
+        run: |
+          bash scripts/package-sdk.sh ios
+          bash scripts/package-sdk.sh android
+          bash scripts/verify-sdk-package.sh build/dist
       - uses: actions/upload-artifact@v4
         with:
           name: Tandem-Mobile-Android-arm64-debug
           path: build/ci-mobile/Tandem-debug-android-arm64.apk
           if-no-files-found: error
           retention-days: 7
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Tandem-SDK-ios-arm64
+          path: build/dist/Tandem-SDK-ios-arm64.tar.gz*
+          if-no-files-found: error
+          retention-days: 14
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Tandem-SDK-android-arm64
+          path: build/dist/Tandem-SDK-android-arm64.tar.gz*
+          if-no-files-found: error
+          retention-days: 14

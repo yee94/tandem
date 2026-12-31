@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="dev.yee94.tandem.sdk">
+    <!-- Embedded SDK uses ordinary application sockets only. Zero BIND_VPN_SERVICE or VpnService declarations. -->
+    <uses-permission android:name="android.permission.INTERNET" />
+</manifest>

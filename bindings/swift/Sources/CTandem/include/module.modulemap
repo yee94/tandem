@@ -1,0 +1,4 @@
+module CTandem {
+    header "tandem.h"
+    export *
+}

@@ -1,4 +1,4 @@
 Workspace {
-    members: ["cli", "desktop", "i18n", "routes", "updater", "web", "lab/record", "transport"]
-    toolchain: "0.0.26"
+    members: ["cli", "desktop", "embedded", "i18n", "routes", "updater", "web", "lab/record", "transport"]
+    toolchain: "0.0.28"
 }

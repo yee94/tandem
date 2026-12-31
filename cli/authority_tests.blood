@@ -72,3 +72,60 @@ test "identity persists without secret disclosure and rejects missing or linked 
         assert (try read_seed(root)).is_err()
     }
 }
+
+test "T5.1: relay check_join admits service-v1 alongside host-v1 and rejects unknown scopes" {
+    provide { std.sys.Host, Windows, Sodium } {
+        assert Sodium.init() >= 0
+        let tmp = std.r#test.TempDir.with_prefix("tdbridge")?
+        defer tmp.close_quiet()
+        let root = "${tmp.path()}/srv"
+        let pin = ""
+        let sk_a = Vec.filled<u8>(64, 0)
+        let sk_b = Vec.filled<u8>(64, 0)
+        let card_a = "td1.${fixture_key(11, mut sk_a)}.alpha"
+        let card_b = "td1.${fixture_key(12, mut sk_b)}.beta"
+        {
+            let lock = lock_store(root)?
+            defer { std.sys.Fs.close(move lock) ?? () }
+            let seed = read_seed(root)?
+            let pk = Vec.filled<u8>(32, 0)
+            let srv_sk = Vec.filled<u8>(64, 0)
+            assert Sodium.derive(mut pk, mut srv_sk, seed) == 0
+            pin = std.enc.hex_str(pk)
+            std.sys.write_text("$root/accounts", "acct $card_a\nacct $card_b")?
+        }
+
+        let nonce = Vec.filled<u8>(32, 9)
+        let nonce_hex = std.enc.hex_str(nonce)
+
+        // TDP2/service-v1/tcp must be admitted with scope == "service-v1" and udp_enabled == false
+        let body_svc = "TDP2/service-v1/tcp|$pin|$card_a|$card_b|connect|$nonce_hex"
+        let sealed_svc = seal_for(pin, signed(sk_a, body_svc)?)?
+        let framed_svc = std.bytes.Bytes.with_capacity(4 + sealed_svc.len())
+        framed_svc.push_u32_le(sealed_svc.len().to_u32())
+        framed_svc.push_bytes(sealed_svc)
+        let party = check_join(root, nonce, framed_svc, true)?
+        assert party.scope == "service-v1"
+        assert !party.udp_enabled
+        assert party.duplex && party.sending
+
+        // TDP2/service-v1 with UDP enabled must also be admitted
+        let body_udp = "TDP2/service-v1|$pin|$card_a|$card_b|share|$nonce_hex"
+        let sealed_udp = seal_for(pin, signed(sk_a, body_udp)?)?
+        let framed_udp = std.bytes.Bytes.with_capacity(4 + sealed_udp.len())
+        framed_udp.push_u32_le(sealed_udp.len().to_u32())
+        framed_udp.push_bytes(sealed_udp)
+        let party2 = check_join(root, nonce, framed_udp, true)?
+        assert party2.scope == "service-v1"
+        assert party2.udp_enabled
+        assert party2.duplex && !party2.sending
+
+        // Unknown scope must still be rejected
+        let body_bad = "TDP2/socks-evil|$pin|$card_a|$card_b|connect|$nonce_hex"
+        let sealed_bad = seal_for(pin, signed(sk_a, body_bad)?)?
+        let framed_bad = std.bytes.Bytes.with_capacity(4 + sealed_bad.len())
+        framed_bad.push_u32_le(sealed_bad.len().to_u32())
+        framed_bad.push_bytes(sealed_bad)
+        assert (try check_join(root, nonce, framed_bad, true)).is_err()
+    }
+}

@@ -1,0 +1,30 @@
+Package {
+    name: "tandem_sdk"
+    deps: [Dep { name: "transport", caps: [] }]
+    version: "1.0.0"
+    ffi: Ffi {
+        symbols: [
+            "tandem_*",
+            "sodium_init",
+            "randombytes_buf",
+            "sodium_memzero",
+            "crypto_sign_seed_keypair",
+            "crypto_sign_detached",
+            "crypto_sign_verify_detached",
+            "crypto_core_ed25519_is_valid_point",
+            "crypto_generichash",
+            "crypto_sign_ed25519_pk_to_curve25519",
+            "crypto_sign_ed25519_sk_to_curve25519",
+            "crypto_box_seal",
+            "crypto_box_seal_open",
+            "crypto_kx_keypair",
+            "crypto_kx_client_session_keys",
+            "crypto_kx_server_session_keys",
+            "crypto_aead_xchacha20poly1305_ietf_encrypt",
+            "crypto_aead_xchacha20poly1305_ietf_decrypt"
+        ]
+        macos: Link { libs: ["sodium"], lib_dirs: ["native"] }
+        linux: Link { libs: ["sodium"] }
+        windows: Link { libs: ["libsodium"], lib_dirs: ["native"] }
+    }
+}

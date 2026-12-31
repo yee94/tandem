@@ -1,4 +1,6 @@
 /build/
+/bindings/rust/target/
+/bindings/swift/.build/
 /.cache/
 /.wrangler/
 .DS_Store

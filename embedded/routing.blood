@@ -1,0 +1,413 @@
+namespace tandem_sdk
+
+// T4 · Instance Selection, Stream Phase Machine, T5 OfflineDirect & Multi-Lane Scheduler
+
+@derive(std.Json)
+pub struct PathObservation {
+    pub offerCanonical: str = ""
+    pub path: str = ""
+    pub endpoint: str = ""
+    pub networkGen: u64 = 0
+    pub observedAt: i64 = 0
+    pub latencyMs: u64 = 0
+    pub failureRateMilli: u64 = 0
+    pub loadMilli: u64 = 0
+    pub stable: bool = false
+    pub recentSuccess: bool = false
+}
+
+@derive(std.Json)
+pub struct SelectOut {
+    pub ok: bool = false
+    pub error: str = ""
+    pub routes: Vec<Route> = []
+}
+
+@derive(std.Json)
+pub struct RouterState {
+    pub network_gen: u64 = 1
+    pub observations: Vec<PathObservation> = []
+}
+
+pub fn RouterState.new() -> RouterState { RouterState { network_gen: 1, observations: [] } }
+
+pub fn RouterState.network_changed(mut r: RouterState) {
+    r.network_gen += 1
+    // Expire old network observations on interface/network transition to prevent stale selection.
+    r.observations.clear()
+}
+
+pub fn RouterState.observe_path(mut r: RouterState, obs: PathObservation) {
+    let tagged = obs.clone()
+    tagged.networkGen = r.network_gen
+    for i in 0..r.observations.len() {
+        if r.observations[i].offerCanonical == tagged.offerCanonical && r.observations[i].path == tagged.path {
+            r.observations[i] = move tagged
+            return
+        }
+    }
+    if r.observations.len() >= 256 {
+        let _ = r.observations.try_remove(0)
+    }
+    r.observations.push(move tagged)
+}
+
+priv fn path_tier(path: str, prefer_local: bool, prefer_direct: bool) -> u64 {
+    if path == "local" {
+        return if prefer_local { 0 } else { 1 }
+    }
+    if path == "lan" {
+        return if prefer_direct { 1 } else { 3 }
+    }
+    if path == "ipv6" {
+        return if prefer_direct { 2 } else { 3 }
+    }
+    if path == "udp" {
+        return if prefer_direct { 3 } else { 4 }
+    }
+    if path == "relay" {
+        return if prefer_direct { 4 } else { 2 }
+    }
+    5
+}
+
+priv fn path_allowed(path: str, allow_local: bool, allow_lan: bool, allow_ipv6: bool, allow_udp: bool, allow_relay: bool) -> bool {
+    if path == "local" { return allow_local }
+    if path == "lan" { return allow_lan }
+    if path == "ipv6" { return allow_ipv6 }
+    if path == "udp" { return allow_udp }
+    if path == "relay" { return allow_relay }
+    false
+}
+
+priv fn find_observation(r: RouterState, canonical: str, path: str) -> Option<PathObservation> {
+    for obs in r.observations {
+        if obs.networkGen == r.network_gen && obs.offerCanonical == canonical && obs.path == path {
+            return .Some(obs.clone())
+        }
+    }
+    .None
+}
+
+priv fn route_better(a: Route, b: Route, prefer_local: bool, prefer_direct: bool, affinity: str) -> bool {
+    let ta = path_tier(a.path, prefer_local, prefer_direct)
+    let tb = path_tier(b.path, prefer_local, prefer_direct)
+    if ta != tb { return ta < tb }
+
+    // Same tier: affinity match (sticky recent instance) if stable
+    if !affinity.is_empty() {
+        let aa = a.offerKey.instanceId == affinity
+        let ba = b.offerKey.instanceId == affinity
+        if aa != ba { return aa }
+    }
+
+    // Prefer stable & recently successful path
+    if a.stable != b.stable { return a.stable }
+    // Lower latency
+    if a.latencyMs != b.latencyMs { return a.latencyMs < b.latencyMs }
+    // Lower failure rate
+    if a.failureRateMilli != b.failureRateMilli { return a.failureRateMilli < b.failureRateMilli }
+    // Lower load
+    if a.loadMilli != b.loadMilli { return a.loadMilli < b.loadMilli }
+    // Deterministic tie-break by stable instanceId
+    if a.offerKey.instanceId != b.offerKey.instanceId {
+        return a.offerKey.instanceId < b.offerKey.instanceId
+    }
+    a.offerKey.offerId < b.offerKey.offerId
+}
+
+pub fn RouterState.select(
+    r: RouterState,
+    eligible: Vec<Offer>,
+    local_device_id: str,
+    prefer_local: bool,
+    prefer_direct: bool,
+    affinity: str,
+    allow_local: bool,
+    allow_lan: bool,
+    allow_ipv6: bool,
+    allow_udp: bool,
+    allow_relay: bool,
+    now_ms: i64,
+) -> SelectOut {
+    if eligible.is_empty() {
+        return SelectOut { ok: false, error: "unavailable", routes: [] }
+    }
+    let candidates = Vec.new<Route>()
+    for offer in eligible {
+        if offer.expiresAt > 0 && offer.expiresAt <= now_ms { continue }
+        let ck = offer.key.canonical()
+        if offer.endpoints.is_empty() {
+            let default_path = if offer.key.deviceId == local_device_id && allow_local { "local" } else { "relay" }
+            if !path_allowed(default_path, allow_local, allow_lan, allow_ipv6, allow_udp, allow_relay) { continue }
+            let obs = find_observation(r, ck, default_path)
+            let lat = if obs is .Some(o) { o.latencyMs } else if default_path == "local" { 1u64 } else { 50u64 }
+            let fr = if obs is .Some(o) { o.failureRateMilli } else { 0u64 }
+            let ld = if obs is .Some(o) { o.loadMilli } else { 0u64 }
+            let st = if obs is .Some(o) { o.stable && o.recentSuccess } else { default_path == "local" }
+            let obs_at = if obs is .Some(o) { o.observedAt } else { now_ms }
+            candidates.push(Route {
+                offerKey: offer.key.clone(),
+                generation: offer.generation,
+                revision: offer.revision.clone(),
+                path: default_path.clone(),
+                endpoint: "",
+                observedAt: obs_at,
+                expiresAt: offer.expiresAt,
+                latencyMs: lat,
+                failureRateMilli: fr,
+                loadMilli: ld,
+                stable: st,
+            })
+            continue
+        }
+        for ep in offer.endpoints {
+            let p = ep.path.clone()
+            if p == "local" && offer.key.deviceId != local_device_id { continue }
+            if !path_allowed(p, allow_local, allow_lan, allow_ipv6, allow_udp, allow_relay) { continue }
+            let obs = find_observation(r, ck, p)
+            let lat = if obs is .Some(o) { o.latencyMs } else if p == "local" { 1u64 } else if p == "lan" { 5u64 } else if p == "ipv6" { 15u64 } else if p == "udp" { 25u64 } else { 60u64 }
+            let fr = if obs is .Some(o) { o.failureRateMilli } else { 0u64 }
+            let ld = if obs is .Some(o) { o.loadMilli } else { 0u64 }
+            let st = if obs is .Some(o) { o.stable && o.recentSuccess } else { p == "local" }
+            let obs_at = if obs is .Some(o) { o.observedAt } else { now_ms }
+            candidates.push(Route {
+                offerKey: offer.key.clone(),
+                generation: offer.generation,
+                revision: offer.revision.clone(),
+                path: move p,
+                endpoint: ep.address.clone(),
+                observedAt: obs_at,
+                expiresAt: offer.expiresAt,
+                latencyMs: lat,
+                failureRateMilli: fr,
+                loadMilli: ld,
+                stable: st,
+            })
+        }
+    }
+    if candidates.is_empty() {
+        return SelectOut { ok: false, error: "unavailable", routes: [] }
+    }
+    // Insertion sort preserving deterministic order
+    let n = candidates.len()
+    for i in 1..n {
+        let j = i
+        while j > 0 {
+            if route_better(candidates[j], candidates[j - 1], prefer_local, prefer_direct, affinity) {
+                let tmp = candidates[j].clone()
+                candidates[j] = candidates[j - 1].clone()
+                candidates[j - 1] = move tmp
+                j -= 1
+            } else {
+                break
+            }
+        }
+    }
+    SelectOut { ok: true, error: "", routes: move candidates }
+}
+
+// T4 · Stream Call Phase State Machine (strictly separates pre-dispatch failure vs delivery_unknown)
+@derive(std.Json)
+pub struct StreamPhase {
+    pub streamId: str = ""
+    pub phase: str = "opening"
+    pub currentPath: str = "relay"
+    pub businessBytesWritten: u64 = 0
+    pub lastKnownAckOffset: u64 = 0
+    pub closed: bool = false
+    pub canReselect: bool = false
+    pub lastError: str = ""
+    pub routeSwitchCount: u64 = 0
+}
+
+pub fn StreamPhase.new(stream_id: str, initial_path: str) -> StreamPhase {
+    StreamPhase {
+        streamId: stream_id.clone(),
+        phase: "opening",
+        currentPath: initial_path.clone(),
+    }
+}
+
+pub fn StreamPhase.mark_ready(mut sp: StreamPhase) -> bool {
+    if sp.closed || sp.phase != "opening" { return false }
+    sp.phase = "ready"
+    true
+}
+
+pub fn StreamPhase.mark_business_write(mut sp: StreamPhase, byte_count: u64) -> bool {
+    if sp.closed || (sp.phase != "ready" && sp.phase != "streaming") { return false }
+    sp.phase = "streaming"
+    sp.businessBytesWritten += byte_count
+    true
+}
+
+pub fn StreamPhase.mark_acked(mut sp: StreamPhase, offset: u64) {
+    if offset > sp.lastKnownAckOffset && offset <= sp.businessBytesWritten {
+        sp.lastKnownAckOffset = offset
+    }
+}
+
+pub fn StreamPhase.switch_route(mut sp: StreamPhase, new_path: str) -> bool {
+    if sp.closed || (sp.phase != "ready" && sp.phase != "streaming") { return false }
+    sp.currentPath = new_path.clone()
+    sp.routeSwitchCount += 1
+    true
+}
+
+pub fn StreamPhase.on_transport_error(mut sp: StreamPhase, reason: str) -> str {
+    if sp.closed { return sp.lastError.clone() }
+    sp.closed = true
+    if sp.businessBytesWritten == 0 {
+        sp.phase = "transportFailedBeforeDispatch"
+        sp.canReselect = true
+        sp.lastError = if reason.is_empty() { "transportFailedBeforeDispatch" } else { reason.clone() }
+        return "transportFailedBeforeDispatch"
+    }
+    sp.phase = "delivery_unknown"
+    sp.canReselect = false
+    sp.lastError = "delivery_unknown"
+    "delivery_unknown"
+}
+
+pub fn StreamPhase.on_reject(mut sp: StreamPhase, code: str) -> str {
+    sp.closed = true
+    sp.phase = code.clone()
+    sp.lastError = code.clone()
+    // denied / revoked / cancelled MUST NOT auto-reselect
+    sp.canReselect = code == "stale_offer" || code == "unsupported"
+    code.clone()
+}
+
+pub fn StreamPhase.close_clean(mut sp: StreamPhase) {
+    sp.closed = true
+    if sp.phase != "denied" && sp.phase != "revoked" && sp.phase != "cancelled" && sp.phase != "delivery_unknown" {
+        sp.phase = "closed"
+    }
+    sp.canReselect = false
+}
+
+// T5.3 · offlineDirect policy check
+@derive(std.Json)
+pub struct OfflineCheckOut {
+    pub allowed: bool = false
+    pub reason: str = ""
+}
+
+pub fn check_offline_direct(
+    allow_offline_direct: bool,
+    online_only: bool,
+    device_revoked: bool,
+    online_verified_since_boot: bool,
+    offline_expires_at: i64,
+    last_monotonic_wall_ms: i64,
+    now_ms: i64,
+) -> OfflineCheckOut {
+    if device_revoked {
+        return OfflineCheckOut { allowed: false, reason: "revoked" }
+    }
+    if online_only || !allow_offline_direct {
+        return OfflineCheckOut { allowed: false, reason: "unavailable" }
+    }
+    if !online_verified_since_boot {
+        return OfflineCheckOut { allowed: false, reason: "online_recheck_required" }
+    }
+    if last_monotonic_wall_ms > 0 && now_ms + 5000 < last_monotonic_wall_ms {
+        return OfflineCheckOut { allowed: false, reason: "online_recheck_required" }
+    }
+    if offline_expires_at <= now_ms {
+        return OfflineCheckOut { allowed: false, reason: "expired" }
+    }
+    OfflineCheckOut { allowed: true, reason: "ok" }
+}
+
+// T5.2 · Multi-lane bounded priority scheduler (0=control/input, 1=interactive, 2=media, 3=bulk)
+pub const LANE_CONTROL: u8 = 0
+pub const LANE_INTERACTIVE: u8 = 1
+pub const LANE_MEDIA: u8 = 2
+pub const LANE_BULK: u8 = 3
+
+pub struct LanePacket {
+    pub lane: u8 = 0
+    pub seq: u64 = 0
+    pub data: Vec<u8> = []
+}
+
+pub struct LaneScheduler {
+    pub control_budget: u64 = 16
+    pub interactive_budget: u64 = 32
+    pub media_budget: u64 = 8
+    pub bulk_budget: u64 = 4
+    pub control_q: Vec<LanePacket> = []
+    pub interactive_q: Vec<LanePacket> = []
+    pub media_q: Vec<LanePacket> = []
+    pub bulk_q: Vec<LanePacket> = []
+    pub dropped_media: u64 = 0
+}
+
+pub fn LaneScheduler.new() -> LaneScheduler {
+    LaneScheduler {
+        control_budget: 16,
+        interactive_budget: 32,
+        media_budget: 8,
+        bulk_budget: 4,
+    }
+}
+
+pub fn LaneScheduler.enqueue(mut s: LaneScheduler, lane: u8, seq: u64, data: [u8]) -> i32 {
+    if lane > 3 { return TANDEM_ERR_INVALID_ARG }
+    let copy = Vec.new<u8>()
+    copy.push_bytes(data)
+    let pkt = LanePacket { lane, seq, data: move copy }
+    if lane == LANE_CONTROL {
+        if s.control_q.len() >= s.control_budget { return TANDEM_ERR_WOULD_BLOCK }
+        s.control_q.push(move pkt)
+        return TANDEM_OK
+    }
+    if lane == LANE_INTERACTIVE {
+        if s.interactive_q.len() >= s.interactive_budget { return TANDEM_ERR_WOULD_BLOCK }
+        s.interactive_q.push(move pkt)
+        return TANDEM_OK
+    }
+    if lane == LANE_MEDIA {
+        // Media lane may drop oldest stale frame when saturated so latest frame stays fresh!
+        if s.media_q.len() >= s.media_budget {
+            let _ = s.media_q.try_remove(0)
+            s.dropped_media += 1
+        }
+        s.media_q.push(move pkt)
+        return TANDEM_OK
+    }
+    // Bulk lane: strictly bounded; reliable data is NEVER dropped, returns would_block for backpressure!
+    if s.bulk_q.len() >= s.bulk_budget { return TANDEM_ERR_WOULD_BLOCK }
+    s.bulk_q.push(move pkt)
+    TANDEM_OK
+}
+
+pub fn LaneScheduler.peek_len(s: LaneScheduler) -> Option<u64> {
+    if !s.control_q.is_empty() { return .Some(s.control_q[0].data.len()) }
+    if !s.interactive_q.is_empty() { return .Some(s.interactive_q[0].data.len()) }
+    if !s.media_q.is_empty() { return .Some(s.media_q[0].data.len()) }
+    if !s.bulk_q.is_empty() { return .Some(s.bulk_q[0].data.len()) }
+    .None
+}
+
+pub fn LaneScheduler.dequeue(mut s: LaneScheduler) -> Option<LanePacket> {
+    if !s.control_q.is_empty() {
+        return s.control_q.try_remove(0)
+    }
+    if !s.interactive_q.is_empty() {
+        return s.interactive_q.try_remove(0)
+    }
+    if !s.media_q.is_empty() {
+        return s.media_q.try_remove(0)
+    }
+    if !s.bulk_q.is_empty() {
+        return s.bulk_q.try_remove(0)
+    }
+    .None
+}
+
+pub fn LaneScheduler.total_depth(s: LaneScheduler) -> u64 {
+    s.control_q.len() + s.interactive_q.len() + s.media_q.len() + s.bulk_q.len()
+}

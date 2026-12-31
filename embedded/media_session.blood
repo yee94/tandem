@@ -1,0 +1,84 @@
+namespace tandem_sdk
+
+// T5.4 · Native Media & Ordered Input Session (reuses transport/media.blood and transport/input_lane.blood)
+
+@derive(std.Json)
+pub struct MediaFeedback {
+    pub fecLevel: u8 = 1
+    pub requestKeyframe: bool = false
+    pub fallbackToReliable: bool = false
+    pub consecutiveLosses: u64 = 0
+}
+
+pub struct MediaSession {
+    pub queue: transport.MediaQueue = transport.MediaQueue {}
+    pub input_sender: transport.InputSender = transport.InputSender {}
+    pub input_receiver: transport.InputReceiver = transport.InputReceiver {}
+    pub displayed_seq: u64 = 0
+    pub consecutive_losses: u64 = 0
+    pub fallback_to_reliable: bool = false
+    pub negotiated_codecs: Vec<str> = ["h264", "jpeg"]
+}
+
+pub fn MediaSession.new() -> MediaSession {
+    MediaSession {}
+}
+
+pub fn MediaSession.encode_shards(s: MediaSession, frame: [u8]) -> Vec<Vec<u8>> {
+    let out = Vec.new<Vec<u8>>()
+    let count = transport.shard_count(frame.len)
+    let groups = transport.parity_count(count, s.queue.level)
+    let total = count + groups
+    for i in 0..total {
+        let shard = transport.video_shard(frame, i, s.queue.level)
+        if !shard.is_empty() {
+            out.push(std.bytes.Bytes.into_vec(move shard))
+        }
+    }
+    move out
+}
+
+pub fn MediaSession.push_shard(mut s: MediaSession, seq: u64, shard: [u8], now_ns: u64) {
+    s.queue.push(seq, shard, now_ns)
+}
+
+pub fn MediaSession.take_frame(mut s: MediaSession, now_ns: u64) -> Option<Vec<u8>> {
+    let res = s.queue.take(s.displayed_seq, now_ns)
+    if res is .Some(frame) {
+        s.displayed_seq = transport.video_sequence(frame)
+        s.consecutive_losses = 0
+        s.fallback_to_reliable = false
+        return .Some(move frame)
+    }
+    if s.queue.lost {
+        s.consecutive_losses += 1
+        if s.consecutive_losses >= 3 {
+            s.fallback_to_reliable = true
+        }
+    }
+    .None
+}
+
+pub fn MediaSession.poll_feedback(mut s: MediaSession) -> MediaFeedback {
+    let req_kf = s.queue.lost
+    s.queue.lost = false
+    s.queue.feedback = false
+    MediaFeedback {
+        fecLevel: s.queue.level,
+        requestKeyframe: req_kf,
+        fallbackToReliable: s.fallback_to_reliable,
+        consecutiveLosses: s.consecutive_losses,
+    }
+}
+
+pub fn MediaSession.prepare_input(mut s: MediaSession, raw_event: [u8]) -> Option<transport.InputPacket> {
+    s.input_sender.prepare(raw_event)
+}
+
+pub fn MediaSession.receive_input(mut s: MediaSession, seq: u64, payload: [u8], now_ns: u64) -> Option<Vec<Vec<u8>>> {
+    s.input_receiver.push(seq, payload, now_ns)
+}
+
+pub fn MediaSession.expire_input(mut s: MediaSession, now_ns: u64) -> Vec<Vec<u8>> {
+    s.input_receiver.expire(now_ns)
+}

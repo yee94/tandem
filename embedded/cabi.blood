@@ -1,0 +1,982 @@
+namespace tandem_sdk
+
+// Versioned C ABI for Tandem Embedded Network SDK (`tandem.network/1`)
+// Strictly isolated from VPN/TUN (`td_tun_*`, PacketTunnel, VpnService).
+
+priv fn copy_out(src: [u8], mut out: [u8], mut out_needed: u64) -> i32 {
+    let needed = src.len
+    out_needed = needed
+    if out.len < needed {
+        return TANDEM_ERR_BUFFER_TOO_SMALL
+    }
+    let _ = std.slice.copy_from(mut out, src)
+    TANDEM_OK
+}
+
+priv fn copy_str_out(s: str, mut out: [u8], mut out_needed: u64) -> i32 {
+    copy_out(std.bytes.of_str(s), mut out, mut out_needed)
+}
+
+@export("tandem_abi_major")
+pub fn tandem_abi_major() -> u32 { TANDEM_ABI_MAJOR }
+
+@export("tandem_abi_minor")
+pub fn tandem_abi_minor() -> u32 { TANDEM_ABI_MINOR }
+
+@export("tandem_capabilities")
+pub fn tandem_capabilities() -> u64 { TANDEM_CAP_ALL }
+
+// ---------------------------------------------------------------------------
+// Crypto & TDL1/TDP2 binary frame primitives
+// ---------------------------------------------------------------------------
+
+@derive(std.Json)
+priv struct CryptoReq {
+    op: str = ""
+    seedHex: str = ""
+    skHex: str = ""
+    pkHex: str = ""
+    peerPkHex: str = ""
+    message: str = ""
+    sigHex: str = ""
+    cipherHex: str = ""
+    client: bool = true
+    byteLen: u64 = 32
+    issuerId: str = ""
+    accountId: str = ""
+    networkId: str = ""
+    appId: str = ""
+    deviceId: str = ""
+    instanceId: str = ""
+    epoch: u64 = 1
+    expiresAt: i64 = 0
+    nowMs: i64 = 0
+    grant: str = ""
+}
+
+@derive(std.Json)
+priv struct CryptoResp {
+    ok: bool = false
+    error: str = ""
+    seedHex: str = ""
+    pkHex: str = ""
+    skHex: str = ""
+    sigHex: str = ""
+    cipherHex: str = ""
+    plaintext: str = ""
+    rxHex: str = ""
+    txHex: str = ""
+    hex: str = ""
+    valid: bool = false
+    grant: str = ""
+}
+
+@export("tandem_crypto_op")
+pub fn tandem_crypto_op(req_bytes: [u8], mut out: [u8], mut out_needed: u64) -> i32 {
+    let text = std.text.from_utf8_slice(req_bytes) catch {
+        std.Malformed { .. } => return TANDEM_ERR_INVALID_ARG
+    }
+    let req = std.json.decode<CryptoReq>(text) catch {
+        std.json.Bad { .. } => return TANDEM_ERR_INVALID_ARG
+    }
+    let resp = provide { Sodium } {
+        if req.op == "keygen" {
+            if generate_keypair() is .Some(kp) {
+                CryptoResp { ok: true, seedHex: kp.seed_hex, pkHex: kp.pk_hex, skHex: kp.sk_hex }
+            } else { CryptoResp { ok: false, error: "crypto_failed" } }
+        } else if req.op == "keypair_from_seed" {
+            if keypair_from_seed_hex(req.seedHex) is .Some(kp) {
+                CryptoResp { ok: true, seedHex: kp.seed_hex, pkHex: kp.pk_hex, skHex: kp.sk_hex }
+            } else { CryptoResp { ok: false, error: "invalid_seed" } }
+        } else if req.op == "sign" {
+            if sign_hex(req.skHex, req.message) is .Some(sig) {
+                CryptoResp { ok: true, sigHex: sig }
+            } else { CryptoResp { ok: false, error: "sign_failed" } }
+        } else if req.op == "verify" {
+            let v = verify_hex(req.pkHex, req.message, req.sigHex)
+            CryptoResp { ok: true, valid: v }
+        } else if req.op == "seal" {
+            if seal_hex(req.pkHex, req.message) is .Some(c) {
+                CryptoResp { ok: true, cipherHex: c }
+            } else { CryptoResp { ok: false, error: "seal_failed" } }
+        } else if req.op == "unseal" {
+            if unseal_hex(req.skHex, req.cipherHex) is .Some(pt) {
+                let pt_str = std.text.from_utf8(pt) ?? ""
+                CryptoResp { ok: true, plaintext: pt_str }
+            } else { CryptoResp { ok: false, error: "unseal_failed" } }
+        } else if req.op == "ephemeral" {
+            if generate_ephemeral() is .Some(ep) {
+                CryptoResp { ok: true, pkHex: ep.pk_hex, skHex: ep.sk_hex }
+            } else { CryptoResp { ok: false, error: "ephemeral_failed" } }
+        } else if req.op == "derive_session_keys" {
+            if derive_session_keys(req.client, req.pkHex, req.skHex, req.peerPkHex) is .Some(sk) {
+                CryptoResp { ok: true, rxHex: sk.rx_hex, txHex: sk.tx_hex }
+            } else { CryptoResp { ok: false, error: "kx_failed" } }
+        } else if req.op == "blake2b" {
+            if blake2b_hex(req.message, req.byteLen) is .Some(h) {
+                CryptoResp { ok: true, hex: h }
+            } else { CryptoResp { ok: false, error: "hash_failed" } }
+        } else if req.op == "random_hex" {
+            if random_hex(req.byteLen) is .Some(h) {
+                CryptoResp { ok: true, hex: h }
+            } else { CryptoResp { ok: false, error: "random_failed" } }
+        } else if req.op == "issue_app_grant" {
+            if issue_app_grant(req.skHex, req.issuerId, req.accountId, req.networkId, req.appId, req.deviceId, req.instanceId, req.epoch, req.expiresAt) is .Some(g) {
+                CryptoResp { ok: true, grant: g }
+            } else { CryptoResp { ok: false, error: "grant_failed" } }
+        } else if req.op == "verify_app_grant" {
+            let v = verify_app_grant(req.issuerId, req.grant, req.accountId, req.networkId, req.appId, req.deviceId, req.instanceId, req.epoch, req.nowMs)
+            CryptoResp { ok: true, valid: v }
+        } else {
+            CryptoResp { ok: false, error: "unknown_op" }
+        }
+    }
+    copy_str_out(std.json.encode(resp), mut out, mut out_needed)
+}
+
+@export("tandem_frame_seal")
+pub fn tandem_frame_seal(
+    tx_key: [u8],
+    kind: u8,
+    stream_id: u32,
+    seq: u64,
+    payload: [u8],
+    mut out: [u8],
+    mut out_needed: u64,
+) -> i32 {
+    out_needed = 0
+    let sealed = provide { Sodium } { seal_tdl1_frame(tx_key, kind, stream_id, seq, payload) }
+    let .Some(wire) = move sealed else { return TANDEM_ERR_INVALID_ARG }
+    copy_out(wire, mut out, mut out_needed)
+}
+
+@export("tandem_frame_open")
+pub fn tandem_frame_open(
+    rx_key: [u8],
+    wire: [u8],
+    mut out_kind: u8,
+    mut out_stream_id: u32,
+    mut out_seq: u64,
+    mut out_payload: [u8],
+    mut out_needed: u64,
+) -> i32 {
+    out_kind = 0
+    out_stream_id = 0
+    out_seq = 0
+    out_needed = 0
+    let opened = provide { Sodium } { open_tdl1_frame(rx_key, wire) }
+    let .Some(frame) = move opened else { return TANDEM_ERR_DENIED }
+    out_kind = frame.kind
+    out_stream_id = frame.stream_id
+    out_seq = frame.seq
+    copy_out(frame.payload, mut out_payload, mut out_needed)
+}
+
+// ---------------------------------------------------------------------------
+// Authoritative Directory + Account Engine Handle (server-side or in-process)
+// ---------------------------------------------------------------------------
+
+@derive(std.Json)
+priv struct ServerBundle {
+    auth: AuthorityState = AuthorityState {}
+    dir: DirectoryState = DirectoryState {}
+}
+
+@derive(std.Json)
+priv struct DirOpReq {
+    op: str = ""
+    requestId: str = ""
+    accountId: str = ""
+    networkId: str = ""
+    appId: str = ""
+    deviceId: str = ""
+    targetDeviceId: str = ""
+    instanceId: str = ""
+    displayName: str = ""
+    joinRequestId: str = ""
+    expectedEpoch: u64 = 0
+    expectedGeneration: u64 = 0
+    recoveryKey: str = ""
+    appGrant: str = ""
+    confirmRecoveryOrTransfer: bool = false
+    nowMs: i64 = 0
+    service: str = ""
+    major: u32 = 1
+    pageSize: u64 = 64
+    snapshotId: str = ""
+    page: u64 = 0
+    sinceCursor: u64 = 0
+    newExpiresAt: i64 = 0
+    offer: Offer = Offer {}
+    key: OfferKey = OfferKey {}
+    stateJson: str = ""
+}
+
+@derive(std.Json)
+priv struct IssuerInfoResp {
+    ok: bool = true
+    issuerId: str = ""
+    cursor: u64 = 0
+}
+
+@derive(std.Json)
+priv struct PendingListResp {
+    ok: bool = true
+    error: str = ""
+    requests: Vec<JoinRequest> = []
+}
+
+@derive(std.Json)
+priv struct DeviceListResp {
+    ok: bool = true
+    error: str = ""
+    membershipEpoch: u64 = 0
+    networkId: str = ""
+    devices: Vec<AccountDevice> = []
+    pendingCount: u64 = 0
+}
+
+@derive(std.Json)
+priv struct SimpleResp {
+    ok: bool = true
+    error: str = ""
+    count: u64 = 0
+}
+
+@export("tandem_directory_open")
+pub fn tandem_directory_open(seed_hex: [u8], mut out_handle: u64) -> i32 {
+    out_handle = 0
+    let seed_str = std.text.from_utf8_slice(seed_hex) catch {
+        std.Malformed { .. } => return TANDEM_ERR_INVALID_ARG
+    }
+    let auth_opt = provide { Sodium } {
+        if seed_str.is_empty() {
+            AuthorityState.new_random()
+        } else {
+            AuthorityState.from_seed_hex(seed_str)
+        }
+    }
+    let .Some(auth) = move auth_opt else { return TANDEM_ERR_INVALID_ARG }
+    let bundle = ServerBundle { auth: move auth, dir: DirectoryState.new() }
+    match std.hot.try_box_new_shared(move bundle) {
+        .Ok(h) => { out_handle = h; TANDEM_OK }
+        .Err(_) => TANDEM_ERR_INTERNAL
+    }
+}
+
+@export("tandem_directory_op")
+pub fn tandem_directory_op(handle: u64, req_bytes: [u8], mut out: [u8], mut out_needed: u64) -> i32 {
+    out_needed = 0
+    let text = std.text.from_utf8_slice(req_bytes) catch {
+        std.Malformed { .. } => return TANDEM_ERR_INVALID_ARG
+    }
+    let req = std.json.decode<DirOpReq>(text) catch {
+        std.json.Bad { .. } => return TANDEM_ERR_INVALID_ARG
+    }
+    match move std.hot.try_box_claim<ServerBundle>(handle) {
+        .Claimed(b) => {
+            let encoded = provide { Sodium } {
+                if req.op == "issuer_info" {
+                    std.json.encode(IssuerInfoResp { ok: true, issuerId: b.auth.issuer_id.clone(), cursor: b.dir.cursor })
+                } else if req.op == "register" {
+                    let r = b.auth.register(req.requestId, req.accountId, req.appId, req.deviceId, req.instanceId, req.displayName, req.nowMs)
+                    std.json.encode(r)
+                } else if req.op == "sign_in" {
+                    let r = b.auth.sign_in(req.requestId, req.accountId, req.networkId, req.appId, req.deviceId, req.instanceId, req.displayName, req.nowMs)
+                    std.json.encode(r)
+                } else if req.op == "approve" || req.op == "reject" {
+                    let net_id = req.networkId.clone()
+                    if net_id.is_empty() {
+                        for acc in b.auth.accounts {
+                            if acc.accountId == req.accountId {
+                                net_id = acc.networkId.clone()
+                                break
+                            }
+                        }
+                    }
+                    let j = b.auth.join_app(net_id, req.appId, req.deviceId, req.instanceId, req.appGrant, req.nowMs)
+                    if !j.ok || j.membership.principal.accountId != req.accountId {
+                        let err_code = if j.ok { "denied" } else { j.error }
+                        std.json.encode(DecisionOut { ok: false, error: err_code, latest_epoch: b.auth.current_epoch(req.accountId) })
+                    } else {
+                        let r = b.auth.decide_join(req.requestId, req.accountId, req.deviceId, req.appId, req.instanceId, req.joinRequestId, req.op == "approve", req.expectedEpoch, req.nowMs)
+                        std.json.encode(r)
+                    }
+                } else if req.op == "claim_decision" {
+                    let r = b.auth.claim_decision(req.accountId, req.joinRequestId, req.deviceId, req.appId, req.instanceId, req.nowMs)
+                    std.json.encode(r)
+                } else if req.op == "revoke" {
+                    let net_id = req.networkId.clone()
+                    if net_id.is_empty() {
+                        for acc in b.auth.accounts {
+                            if acc.accountId == req.accountId {
+                                net_id = acc.networkId.clone()
+                                break
+                            }
+                        }
+                    }
+                    let j = b.auth.join_app(net_id, req.appId, req.deviceId, req.instanceId, req.appGrant, req.nowMs)
+                    if !j.ok || j.membership.principal.accountId != req.accountId {
+                        let err_code = if j.ok { "denied" } else { j.error }
+                        std.json.encode(RevokeOut { ok: false, error: err_code, latest_epoch: b.auth.current_epoch(req.accountId) })
+                    } else {
+                        let r = b.auth.revoke(req.requestId, req.accountId, req.deviceId, req.targetDeviceId, req.expectedEpoch)
+                        if r.ok {
+                            let _ = b.dir.revoke_device(req.accountId, req.targetDeviceId)
+                        }
+                        std.json.encode(r)
+                    }
+                } else if req.op == "recover" {
+                    let r = b.auth.recover(req.requestId, req.accountId, req.networkId, req.recoveryKey, req.deviceId, req.appId, req.instanceId, req.displayName, req.expectedEpoch, req.nowMs)
+                    std.json.encode(r)
+                } else if req.op == "sign_out" {
+                    let r = b.auth.sign_out(req.accountId, req.deviceId, req.confirmRecoveryOrTransfer)
+                    if r.ok {
+                        for i in 0..b.dir.entries.len() {
+                            if b.dir.entries[i].active && b.dir.entries[i].offer.key.accountId == req.accountId && b.dir.entries[i].offer.key.deviceId == req.deviceId {
+                                let k = b.dir.entries[i].offer.key.clone()
+                                let inst = k.instanceId.clone()
+                                let _ = b.dir.withdraw("signout-${req.requestId}-$i", k, 0, req.deviceId, inst, req.nowMs)
+                            }
+                        }
+                    }
+                    std.json.encode(r)
+                } else if req.op == "join_app" {
+                    let r = b.auth.join_app(req.networkId, req.appId, req.deviceId, req.instanceId, req.appGrant, req.nowMs)
+                    std.json.encode(r)
+                } else if req.op == "list_pending" {
+                    let net_id = req.networkId.clone()
+                    if net_id.is_empty() {
+                        for acc in b.auth.accounts {
+                            if acc.accountId == req.accountId {
+                                net_id = acc.networkId.clone()
+                                break
+                            }
+                        }
+                    }
+                    let j = b.auth.join_app(net_id, req.appId, req.deviceId, req.instanceId, req.appGrant, req.nowMs)
+                    if !j.ok || j.membership.principal.accountId != req.accountId || (j.membership.role != "admin" && j.membership.role != "approver") {
+                        let err_code = if j.ok { "denied" } else { j.error }
+                        std.json.encode(PendingListResp { ok: false, error: err_code })
+                    } else {
+                        let out_reqs = Vec.new<JoinRequest>()
+                        for acc in b.auth.accounts {
+                            if acc.accountId == req.accountId {
+                                for p in acc.pendingRequests {
+                                    if p.expiresAt > req.nowMs { out_reqs.push(p.clone()) }
+                                }
+                                break
+                            }
+                        }
+                        std.json.encode(PendingListResp { ok: true, requests: move out_reqs })
+                    }
+                } else if req.op == "account_status" || req.op == "list_devices" {
+                    let resp = DeviceListResp { ok: false, error: "denied" }
+                    for acc in b.auth.accounts {
+                        if acc.accountId == req.accountId {
+                            let dev_found = false
+                            for d in acc.devices {
+                                if d.deviceId == req.deviceId {
+                                    dev_found = true
+                                    if d.revoked {
+                                        resp = DeviceListResp { ok: false, error: "revoked", membershipEpoch: acc.membershipEpoch }
+                                    } else if !d.active {
+                                        resp = DeviceListResp { ok: false, error: "signed_out", membershipEpoch: acc.membershipEpoch }
+                                    } else if !req.networkId.is_empty() && req.networkId != acc.networkId {
+                                        resp = DeviceListResp { ok: false, error: "denied" }
+                                    } else if !req.appGrant.is_empty() && !verify_app_grant(b.auth.issuer_id, req.appGrant, acc.accountId, acc.networkId, req.appId, req.deviceId, req.instanceId, 1, req.nowMs) {
+                                        resp = DeviceListResp { ok: false, error: "denied", membershipEpoch: acc.membershipEpoch }
+                                    } else {
+                                        let pending_n: u64 = 0
+                                        for p in acc.pendingRequests {
+                                            if p.expiresAt > req.nowMs { pending_n += 1 }
+                                        }
+                                        resp = DeviceListResp {
+                                            ok: true,
+                                            error: "",
+                                            membershipEpoch: acc.membershipEpoch,
+                                            networkId: acc.networkId.clone(),
+                                            devices: acc.devices.clone(),
+                                            pendingCount: pending_n,
+                                        }
+                                    }
+                                    break
+                                }
+                            }
+                            if !dev_found {
+                                for p in acc.pendingRequests {
+                                    if p.deviceIdentity == req.deviceId && p.expiresAt > req.nowMs {
+                                        resp = DeviceListResp { ok: false, error: "pending", membershipEpoch: acc.membershipEpoch }
+                                        break
+                                    }
+                                }
+                            }
+                            break
+                        }
+                    }
+                    std.json.encode(resp)
+                } else if req.op == "publish" {
+                    // Enforce valid active app-instance grant & account consistency before publishing!
+                    let j = b.auth.join_app(req.offer.key.networkId, req.offer.key.appId, req.offer.key.deviceId, req.offer.key.instanceId, req.appGrant, req.nowMs)
+                    if !j.ok {
+                        std.json.encode(PublishOut { ok: false, error: j.error })
+                    } else if req.offer.key.accountId != j.membership.principal.accountId {
+                        std.json.encode(PublishOut { ok: false, error: "denied" })
+                    } else {
+                        let off = req.offer.clone()
+                        off.key.issuerId = b.auth.issuer_id.clone()
+                        off.key.accountId = j.membership.principal.accountId.clone()
+                        off.membershipEpoch = j.membership.membershipEpoch
+                        let r = b.dir.publish(req.requestId, off, req.expectedGeneration, req.nowMs)
+                        std.json.encode(r)
+                    }
+                } else if req.op == "renew" {
+                    let j = b.auth.join_app(req.key.networkId, req.key.appId, req.deviceId, req.instanceId, req.appGrant, req.nowMs)
+                    if !j.ok {
+                        std.json.encode(PublishOut { ok: false, error: j.error })
+                    } else if req.key.accountId != j.membership.principal.accountId {
+                        std.json.encode(PublishOut { ok: false, error: "denied" })
+                    } else {
+                        let k = req.key.clone()
+                        k.issuerId = b.auth.issuer_id.clone()
+                        k.accountId = j.membership.principal.accountId.clone()
+                        let r = b.dir.renew(req.requestId, k, req.expectedGeneration, req.newExpiresAt, req.deviceId, req.instanceId, req.nowMs)
+                        std.json.encode(r)
+                    }
+                } else if req.op == "withdraw" {
+                    let j = b.auth.join_app(req.key.networkId, req.key.appId, req.deviceId, req.instanceId, req.appGrant, req.nowMs)
+                    if !j.ok {
+                        std.json.encode(PublishOut { ok: false, error: j.error })
+                    } else if req.key.accountId != j.membership.principal.accountId {
+                        std.json.encode(PublishOut { ok: false, error: "denied" })
+                    } else {
+                        let k = req.key.clone()
+                        k.issuerId = b.auth.issuer_id.clone()
+                        k.accountId = j.membership.principal.accountId.clone()
+                        let r = b.dir.withdraw(req.requestId, k, req.expectedGeneration, req.deviceId, req.instanceId, req.nowMs)
+                        std.json.encode(r)
+                    }
+                } else if req.op == "expire_stale" {
+                    let n = b.dir.expire_stale(req.nowMs)
+                    std.json.encode(SimpleResp { ok: true, count: n })
+                } else if req.op == "snapshot" {
+                    let j = b.auth.join_app(req.networkId, req.appId, req.deviceId, req.instanceId, req.appGrant, req.nowMs)
+                    if !j.ok {
+                        std.json.encode(SnapshotPage { ok: false, error: j.error })
+                    } else {
+                        let r = b.dir.snapshot(b.auth.issuer_id, j.membership.principal.accountId, req.networkId, req.appId, req.service, req.major, req.pageSize, req.snapshotId, req.page, req.nowMs)
+                        std.json.encode(r)
+                    }
+                } else if req.op == "delta" {
+                    let j = b.auth.join_app(req.networkId, req.appId, req.deviceId, req.instanceId, req.appGrant, req.nowMs)
+                    if !j.ok {
+                        std.json.encode(DeltaOut { ok: false, error: j.error })
+                    } else {
+                        let r = b.dir.delta(b.auth.issuer_id, j.membership.principal.accountId, req.networkId, req.appId, req.service, req.major, req.sinceCursor)
+                        std.json.encode(r)
+                    }
+                } else if req.op == "export_state" {
+                    let exp = b.clone()
+                    exp.auth.issuer_sk_hex = ""
+                    exp.dir.snapshots.clear()
+                    std.json.encode(exp)
+                } else if req.op == "import_state" {
+                    let parsed: std.Result<ServerBundle, std.json.Bad> = try std.json.decode<ServerBundle>(req.stateJson)
+                    if move parsed is .Ok(restored) {
+                        if !restored.auth.issuer_id.is_empty() && restored.auth.issuer_id != b.auth.issuer_id {
+                            std.json.encode(SimpleResp { ok: false, error: "issuer_mismatch" })
+                        } else {
+                            let keep_id = b.auth.issuer_id.clone()
+                            let keep_sk = b.auth.issuer_sk_hex.clone()
+                            restored.auth.issuer_id = move keep_id
+                            restored.auth.issuer_sk_hex = move keep_sk
+                            restored.dir.snapshots.clear()
+                            b = move restored
+                            std.json.encode(SimpleResp { ok: true })
+                        }
+                    } else {
+                        std.json.encode(SimpleResp { ok: false, error: "invalid_state" })
+                    }
+                } else {
+                    std.json.encode(SimpleResp { ok: false, error: "unknown_op" })
+                }
+            }
+            let rc = copy_str_out(encoded, mut out, mut out_needed)
+            std.hot.box_put(handle, move b)
+            rc
+        }
+        .Busy => TANDEM_ERR_BUSY
+        .Invalid => TANDEM_ERR_INVALID_HANDLE
+    }
+}
+
+@export("tandem_directory_close")
+pub fn tandem_directory_close(handle: u64) -> i32 {
+    if std.hot.try_box_drop<ServerBundle>(handle) { TANDEM_OK } else { TANDEM_ERR_INVALID_HANDLE }
+}
+
+// ---------------------------------------------------------------------------
+// Embedded Client Network Handle (WatchView + Router + OfflineDirect + ObserveLog)
+// ---------------------------------------------------------------------------
+
+@derive(std.Json)
+priv struct NetworkConfig {
+    appId: str = ""
+    issuerId: str = ""
+    deviceId: str = ""
+    instanceId: str = ""
+    allowLocal: bool = true
+    allowLan: bool = true
+    allowIpv6: bool = true
+    allowUdp: bool = true
+    allowRelay: bool = true
+    allowOfflineDirect: bool = true
+    observeCapacity: u64 = 256
+}
+
+priv struct NetworkInstance {
+    cfg: NetworkConfig
+    watch: WatchView
+    router: RouterState
+    observe: ObserveLog
+}
+
+@derive(std.Json)
+priv struct NetOpReq {
+    op: str = ""
+    nowMs: i64 = 0
+    snapshotPage: SnapshotPage = SnapshotPage {}
+    delta: DeltaOut = DeltaOut {}
+    reason: str = ""
+    eligible: Vec<Offer> = []
+    preferLocal: bool = true
+    preferDirect: bool = true
+    affinity: str = ""
+    observation: PathObservation = PathObservation {}
+    onlineOnly: bool = false
+    deviceRevoked: bool = false
+    onlineVerifiedSinceBoot: bool = true
+    offlineExpiresAt: i64 = 0
+    lastMonotonicWallMs: i64 = 0
+    event: ObserveEvent = ObserveEvent {}
+    maxCount: u64 = 64
+    allowLocal: bool = true
+    allowLan: bool = true
+    allowIpv6: bool = true
+    allowUdp: bool = true
+    allowRelay: bool = true
+    overridePolicy: bool = false
+}
+
+@derive(std.Json)
+priv struct WatchViewResp {
+    ok: bool = true
+    swapped: bool = false
+    cursor: u64 = 0
+    staleReason: str = ""
+    offers: Vec<Offer> = []
+}
+
+@derive(std.Json)
+priv struct ObserveDrainResp {
+    ok: bool = true
+    coalesced: u64 = 0
+    events: Vec<ObserveEvent> = []
+}
+
+@export("tandem_network_open")
+pub fn tandem_network_open(config_bytes: [u8], mut out_handle: u64) -> i32 {
+    out_handle = 0
+    let text = std.text.from_utf8_slice(config_bytes) catch {
+        std.Malformed { .. } => return TANDEM_ERR_INVALID_ARG
+    }
+    let cfg = std.json.decode<NetworkConfig>(text) catch {
+        std.json.Bad { .. } => return TANDEM_ERR_INVALID_ARG
+    }
+    if cfg.appId.is_empty() || cfg.instanceId.is_empty() {
+        return TANDEM_ERR_INVALID_ARG
+    }
+    let cap = if cfg.observeCapacity == 0 { 256u64 } else { cfg.observeCapacity }
+    let inst = NetworkInstance {
+        cfg: move cfg,
+        watch: WatchView.new(),
+        router: RouterState.new(),
+        observe: ObserveLog.new(cap),
+    }
+    match std.hot.try_box_new_shared(move inst) {
+        .Ok(h) => { out_handle = h; TANDEM_OK }
+        .Err(_) => TANDEM_ERR_INTERNAL
+    }
+}
+
+@export("tandem_network_op")
+pub fn tandem_network_op(handle: u64, req_bytes: [u8], mut out: [u8], mut out_needed: u64) -> i32 {
+    out_needed = 0
+    let text = std.text.from_utf8_slice(req_bytes) catch {
+        std.Malformed { .. } => return TANDEM_ERR_INVALID_ARG
+    }
+    let req = std.json.decode<NetOpReq>(text) catch {
+        std.json.Bad { .. } => return TANDEM_ERR_INVALID_ARG
+    }
+    match move std.hot.try_box_claim<NetworkInstance>(handle) {
+        .Claimed(inst) => {
+            let encoded = if req.op == "info" {
+                std.json.encode(inst.cfg)
+            } else if req.op == "watch_apply_snapshot" {
+                let swapped = inst.watch.apply_snapshot_page(req.snapshotPage)
+                std.json.encode(WatchViewResp { ok: true, swapped, cursor: inst.watch.cursor, staleReason: inst.watch.staleReason.clone(), offers: inst.watch.offers.clone() })
+            } else if req.op == "watch_abort_snapshot" {
+                inst.watch.abort_snapshot(req.reason)
+                std.json.encode(WatchViewResp { ok: true, swapped: false, cursor: inst.watch.cursor, staleReason: inst.watch.staleReason.clone(), offers: inst.watch.offers.clone() })
+            } else if req.op == "watch_apply_delta" {
+                let ok = inst.watch.apply_delta(req.delta)
+                std.json.encode(WatchViewResp { ok, swapped: ok, cursor: inst.watch.cursor, staleReason: inst.watch.staleReason.clone(), offers: inst.watch.offers.clone() })
+            } else if req.op == "watch_offers" {
+                std.json.encode(WatchViewResp { ok: true, swapped: false, cursor: inst.watch.cursor, staleReason: inst.watch.staleReason.clone(), offers: inst.watch.offers.clone() })
+            } else if req.op == "select" {
+                let al = if req.overridePolicy { req.allowLocal } else { inst.cfg.allowLocal }
+                let alan = if req.overridePolicy { req.allowLan } else { inst.cfg.allowLan }
+                let av6 = if req.overridePolicy { req.allowIpv6 } else { inst.cfg.allowIpv6 }
+                let audp = if req.overridePolicy { req.allowUdp } else { inst.cfg.allowUdp }
+                let arel = if req.overridePolicy { req.allowRelay } else { inst.cfg.allowRelay }
+                let sel = inst.router.select(req.eligible, inst.cfg.deviceId, req.preferLocal, req.preferDirect, req.affinity, al, alan, av6, audp, arel, req.nowMs)
+                std.json.encode(sel)
+            } else if req.op == "observe_path" {
+                inst.router.observe_path(req.observation)
+                std.json.encode(SimpleResp { ok: true })
+            } else if req.op == "network_changed" {
+                inst.router.network_changed()
+                std.json.encode(SimpleResp { ok: true, count: inst.router.network_gen })
+            } else if req.op == "offline_check" {
+                let res = check_offline_direct(inst.cfg.allowOfflineDirect, req.onlineOnly, req.deviceRevoked, req.onlineVerifiedSinceBoot, req.offlineExpiresAt, req.lastMonotonicWallMs, req.nowMs)
+                std.json.encode(res)
+            } else if req.op == "observe_push" {
+                inst.observe.push(req.event)
+                std.json.encode(SimpleResp { ok: true, count: inst.observe.events.len() })
+            } else if req.op == "observe_drain" {
+                let evs = inst.observe.peek(req.maxCount)
+                let encoded = std.json.encode(ObserveDrainResp { ok: true, coalesced: inst.observe.coalesced_samples, events: move evs })
+                let rc = copy_str_out(encoded, mut out, mut out_needed)
+                if rc == TANDEM_OK {
+                    let _ = inst.observe.drain(req.maxCount)
+                }
+                std.hot.box_put(handle, move inst)
+                return rc
+            } else {
+                std.json.encode(SimpleResp { ok: false, error: "unknown_op" })
+            }
+            let rc = copy_str_out(encoded, mut out, mut out_needed)
+            std.hot.box_put(handle, move inst)
+            rc
+        }
+        .Busy => TANDEM_ERR_BUSY
+        .Invalid => TANDEM_ERR_INVALID_HANDLE
+    }
+}
+
+@export("tandem_network_close")
+pub fn tandem_network_close(handle: u64) -> i32 {
+    if std.hot.try_box_drop<NetworkInstance>(handle) { TANDEM_OK } else { TANDEM_ERR_INVALID_HANDLE }
+}
+
+// ---------------------------------------------------------------------------
+// Stream Phase & Multi-Lane Scheduler Handle
+// ---------------------------------------------------------------------------
+
+priv struct StreamInstance {
+    phase: StreamPhase
+    lanes: LaneScheduler
+}
+
+@derive(std.Json)
+priv struct StreamOpReq {
+    op: str = ""
+    byteCount: u64 = 0
+    offset: u64 = 0
+    newPath: str = ""
+    reason: str = ""
+    code: str = ""
+}
+
+@export("tandem_stream_open")
+pub fn tandem_stream_open(stream_id: [u8], initial_path: [u8], mut out_handle: u64) -> i32 {
+    out_handle = 0
+    let sid = std.text.from_utf8_slice(stream_id) catch {
+        std.Malformed { .. } => return TANDEM_ERR_INVALID_ARG
+    }
+    let path = std.text.from_utf8_slice(initial_path) catch {
+        std.Malformed { .. } => return TANDEM_ERR_INVALID_ARG
+    }
+    if sid.is_empty() || path.is_empty() { return TANDEM_ERR_INVALID_ARG }
+    let inst = StreamInstance {
+        phase: StreamPhase.new(sid, path),
+        lanes: LaneScheduler.new(),
+    }
+    match std.hot.try_box_new_shared(move inst) {
+        .Ok(h) => { out_handle = h; TANDEM_OK }
+        .Err(_) => TANDEM_ERR_INTERNAL
+    }
+}
+
+@export("tandem_stream_op")
+pub fn tandem_stream_op(handle: u64, req_bytes: [u8], mut out: [u8], mut out_needed: u64) -> i32 {
+    out_needed = 0
+    let text = std.text.from_utf8_slice(req_bytes) catch {
+        std.Malformed { .. } => return TANDEM_ERR_INVALID_ARG
+    }
+    let req = std.json.decode<StreamOpReq>(text) catch {
+        std.json.Bad { .. } => return TANDEM_ERR_INVALID_ARG
+    }
+    match move std.hot.try_box_claim<StreamInstance>(handle) {
+        .Claimed(inst) => {
+            if req.op == "mark_ready" {
+                let _ = inst.phase.mark_ready()
+            } else if req.op == "mark_business_write" {
+                let _ = inst.phase.mark_business_write(req.byteCount)
+            } else if req.op == "mark_acked" {
+                inst.phase.mark_acked(req.offset)
+            } else if req.op == "switch_route" {
+                let _ = inst.phase.switch_route(req.newPath)
+            } else if req.op == "on_transport_error" {
+                let _ = inst.phase.on_transport_error(req.reason)
+            } else if req.op == "on_reject" {
+                let _ = inst.phase.on_reject(req.code)
+            } else if req.op == "close_clean" {
+                inst.phase.close_clean()
+            }
+            let encoded = std.json.encode(inst.phase)
+            let rc = copy_str_out(encoded, mut out, mut out_needed)
+            std.hot.box_put(handle, move inst)
+            rc
+        }
+        .Busy => TANDEM_ERR_BUSY
+        .Invalid => TANDEM_ERR_INVALID_HANDLE
+    }
+}
+
+@export("tandem_stream_enqueue_lane")
+pub fn tandem_stream_enqueue_lane(handle: u64, lane: u8, seq: u64, data: [u8]) -> i32 {
+    match move std.hot.try_box_claim<StreamInstance>(handle) {
+        .Claimed(inst) => {
+            let rc = inst.lanes.enqueue(lane, seq, data)
+            std.hot.box_put(handle, move inst)
+            rc
+        }
+        .Busy => TANDEM_ERR_BUSY
+        .Invalid => TANDEM_ERR_INVALID_HANDLE
+    }
+}
+
+@export("tandem_stream_dequeue_lane")
+pub fn tandem_stream_dequeue_lane(
+    handle: u64,
+    mut out_lane: u8,
+    mut out_seq: u64,
+    mut out_data: [u8],
+    mut out_needed: u64,
+) -> i32 {
+    out_lane = 0
+    out_seq = 0
+    out_needed = 0
+    match move std.hot.try_box_claim<StreamInstance>(handle) {
+        .Claimed(inst) => {
+            let rc = if inst.lanes.peek_len() is .Some(needed) {
+                if out_data.len < needed {
+                    out_needed = needed
+                    TANDEM_ERR_BUFFER_TOO_SMALL
+                } else if inst.lanes.dequeue() is .Some(pkt) {
+                    out_lane = pkt.lane
+                    out_seq = pkt.seq
+                    copy_out(pkt.data, mut out_data, mut out_needed)
+                } else {
+                    TANDEM_ERR_WOULD_BLOCK
+                }
+            } else {
+                TANDEM_ERR_WOULD_BLOCK
+            }
+            std.hot.box_put(handle, move inst)
+            rc
+        }
+        .Busy => TANDEM_ERR_BUSY
+        .Invalid => TANDEM_ERR_INVALID_HANDLE
+    }
+}
+
+@export("tandem_stream_close")
+pub fn tandem_stream_close(handle: u64) -> i32 {
+    if std.hot.try_box_drop<StreamInstance>(handle) { TANDEM_OK } else { TANDEM_ERR_INVALID_HANDLE }
+}
+
+// ---------------------------------------------------------------------------
+// Native Media & Ordered Input Handle (T5.4)
+// ---------------------------------------------------------------------------
+
+@derive(std.Json)
+priv struct InputEventsResp {
+    ok: bool = true
+    eventsHex: Vec<str> = []
+}
+
+@export("tandem_media_open")
+pub fn tandem_media_open(mut out_handle: u64) -> i32 {
+    out_handle = 0
+    match std.hot.try_box_new_shared(MediaSession.new()) {
+        .Ok(h) => { out_handle = h; TANDEM_OK }
+        .Err(_) => TANDEM_ERR_INTERNAL
+    }
+}
+
+@export("tandem_media_shard_counts")
+pub fn tandem_media_shard_counts(
+    handle: u64,
+    frame_len: u64,
+    mut out_data_shards: u64,
+    mut out_parity_shards: u64,
+) -> i32 {
+    out_data_shards = 0
+    out_parity_shards = 0
+    match move std.hot.try_box_claim<MediaSession>(handle) {
+        .Claimed(ms) => {
+            let count = transport.shard_count(frame_len)
+            let parity = transport.parity_count(count, ms.queue.level)
+            out_data_shards = count
+            out_parity_shards = parity
+            std.hot.box_put(handle, move ms)
+            TANDEM_OK
+        }
+        .Busy => TANDEM_ERR_BUSY
+        .Invalid => TANDEM_ERR_INVALID_HANDLE
+    }
+}
+
+@export("tandem_media_encode_shard")
+pub fn tandem_media_encode_shard(
+    handle: u64,
+    frame: [u8],
+    index: u64,
+    mut out: [u8],
+    mut out_needed: u64,
+) -> i32 {
+    out_needed = 0
+    match move std.hot.try_box_claim<MediaSession>(handle) {
+        .Claimed(ms) => {
+            let shard = transport.video_shard(frame, index, ms.queue.level)
+            let rc = if shard.is_empty() {
+                TANDEM_ERR_INVALID_ARG
+            } else {
+                copy_out(shard.view_of(), mut out, mut out_needed)
+            }
+            std.hot.box_put(handle, move ms)
+            rc
+        }
+        .Busy => TANDEM_ERR_BUSY
+        .Invalid => TANDEM_ERR_INVALID_HANDLE
+    }
+}
+
+@export("tandem_media_push_shard")
+pub fn tandem_media_push_shard(handle: u64, seq: u64, shard: [u8], now_ns: u64) -> i32 {
+    match move std.hot.try_box_claim<MediaSession>(handle) {
+        .Claimed(ms) => {
+            ms.push_shard(seq, shard, now_ns)
+            std.hot.box_put(handle, move ms)
+            TANDEM_OK
+        }
+        .Busy => TANDEM_ERR_BUSY
+        .Invalid => TANDEM_ERR_INVALID_HANDLE
+    }
+}
+
+@export("tandem_media_take_frame")
+pub fn tandem_media_take_frame(handle: u64, now_ns: u64, mut out: [u8], mut out_needed: u64) -> i32 {
+    out_needed = 0
+    match move std.hot.try_box_claim<MediaSession>(handle) {
+        .Claimed(ms) => {
+            let rc = if ms.take_frame(now_ns) is .Some(frame) {
+                copy_out(frame, mut out, mut out_needed)
+            } else {
+                TANDEM_ERR_WOULD_BLOCK
+            }
+            std.hot.box_put(handle, move ms)
+            rc
+        }
+        .Busy => TANDEM_ERR_BUSY
+        .Invalid => TANDEM_ERR_INVALID_HANDLE
+    }
+}
+
+@export("tandem_media_feedback")
+pub fn tandem_media_feedback(handle: u64, mut out: [u8], mut out_needed: u64) -> i32 {
+    out_needed = 0
+    match move std.hot.try_box_claim<MediaSession>(handle) {
+        .Claimed(ms) => {
+            let fb = ms.poll_feedback()
+            let rc = copy_str_out(std.json.encode(fb), mut out, mut out_needed)
+            std.hot.box_put(handle, move ms)
+            rc
+        }
+        .Busy => TANDEM_ERR_BUSY
+        .Invalid => TANDEM_ERR_INVALID_HANDLE
+    }
+}
+
+@export("tandem_media_prepare_input")
+pub fn tandem_media_prepare_input(
+    handle: u64,
+    raw_event: [u8],
+    mut out_seq: u64,
+    mut out_reliable: u8,
+    mut out_payload: [u8],
+    mut out_needed: u64,
+) -> i32 {
+    out_seq = 0
+    out_reliable = 0
+    out_needed = 0
+    match move std.hot.try_box_claim<MediaSession>(handle) {
+        .Claimed(ms) => {
+            let rc = if ms.prepare_input(raw_event) is .Some(pkt) {
+                out_seq = pkt.seq
+                out_reliable = if pkt.reliable { 1u8 } else { 0u8 }
+                copy_out(pkt.payload.view_of(), mut out_payload, mut out_needed)
+            } else {
+                TANDEM_ERR_INVALID_ARG
+            }
+            std.hot.box_put(handle, move ms)
+            rc
+        }
+        .Busy => TANDEM_ERR_BUSY
+        .Invalid => TANDEM_ERR_INVALID_HANDLE
+    }
+}
+
+@export("tandem_media_receive_input")
+pub fn tandem_media_receive_input(
+    handle: u64,
+    seq: u64,
+    payload: [u8],
+    now_ns: u64,
+    mut out: [u8],
+    mut out_needed: u64,
+) -> i32 {
+    out_needed = 0
+    match move std.hot.try_box_claim<MediaSession>(handle) {
+        .Claimed(ms) => {
+            let rc = if ms.receive_input(seq, payload, now_ns) is .Some(evs) {
+                let hexes = Vec.new<str>()
+                for ev in evs { hexes.push(std.enc.hex_str(ev)) }
+                copy_str_out(std.json.encode(InputEventsResp { ok: true, eventsHex: move hexes }), mut out, mut out_needed)
+            } else {
+                TANDEM_ERR_INVALID_ARG
+            }
+            std.hot.box_put(handle, move ms)
+            rc
+        }
+        .Busy => TANDEM_ERR_BUSY
+        .Invalid => TANDEM_ERR_INVALID_HANDLE
+    }
+}
+
+@export("tandem_media_close")
+pub fn tandem_media_close(handle: u64) -> i32 {
+    if std.hot.try_box_drop<MediaSession>(handle) { TANDEM_OK } else { TANDEM_ERR_INVALID_HANDLE }
+}

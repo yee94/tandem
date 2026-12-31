@@ -1,0 +1,9 @@
+[package]
+name = "tandem-sdk"
+version = "1.0.0"
+edition = "2021"
+description = "Safe Rust FFI binding for Tandem Embedded Network SDK (tandem.network/1, zero VPN/TUN)"
+
+[lib]
+name = "tandem_sdk"
+path = "src/lib.rs"

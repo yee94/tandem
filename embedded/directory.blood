@@ -1,0 +1,599 @@
+namespace tandem_sdk
+
+// T3 · Named Service Directory, Fixed-Cutpoint Paginated Snapshots, Delta Cursors & Client WatchView
+
+pub const MAX_EVENT_LOG: u64 = 512
+pub const MAX_LEASE_TTL_MS: i64 = 86_400_000
+pub const MAX_LEASES_PER_INSTANCE: u64 = 64
+pub const MAX_LEASES_PER_ACCOUNT: u64 = 512
+pub const MAX_DIRECTORY_ENTRIES: u64 = 2048
+pub const MAX_APPLIED_REQUESTS: u64 = 1024
+pub const MAX_OFFER_METADATA_BYTES: u64 = 16384
+pub const MAX_OFFER_ENDPOINTS: u64 = 16
+pub const MAX_WATCH_TOMBSTONES: u64 = 512
+
+@derive(std.Json)
+pub struct DirectoryEvent {
+    pub kind: str = ""
+    pub previousCursor: u64 = 0
+    pub cursor: u64 = 0
+    pub key: OfferKey = OfferKey {}
+    pub generation: u64 = 0
+    pub revision: str = ""
+    pub hasOffer: bool = false
+    pub offer: Offer = Offer {}
+    pub reason: str = ""
+}
+
+@derive(std.Json)
+pub struct PublishOut {
+    pub ok: bool = false
+    pub error: str = ""
+    pub generation: u64 = 0
+    pub cursor: u64 = 0
+}
+
+@derive(std.Json)
+pub struct SnapshotPage {
+    pub ok: bool = false
+    pub error: str = ""
+    pub snapshotId: str = ""
+    pub items: Vec<Offer> = []
+    pub page: u64 = 0
+    pub next: str = ""
+    pub cursor: u64 = 0
+}
+
+@derive(std.Json)
+pub struct DeltaOut {
+    pub ok: bool = false
+    pub error: str = ""
+    pub cursor: u64 = 0
+    pub events: Vec<DirectoryEvent> = []
+}
+
+@derive(std.Json)
+pub struct DirectoryEntry {
+    pub canonicalKey: str = ""
+    pub offer: Offer = Offer {}
+    pub active: bool = true
+    pub lastGeneration: u64 = 0
+    pub removeReason: str = ""
+}
+
+@derive(std.Json)
+pub struct SavedSnapshot {
+    pub snapshotId: str = ""
+    pub issuerId: str = ""
+    pub accountId: str = ""
+    pub networkId: str = ""
+    pub appId: str = ""
+    pub service: str = ""
+    pub major: u32 = 0
+    pub cursor: u64 = 0
+    pub items: Vec<Offer> = []
+}
+
+@derive(std.Json)
+pub struct DirectoryState {
+    pub cursor: u64 = 0
+    pub min_cursor: u64 = 0
+    pub next_snapshot_seq: u64 = 1
+    pub max_log: u64 = MAX_EVENT_LOG
+    pub entries: Vec<DirectoryEntry> = []
+    pub events: Vec<DirectoryEvent> = []
+    pub snapshots: Vec<SavedSnapshot> = []
+    pub applied_requests: Vec<str> = []
+}
+
+pub fn DirectoryState.new() -> DirectoryState {
+    DirectoryState { max_log: MAX_EVENT_LOG }
+}
+
+priv fn find_entry(entries: Vec<DirectoryEntry>, canonical_key: str) -> Option<u64> {
+    for i in 0..entries.len() {
+        if entries[i].canonicalKey == canonical_key { return .Some(i) }
+    }
+    .None
+}
+
+priv fn push_applied_request(mut reqs: Vec<str>, request_id: str) {
+    if reqs.contains(request_id) { return }
+    reqs.push(request_id.clone())
+    while reqs.len() > MAX_APPLIED_REQUESTS {
+        let _ = reqs.try_remove(0)
+    }
+}
+
+priv fn count_active_leases(entries: Vec<DirectoryEntry>, account_id: str, device_id: str, instance_id: str, now_ms: i64) -> (u64, u64) {
+    let inst_n: u64 = 0
+    let acct_n: u64 = 0
+    for e in entries {
+        if e.active && e.offer.expiresAt > now_ms && e.offer.key.accountId == account_id {
+            acct_n += 1
+            if e.offer.key.deviceId == device_id && e.offer.key.instanceId == instance_id {
+                inst_n += 1
+            }
+        }
+    }
+    (inst_n, acct_n)
+}
+
+priv fn evict_one_inactive_entry(mut entries: Vec<DirectoryEntry>, now_ms: i64) -> bool {
+    for i in 0..entries.len() {
+        if !entries[i].active || entries[i].offer.expiresAt <= now_ms {
+            let _ = entries.try_remove(i)
+            return true
+        }
+    }
+    false
+}
+
+priv fn matches_scope(
+    k: OfferKey,
+    major: u32,
+    issuer_id: str,
+    account_id: str,
+    network_id: str,
+    app_id: str,
+    service: str,
+    want_major: u32,
+) -> bool {
+    if k.issuerId != issuer_id || k.accountId != account_id || k.networkId != network_id || k.appId != app_id {
+        return false
+    }
+    if !service.is_empty() && service != "*" && k.service != service {
+        return false
+    }
+    if want_major != 0 && major != want_major {
+        return false
+    }
+    true
+}
+
+priv fn DirectoryState.append_event(
+    mut d: DirectoryState,
+    kind: str,
+    key: OfferKey,
+    generation: u64,
+    revision: str,
+    has_offer: bool,
+    offer: Offer,
+    reason: str,
+) -> u64 {
+    let prev = d.cursor
+    let next = prev + 1
+    d.cursor = next
+    d.events.push(DirectoryEvent {
+        kind: kind.clone(),
+        previousCursor: prev,
+        cursor: next,
+        key: key.clone(),
+        generation,
+        revision: revision.clone(),
+        hasOffer: has_offer,
+        offer: offer.clone(),
+        reason: reason.clone(),
+    })
+    let cap = if d.max_log == 0 { MAX_EVENT_LOG } else { d.max_log }
+    while d.events.len() > cap {
+        let _ = d.events.try_remove(0)
+        if !d.events.is_empty() {
+            d.min_cursor = d.events[0].previousCursor
+        } else {
+            d.min_cursor = d.cursor
+        }
+    }
+    next
+}
+
+pub fn DirectoryState.publish(
+    mut d: DirectoryState,
+    request_id: str,
+    offer: Offer,
+    expected_gen: u64,
+    now_ms: i64,
+) -> PublishOut {
+    if request_id.is_empty()
+        || offer.key.issuerId.is_empty()
+        || offer.key.accountId.is_empty()
+        || offer.key.networkId.is_empty()
+        || offer.key.appId.is_empty()
+        || offer.key.deviceId.is_empty()
+        || offer.key.instanceId.is_empty()
+        || offer.key.service.is_empty()
+        || offer.key.offerId.is_empty()
+    {
+        return PublishOut { ok: false, error: "invalid_arg" }
+    }
+    if offer.expiresAt <= now_ms {
+        return PublishOut { ok: false, error: "expired" }
+    }
+    if offer.expiresAt > now_ms + MAX_LEASE_TTL_MS
+        || offer.opaqueMetadata.len() > MAX_OFFER_METADATA_BYTES
+        || offer.endpoints.len() > MAX_OFFER_ENDPOINTS
+    {
+        return PublishOut { ok: false, error: "invalid_arg" }
+    }
+    let ck = offer.key.canonical()
+    if d.applied_requests.contains(request_id) {
+        if find_entry(d.entries, ck) is .Some(idx) {
+            return PublishOut { ok: true, error: "", generation: d.entries[idx].lastGeneration, cursor: d.cursor }
+        }
+        return PublishOut { ok: true, error: "", generation: offer.generation, cursor: d.cursor }
+    }
+
+    if find_entry(d.entries, ck) is .Some(idx) {
+        let prev_gen = d.entries[idx].lastGeneration
+        let was_active = d.entries[idx].active
+        // Reject out-of-order / stale generation announcements or resurrection with old generation!
+        if expected_gen != 0 && expected_gen != prev_gen {
+            return PublishOut { ok: false, error: "stale_offer", generation: prev_gen, cursor: d.cursor }
+        }
+        let next_gen = if offer.generation > prev_gen {
+            offer.generation
+        } else if expected_gen == prev_gen && was_active && offer.generation == 0 {
+            prev_gen + 1
+        } else {
+            return PublishOut { ok: false, error: "stale_offer", generation: prev_gen, cursor: d.cursor }
+        }
+        if !was_active {
+            let (inst_n, acct_n) = count_active_leases(d.entries, offer.key.accountId, offer.key.deviceId, offer.key.instanceId, now_ms)
+            if inst_n >= MAX_LEASES_PER_INSTANCE || acct_n >= MAX_LEASES_PER_ACCOUNT {
+                return PublishOut { ok: false, error: "would_block", generation: prev_gen, cursor: d.cursor }
+            }
+        }
+        let stored = offer.clone()
+        stored.generation = next_gen
+        d.entries[idx].offer = stored.clone()
+        d.entries[idx].active = true
+        d.entries[idx].lastGeneration = next_gen
+        d.entries[idx].removeReason = ""
+        push_applied_request(mut d.applied_requests, request_id.clone())
+        let kind = if was_active { "changed" } else { "added" }
+        let cur = d.append_event(kind, stored.key.clone(), next_gen, stored.revision.clone(), true, stored, "")
+        return PublishOut { ok: true, error: "", generation: next_gen, cursor: cur }
+    }
+
+    if expected_gen != 0 {
+        return PublishOut { ok: false, error: "stale_offer", generation: 0, cursor: d.cursor }
+    }
+    let (inst_n, acct_n) = count_active_leases(d.entries, offer.key.accountId, offer.key.deviceId, offer.key.instanceId, now_ms)
+    if inst_n >= MAX_LEASES_PER_INSTANCE || acct_n >= MAX_LEASES_PER_ACCOUNT {
+        return PublishOut { ok: false, error: "would_block", generation: 0, cursor: d.cursor }
+    }
+    if d.entries.len() >= MAX_DIRECTORY_ENTRIES {
+        if !evict_one_inactive_entry(mut d.entries, now_ms) {
+            return PublishOut { ok: false, error: "would_block", generation: 0, cursor: d.cursor }
+        }
+    }
+    let gen = if offer.generation == 0 { 1u64 } else { offer.generation }
+    let stored = offer.clone()
+    stored.generation = gen
+    d.entries.push(DirectoryEntry {
+        canonicalKey: move ck,
+        offer: stored.clone(),
+        active: true,
+        lastGeneration: gen,
+        removeReason: "",
+    })
+    push_applied_request(mut d.applied_requests, request_id.clone())
+    let cur = d.append_event("added", stored.key.clone(), gen, stored.revision.clone(), true, stored, "")
+    PublishOut { ok: true, error: "", generation: gen, cursor: cur }
+}
+
+// Renew must come from the exact same authorized device + instance and active generation.
+pub fn DirectoryState.renew(
+    mut d: DirectoryState,
+    request_id: str,
+    key: OfferKey,
+    expected_gen: u64,
+    new_expires_at: i64,
+    actor_device_id: str,
+    actor_instance_id: str,
+    now_ms: i64,
+) -> PublishOut {
+    if new_expires_at <= now_ms || new_expires_at > now_ms + MAX_LEASE_TTL_MS {
+        return PublishOut { ok: false, error: "invalid_arg" }
+    }
+    let ck = key.canonical()
+    let .Some(idx) = find_entry(d.entries, ck) else {
+        return PublishOut { ok: false, error: "not_found", cursor: d.cursor }
+    }
+    if d.entries[idx].offer.key.deviceId != actor_device_id || d.entries[idx].offer.key.instanceId != actor_instance_id {
+        return PublishOut { ok: false, error: "denied", generation: d.entries[idx].lastGeneration, cursor: d.cursor }
+    }
+    if !d.entries[idx].active {
+        return PublishOut { ok: false, error: "stale_offer", generation: d.entries[idx].lastGeneration, cursor: d.cursor }
+    }
+    if expected_gen != 0 && expected_gen != d.entries[idx].lastGeneration {
+        return PublishOut { ok: false, error: "stale_offer", generation: d.entries[idx].lastGeneration, cursor: d.cursor }
+    }
+    if d.applied_requests.contains(request_id) {
+        return PublishOut { ok: true, error: "", generation: d.entries[idx].lastGeneration, cursor: d.cursor }
+    }
+    d.entries[idx].offer.expiresAt = new_expires_at
+    push_applied_request(mut d.applied_requests, request_id.clone())
+    let stored = d.entries[idx].offer.clone()
+    let cur = d.append_event("changed", stored.key.clone(), stored.generation, stored.revision.clone(), true, stored, "renewed")
+    PublishOut { ok: true, error: "", generation: d.entries[idx].lastGeneration, cursor: cur }
+}
+
+pub fn DirectoryState.withdraw(
+    mut d: DirectoryState,
+    request_id: str,
+    key: OfferKey,
+    expected_gen: u64,
+    actor_device_id: str,
+    actor_instance_id: str,
+    now_ms: i64,
+) -> PublishOut {
+    let _ = now_ms
+    let ck = key.canonical()
+    let .Some(idx) = find_entry(d.entries, ck) else {
+        return PublishOut { ok: false, error: "not_found", cursor: d.cursor }
+    }
+    if d.entries[idx].offer.key.deviceId != actor_device_id || d.entries[idx].offer.key.instanceId != actor_instance_id {
+        return PublishOut { ok: false, error: "denied", generation: d.entries[idx].lastGeneration, cursor: d.cursor }
+    }
+    if expected_gen != 0 && expected_gen != d.entries[idx].lastGeneration {
+        return PublishOut { ok: false, error: "stale_offer", generation: d.entries[idx].lastGeneration, cursor: d.cursor }
+    }
+    if !d.entries[idx].active {
+        return PublishOut { ok: true, error: "", generation: d.entries[idx].lastGeneration, cursor: d.cursor }
+    }
+    d.entries[idx].active = false
+    d.entries[idx].removeReason = "withdrawn"
+    push_applied_request(mut d.applied_requests, request_id.clone())
+    let gen = d.entries[idx].lastGeneration
+    let rev = d.entries[idx].offer.revision.clone()
+    let k = d.entries[idx].offer.key.clone()
+    let cur = d.append_event("removed", k, gen, rev, false, Offer {}, "withdrawn")
+    PublishOut { ok: true, error: "", generation: gen, cursor: cur }
+}
+
+pub fn DirectoryState.expire_stale(mut d: DirectoryState, now_ms: i64) -> u64 {
+    let count: u64 = 0
+    for i in 0..d.entries.len() {
+        if d.entries[i].active && d.entries[i].offer.expiresAt <= now_ms {
+            d.entries[i].active = false
+            d.entries[i].removeReason = "expired"
+            let gen = d.entries[i].lastGeneration
+            let rev = d.entries[i].offer.revision.clone()
+            let k = d.entries[i].offer.key.clone()
+            let _ = d.append_event("removed", k, gen, rev, false, Offer {}, "expired")
+            count += 1
+        }
+    }
+    count
+}
+
+pub fn DirectoryState.revoke_device(mut d: DirectoryState, account_id: str, device_id: str) -> u64 {
+    let count: u64 = 0
+    for i in 0..d.entries.len() {
+        if d.entries[i].active && d.entries[i].offer.key.accountId == account_id && d.entries[i].offer.key.deviceId == device_id {
+            d.entries[i].active = false
+            d.entries[i].removeReason = "revoked"
+            let gen = d.entries[i].lastGeneration
+            let rev = d.entries[i].offer.revision.clone()
+            let k = d.entries[i].offer.key.clone()
+            let _ = d.append_event("removed", k, gen, rev, false, Offer {}, "revoked")
+            count += 1
+        }
+    }
+    count
+}
+
+// Fixed-cutpoint paginated snapshot: page 0 freezes the cutpoint & items; subsequent pages read the same snapshotId.
+pub fn DirectoryState.snapshot(
+    mut d: DirectoryState,
+    issuer_id: str,
+    account_id: str,
+    network_id: str,
+    app_id: str,
+    service: str,
+    major: u32,
+    page_size: u64,
+    snapshot_id: str,
+    page: u64,
+    now_ms: i64,
+) -> SnapshotPage {
+    let _ = d.expire_stale(now_ms)
+    let limit = if page_size == 0 { 64u64 } else { page_size }
+
+    let snap_idx: Option<u64> = .None
+    if !snapshot_id.is_empty() {
+        for i in 0..d.snapshots.len() {
+            if d.snapshots[i].snapshotId == snapshot_id {
+                if d.snapshots[i].issuerId != issuer_id
+                    || d.snapshots[i].accountId != account_id
+                    || d.snapshots[i].networkId != network_id
+                    || d.snapshots[i].appId != app_id
+                    || d.snapshots[i].service != service
+                    || d.snapshots[i].major != major
+                {
+                    return SnapshotPage { ok: false, error: "denied" }
+                }
+                snap_idx = .Some(i)
+                break
+            }
+        }
+        if snap_idx.is_none() {
+            return SnapshotPage { ok: false, error: "cursor_expired" }
+        }
+    } else {
+        let filtered = Vec.new<Offer>()
+        for entry in d.entries {
+            if entry.active && entry.offer.expiresAt > now_ms {
+                if matches_scope(entry.offer.key, entry.offer.major, issuer_id, account_id, network_id, app_id, service, major) {
+                    filtered.push(entry.offer.clone())
+                }
+            }
+        }
+        let sid = "snap-${d.next_snapshot_seq}-${d.cursor}"
+        d.next_snapshot_seq += 1
+        if d.snapshots.len() >= 64 {
+            let _ = d.snapshots.try_remove(0)
+        }
+        d.snapshots.push(SavedSnapshot {
+            snapshotId: sid.clone(),
+            issuerId: issuer_id.clone(),
+            accountId: account_id.clone(),
+            networkId: network_id.clone(),
+            appId: app_id.clone(),
+            service: service.clone(),
+            major,
+            cursor: d.cursor,
+            items: move filtered,
+        })
+        snap_idx = .Some(d.snapshots.len() - 1)
+    }
+
+    let .Some(si) = snap_idx else { return SnapshotPage { ok: false, error: "internal" } }
+    let snap = d.snapshots[si].clone()
+    let start = page * limit
+    let out_items = Vec.new<Offer>()
+    if start < snap.items.len() {
+        let end = std.num.min<u64>(start + limit, snap.items.len())
+        for i in start..end {
+            out_items.push(snap.items[i].clone())
+        }
+    }
+    let has_more = start + limit < snap.items.len()
+    let next_token = if has_more { "${snap.snapshotId}:${page + 1}" } else { "" }
+    SnapshotPage {
+        ok: true,
+        error: "",
+        snapshotId: snap.snapshotId,
+        items: move out_items,
+        page,
+        next: move next_token,
+        cursor: snap.cursor,
+    }
+}
+
+pub fn DirectoryState.delta(
+    d: DirectoryState,
+    issuer_id: str,
+    account_id: str,
+    network_id: str,
+    app_id: str,
+    service: str,
+    major: u32,
+    since_cursor: u64,
+) -> DeltaOut {
+    if since_cursor > d.cursor || since_cursor < d.min_cursor {
+        return DeltaOut { ok: false, error: "cursor_expired", cursor: d.cursor }
+    }
+    let out = Vec.new<DirectoryEvent>()
+    for ev in d.events {
+        if ev.cursor <= since_cursor { continue }
+        let ev_major = if ev.hasOffer { ev.offer.major } else { major }
+        if matches_scope(ev.key, ev_major, issuer_id, account_id, network_id, app_id, service, major) {
+            out.push(ev.clone())
+        }
+    }
+    DeltaOut { ok: true, error: "", cursor: d.cursor, events: move out }
+}
+
+// Client-side WatchView: atomic cutpoint switch, never wipes old view on mid-page disconnect,
+// ignores stale generations, and reports stale reasons explicitly.
+@derive(std.Json)
+pub struct WatchView {
+    pub cursor: u64 = 0
+    pub offers: Vec<Offer> = []
+    pub tombstones: Vec<DirectoryEntry> = []
+    pub stagingSnapshotId: str = ""
+    pub stagingCursor: u64 = 0
+    pub stagingItems: Vec<Offer> = []
+    pub staleReason: str = ""
+}
+
+pub fn WatchView.new() -> WatchView { WatchView {} }
+
+pub fn WatchView.apply_snapshot_page(mut v: WatchView, page: SnapshotPage) -> bool {
+    if !page.ok {
+        v.stagingSnapshotId = ""
+        v.stagingItems.clear()
+        v.staleReason = page.error.clone()
+        return false
+    }
+    if page.page == 0 {
+        v.stagingSnapshotId = page.snapshotId.clone()
+        v.stagingCursor = page.cursor
+        v.stagingItems.clear()
+    } else if v.stagingSnapshotId != page.snapshotId {
+        v.stagingSnapshotId = ""
+        v.stagingItems.clear()
+        v.staleReason = "snapshot_interrupted"
+        return false
+    }
+    for item in page.items {
+        v.stagingItems.push(item.clone())
+    }
+    if page.next.is_empty() {
+        // Atomic swap on final page!
+        v.offers = std.mem.replace(mut v.stagingItems, [])
+        v.cursor = v.stagingCursor
+        v.stagingSnapshotId = ""
+        v.staleReason = ""
+        return true
+    }
+    false
+}
+
+pub fn WatchView.abort_snapshot(mut v: WatchView, reason: str) {
+    // Discard incomplete staging pages while preserving the previously committed view!
+    v.stagingSnapshotId = ""
+    v.stagingItems.clear()
+    v.staleReason = reason.clone()
+}
+
+pub fn WatchView.apply_delta(mut v: WatchView, delta: DeltaOut) -> bool {
+    if !delta.ok {
+        v.staleReason = delta.error.clone()
+        return false
+    }
+    for ev in delta.events {
+        let ck = ev.key.canonical()
+        // Check tombstone/last known generation so stale out-of-order events never overwrite newer state.
+        let known_gen: u64 = 0
+        if find_entry(v.tombstones, ck) is .Some(ti) {
+            known_gen = v.tombstones[ti].lastGeneration
+        }
+        for o in v.offers {
+            if o.key.canonical() == ck && o.generation > known_gen {
+                known_gen = o.generation
+            }
+        }
+        if ev.kind == "removed" {
+            if ev.generation < known_gen { continue }
+            v.offers.retain { o => o.key.canonical() != ck }
+            if find_entry(v.tombstones, ck) is .Some(ti) {
+                v.tombstones[ti].lastGeneration = ev.generation
+                v.tombstones[ti].removeReason = ev.reason.clone()
+            } else {
+                v.tombstones.push(DirectoryEntry {
+                    canonicalKey: move ck,
+                    active: false,
+                    lastGeneration: ev.generation,
+                    removeReason: ev.reason.clone(),
+                })
+                while v.tombstones.len() > MAX_WATCH_TOMBSTONES {
+                    let _ = v.tombstones.try_remove(0)
+                }
+            }
+        } else if ev.hasOffer {
+            if ev.generation < known_gen { continue }
+            if find_entry(v.tombstones, ck) is .Some(ti) {
+                if ev.generation <= v.tombstones[ti].lastGeneration { continue }
+                let _ = v.tombstones.try_remove(ti)
+            }
+            v.offers.retain { o => o.key.canonical() != ck }
+            v.offers.push(ev.offer.clone())
+        }
+    }
+    v.cursor = delta.cursor
+    v.staleReason = ""
+    true
+}

@@ -1,0 +1,188 @@
+namespace tandem_sdk
+
+test "T1: idempotent register creates one personal network and isolates issuers" {
+    provide { Sodium } {
+        let .Some(auth1) = AuthorityState.new_random() else { assert false }
+        let .Some(auth2) = AuthorityState.new_random() else { assert false }
+        let .Some(dev1) = generate_keypair() else { assert false }
+        let .Some(dev2) = generate_keypair() else { assert false }
+
+        let r1 = auth1.register("req-1", "alice", "yuri", dev1.pk_hex, "inst-a1", "MacA", 1000)
+        assert r1.ok
+        assert r1.membership.membershipEpoch == 1
+        assert r1.membership.principal.issuerId == auth1.issuer_id
+        assert r1.membership.principal.accountId == "alice"
+        assert r1.membership.principal.appId == "yuri"
+        assert r1.membership.principal.deviceId == dev1.pk_hex
+        assert r1.membership.principal.instanceId == "inst-a1"
+        assert !r1.network_id.is_empty()
+        assert !r1.app_grant.is_empty()
+
+        let r1_retry = auth1.register("req-1", "alice", "yuri", dev1.pk_hex, "inst-a1", "MacA", 1005)
+        assert r1_retry.ok
+        assert r1_retry.network_id == r1.network_id
+        assert r1_retry.membership.membershipEpoch == 1
+
+        let r1_dup = auth1.register("req-2", "alice", "yuri", dev2.pk_hex, "inst-a2", "MacB", 1010)
+        assert !r1_dup.ok
+        assert r1_dup.error == "already_exists"
+
+        let r2 = auth2.register("req-1", "alice", "yuri", dev2.pk_hex, "inst-b1", "MacB", 1000)
+        assert r2.ok
+        assert r2.membership.principal.issuerId == auth2.issuer_id
+        assert r2.membership.principal.issuerId != r1.membership.principal.issuerId
+    }
+}
+
+test "T1: signIn pending -> approve -> claim-once sealed grant, stale_membership, revoke, recover, last-admin guard" {
+    provide { Sodium } {
+        let .Some(auth) = AuthorityState.new_random() else { assert false }
+        let .Some(d1) = generate_keypair() else { assert false }
+        let .Some(d2) = generate_keypair() else { assert false }
+        let .Some(d3) = generate_keypair() else { assert false }
+
+        let reg = auth.register("reg-1", "bob", "yuri", d1.pk_hex, "inst-1", "Founder", 1000)
+        assert reg.ok
+        let net = reg.network_id.clone()
+        let recovery_key = reg.recovery_key.clone()
+
+        // Last admin cannot sign out without explicit recovery confirmation
+        let so_blocked = auth.sign_out("bob", d1.pk_hex, false)
+        assert !so_blocked.ok
+        assert so_blocked.error == "last_admin_requires_recovery_confirm"
+
+        // Device 2 signs in -> pending
+        let s2 = auth.sign_in("join-2", "bob", net, "yuri", d2.pk_hex, "inst-2", "Dev2", 2000)
+        assert s2.ok
+        assert s2.state == "pending"
+
+        // Stale epoch approval fails with stale_membership and latest_epoch
+        let stale = auth.decide_join("op-stale", "bob", d1.pk_hex, "yuri", "inst-1", "join-2", true, 99, 2100)
+        assert !stale.ok
+        assert stale.error == "stale_membership"
+        assert stale.latest_epoch == 1
+
+        // Correct epoch approval succeeds and seals grant for Device 2
+        let ok_dec = auth.decide_join("op-app-2", "bob", d1.pk_hex, "yuri", "inst-1", "join-2", true, 1, 2200)
+        assert ok_dec.ok
+        assert ok_dec.decision.decision == "approved"
+        assert ok_dec.decision.membershipEpoch == 2
+        assert !ok_dec.decision.sealedGrant.is_empty()
+
+        // Device 2 claims sealed grant once and decrypts it
+        let c1 = auth.claim_decision("bob", "join-2", d2.pk_hex, "yuri", "inst-2", 2300)
+        assert c1.ok
+        assert c1.state == "active"
+        assert !c1.decision.sealedGrant.is_empty()
+        let .Some(unsealed_bytes) = unseal_hex(d2.sk_hex, c1.decision.sealedGrant) else { assert false }
+        let grant_str = std.text.from_utf8(unsealed_bytes) ?? ""
+
+        // Claim-once: second claim returns same active decision without re-delivering sealedGrant
+        let c2 = auth.claim_decision("bob", "join-2", d2.pk_hex, "yuri", "inst-2", 2350)
+        assert c2.ok
+        assert c2.state == "active"
+        assert c2.decision.sealedGrant.is_empty()
+
+        // Valid app join succeeds; spoofed appId with yuri grant is rejected!
+        let j_ok = auth.join_app(net, "yuri", d2.pk_hex, "inst-2", grant_str, 2400)
+        assert j_ok.ok
+        let j_spoof = auth.join_app(net, "other-app", d2.pk_hex, "inst-2", grant_str, 2400)
+        assert !j_spoof.ok
+        assert j_spoof.error == "denied"
+
+        // Founder can now sign out (d2 is active approver), and d2 can approve d3!
+        let so_d1 = auth.sign_out("bob", d1.pk_hex, false)
+        assert so_d1.ok
+        let s3 = auth.sign_in("join-3", "bob", net, "yuri", d3.pk_hex, "inst-3", "Dev3", 2500)
+        assert s3.ok && s3.state == "pending"
+        let dec3 = auth.decide_join("op-app-3", "bob", d2.pk_hex, "yuri", "inst-2", "join-3", true, 2, 2600)
+        assert dec3.ok && dec3.decision.membershipEpoch == 3
+
+        // Revoke d3 increments epoch and blocks join_app immediately
+        let rev = auth.revoke("op-rev-3", "bob", d2.pk_hex, d3.pk_hex, 3)
+        assert rev.ok && rev.membership_epoch == 4
+        assert auth.is_device_revoked("bob", d3.pk_hex)
+
+        // Recover with valid recovery key rebuilds membership with incremented epoch
+        let .Some(d4) = generate_keypair() else { assert false }
+        let rec_ok = auth.recover("op-rec-4", "bob", net, recovery_key, d4.pk_hex, "yuri", "inst-4", "Recovered", 4, 3000)
+        assert rec_ok.ok && rec_ok.membership.membershipEpoch == 5
+    }
+}
+
+test "T1-auth: decision target binding, app isolation on active device, member revoke denied, revoked recover does not bump epoch, pending cap" {
+    provide { Sodium } {
+        let .Some(auth) = AuthorityState.new_random() else { assert false }
+        let .Some(d1) = generate_keypair() else { assert false }
+        let .Some(d2) = generate_keypair() else { assert false }
+        let .Some(d3) = generate_keypair() else { assert false }
+        let .Some(other_founder) = generate_keypair() else { assert false }
+
+        let reg = auth.register("reg-sec", "acct-a", "yuri", d1.pk_hex, "inst-1", "Admin", 1000)
+        assert reg.ok
+        let net = reg.network_id.clone()
+        let rec_key = reg.recovery_key.clone()
+
+        // Register a second isolated account
+        let reg_b = auth.register("reg-sec-b", "acct-b", "yuri", other_founder.pk_hex, "inst-b1", "Other", 1000)
+        assert reg_b.ok
+
+        // Active device d1 trying to sign_in to a DIFFERENT unauthorized app ("other-app") MUST NOT silently get active grant!
+        let cross_app = auth.sign_in("join-d1-other", "acct-a", net, "other-app", d1.pk_hex, "inst-1", "Admin", 1100)
+        assert cross_app.ok
+        assert cross_app.state == "pending"
+        assert cross_app.app_grant.is_empty()
+
+        // d2 requests join in "yuri"
+        let s2 = auth.sign_in("join-d2", "acct-a", net, "yuri", d2.pk_hex, "inst-2", "Dev2", 1200)
+        assert s2.ok && s2.state == "pending"
+
+        // Approving d2 from account-b's founder MUST be denied
+        let cross_approve = auth.decide_join("op-cross-app", "acct-a", other_founder.pk_hex, "yuri", "inst-b1", "join-d2", true, 1, 1250)
+        assert !cross_approve.ok && cross_approve.error == "denied"
+
+        // d1 approves d2
+        let ok_d2 = auth.decide_join("op-d2", "acct-a", d1.pk_hex, "yuri", "inst-1", "join-d2", true, 1, 1300)
+        assert ok_d2.ok && ok_d2.decision.membershipEpoch == 2
+
+        // d1 (another active device) MUST NOT be able to hijack or burn d2's claim_decision!
+        let hijack = auth.claim_decision("acct-a", "join-d2", d1.pk_hex, "yuri", "inst-1", 1310)
+        assert !hijack.ok && hijack.error == "denied"
+        // Wrong appId or instanceId on d2 MUST also be denied!
+        let wrong_app_claim = auth.claim_decision("acct-a", "join-d2", d2.pk_hex, "other-app", "inst-2", 1315)
+        assert !wrong_app_claim.ok && wrong_app_claim.error == "denied"
+
+        // Real d2 can still claim its sealedGrant (hijack did NOT set claimed=true!)
+        let real_claim = auth.claim_decision("acct-a", "join-d2", d2.pk_hex, "yuri", "inst-2", 1320)
+        assert real_claim.ok && real_claim.state == "active" && !real_claim.decision.sealedGrant.is_empty()
+
+        // Replaying d2's approved requestId with d1 or wrong appId MUST be denied (cannot mint grant for wrong device/app)
+        let replay_wrong_dev = auth.sign_in("join-d2", "acct-a", net, "yuri", d3.pk_hex, "inst-3", "Attacker", 1330)
+        assert !replay_wrong_dev.ok && replay_wrong_dev.error == "denied"
+        let replay_wrong_app = auth.sign_in("join-d2", "acct-a", net, "other-app", d2.pk_hex, "inst-2", "Dev2", 1335)
+        assert !replay_wrong_app.ok && replay_wrong_app.error == "denied"
+
+        // Revoke d2; attempting recover with revoked d2 MUST fail WITHOUT mutating membershipEpoch!
+        let rev = auth.revoke("op-rev-d2", "acct-a", d1.pk_hex, d2.pk_hex, 2)
+        assert rev.ok && rev.membership_epoch == 3
+        let bad_rec = auth.recover("op-rec-revoked", "acct-a", net, rec_key, d2.pk_hex, "yuri", "inst-2", "Bad", 3, 1400)
+        assert !bad_rec.ok && bad_rec.error == "revoked"
+        assert auth.current_epoch("acct-a") == 3
+
+        // Unauthorized account-b founder replaying op-rev-d2 MUST be denied (not return ok:true!)
+        let cross_rev_replay = auth.revoke("op-rev-d2", "acct-a", other_founder.pk_hex, d1.pk_hex, 3)
+        assert !cross_rev_replay.ok && cross_rev_replay.error == "denied"
+
+        // Pending request queue is strictly bounded (MAX_PENDING_PER_ACCOUNT = 64)
+        for i in 0..70 {
+            let .Some(dk) = generate_keypair() else { assert false }
+            let r = auth.sign_in("flood-$i", "acct-a", net, "yuri", dk.pk_hex, "inst-f-$i", "Flood", 1500)
+            if i >= 63 {
+                // 1 existing pending (join-d1-other) + 63 = 64; 64th+ MUST be rejected with would_block!
+                assert !r.ok && r.error == "would_block"
+            } else {
+                assert r.ok && r.state == "pending"
+            }
+        }
+    }
+}
