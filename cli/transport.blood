@@ -16,10 +16,43 @@ priv fn endpoint(text: str) -> std.sys.SocketAddr fails { std.sys.IoError } {
 }
 
 priv fn dial(addr: std.sys.SocketAddr) -> std.os.Fd from {} needs { std.sys.Net } fails { std.sys.IoError } {
-    let fd = std.sys.Net.connect(addr, .Some(std.os.Timespec { sec: 0, nsec: 800000000 }))?
+    dial_within(addr, 0, 800000000)?
+}
+
+priv fn dial_within(addr: std.sys.SocketAddr, sec: i64, nsec: i64) -> std.os.Fd from {} needs { std.sys.Net } fails { std.sys.IoError } {
+    let fd = std.sys.Net.connect(addr, .Some(std.os.Timespec { sec, nsec }))?
     errdefer std.sys.Net.close_quiet(move fd)
     std.sys.Net.set_nonblocking(fd, true)?
     move fd
+}
+
+priv fn is_tandem_virtual(addr: std.sys.SocketAddr) -> bool {
+    match addr {
+        .V4 { ip, .. } => (ip.addr >> 16) == 0x7f53
+        .V6 { .. } => false
+    }
+}
+
+priv fn dial_remote(host: str, port: u64) -> std.os.Fd from {} needs { std.sys.Dns, std.sys.Net } fails { std.sys.IoError } {
+    if host.is_empty() || port == 0 || port > 65535 { fail refused() }
+    if host.contains(":") {
+        let addr = endpoint("[$host]:$port")?
+        return dial_within(addr, 2, 0)?
+    }
+    if (try endpoint("$host:$port")) is .Ok(addr) {
+        if is_tandem_virtual(addr) { fail refused() }
+        return dial_within(addr, 2, 0)?
+    }
+    let tried = 0u64
+    for ip in std.sys.Dns.resolve(host) ?? [] {
+        if tried >= 4 { break }
+        let .Ok(candidate) = try endpoint(if ip.contains(":") { "[$ip]:$port" } else { "$ip:$port" }) else { continue }
+        if is_tandem_virtual(candidate) { continue }
+        tried += 1
+        let attempt: std.Result<std.os.Fd, std.sys.IoError> = try dial_within(candidate, 1, 500000000)
+        if move attempt is .Ok(fd) { return move fd }
+    }
+    fail refused()
 }
 
 priv fn send_box(fd: std.os.Fd, recipient: str, text: str) needs { Sodium, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {

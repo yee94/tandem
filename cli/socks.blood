@@ -27,8 +27,15 @@ priv fn socks_request(fd: std.os.Fd, mut b: std.bytes.Bytes) -> str needs { std.
     std.text.lower(host)
 }
 
-priv fn socks_port(fd: std.os.Fd, expected: str) -> u64 needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+priv fn socks_connect(fd: std.os.Fd) -> (str, u64) needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
     let b = std.bytes.Bytes.with_capacity(260)
-    if socks_request(fd, mut b)? != expected { socks_reply(fd, 2)?; fail refused() }
-    b.byte(b.len()-2).to_u64()*256 + b.byte(b.len()-1).to_u64()
+    let host = socks_request(fd, mut b)?
+    let port = b.byte(b.len()-2).to_u64()*256 + b.byte(b.len()-1).to_u64()
+    (move host, port)
+}
+
+priv fn socks_port(fd: std.os.Fd, expected: str) -> u64 needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    let (host, port) = socks_connect(fd)?
+    if host != expected { socks_reply(fd, 2)?; fail refused() }
+    port
 }

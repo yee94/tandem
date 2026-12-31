@@ -28,6 +28,7 @@ pub struct AliasEntry {
     device_host: str
     target_card: str = ""
     target_url: str = ""
+    target_host: str = ""
     target_port: u16
 }
 
@@ -40,6 +41,7 @@ pub struct RouteEntry {
     virtual_ip: str
     ip_u32: u32
     device_host: str
+    target_host: str = ""
     target_port: u16
 }
 
@@ -197,6 +199,7 @@ pub fn build_route_table(zone: str, devices: Vec<DeviceEntry>, aliases: Vec<Alia
             virtual_ip: format_ipv4(ip)
             ip_u32: ip
             device_host: a.device_host.clone()
+            target_host: a.target_host.clone()
             target_port: a.target_port
         })
     }
@@ -208,7 +211,12 @@ pub fn build_route_table(zone: str, devices: Vec<DeviceEntry>, aliases: Vec<Alia
 pub fn serialize_routes_tsv(routes: Vec<RouteEntry>) -> str {
     let lines: Vec<str> = []
     for r in routes {
-        lines.push("${r.domain}\t${r.virtual_ip}\t${r.device_host}\t${r.target_port}\tunknown\t${r.card}\t${r.kind}")
+        let base = "${r.domain}\t${r.virtual_ip}\t${r.device_host}\t${r.target_port}\tunknown\t${r.card}\t${r.kind}"
+        if r.kind == "alias" && !r.target_host.is_empty() {
+            lines.push("$base\t${r.target_host}")
+        } else {
+            lines.push(move base)
+        }
     }
     std.text.join(lines, "\n")
 }
@@ -219,7 +227,7 @@ pub fn parse_routes_tsv(tsv: str) -> Vec<RouteEntry> {
         let line = raw.trim()
         if line.is_empty() { continue }
         let cols = line.split("\t")
-        if cols.len() != 7 || (cols[6] != "alias" && cols[6] != "machine") { continue }
+        if (cols.len() != 7 && !(cols.len() == 8 && cols[6] == "alias" && !cols[7].is_empty())) || (cols[6] != "alias" && cols[6] != "machine") { continue }
         let domain = normalize_domain(cols[0])
         if domain.is_empty() { continue }
         let .Some(ip) = parse_ipv4(cols[1]) else { continue }
@@ -232,6 +240,7 @@ pub fn parse_routes_tsv(tsv: str) -> Vec<RouteEntry> {
             virtual_ip: format_ipv4(ip)
             ip_u32: ip
             device_host: cols[2].clone()
+            target_host: if cols.len() == 8 { cols[7].clone() } else { "" }
             target_port: port.to_u16()
         })
     }

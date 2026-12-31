@@ -23,7 +23,7 @@ typedef struct Link {
     struct Link *next;
     int app, relay, direct, port;
     int64_t expires;
-    char header[1024], peer[133], *field[8], *host, *service;
+    char header[1024], peer[133], target_host[256], *field[8], *host, *service;
     Byte fingerprint[32], signing[64], remote[32], rx[32], tx[32];
     Byte wire[WIRE], plain[WIRE], input[BODY];
     uint64_t sent, expected;
@@ -518,9 +518,30 @@ static bool from_app(Link *l) {
     l->local_fin=!n;
     return emit(l,n?DATA:FIN,1,l->input,n);
 }
+static bool valid_target_host(const char *host) {
+    size_t n=strlen(host);
+    if (!n || n>255) return false;
+    bool has_colon=strchr(host,':')!=NULL;
+    if (!has_colon && (host[0]=='.' || host[n-1]=='.' || host[0]=='-' || host[n-1]=='-')) return false;
+    char prev=0;
+    for (size_t i=0;i<n;i++) {
+        char c=host[i];
+        bool ok=(c>='a' && c<='z') || (c>='0' && c<='9') || c=='-' || c=='.' || (has_colon && c==':');
+        if (!ok || (!has_colon && prev=='.' && c=='.')) return false;
+        prev=c;
+    }
+    return true;
+}
 static void pump(Link *l) {
-    Byte port[2]={(Byte)l->port,(Byte)(l->port>>8)};
-    if (l->port && !emit(l,OPEN,1,port,2)) return;
+    Byte open_payload[258]={(Byte)l->port,(Byte)(l->port>>8)};
+    size_t open_len=2;
+    if (l->target_host[0]) {
+        size_t n=strlen(l->target_host);
+        if (n>255) return;
+        memcpy(open_payload+2,l->target_host,n);
+        open_len+=n;
+    }
+    if (l->port && !emit(l,OPEN,1,open_payload,open_len)) return;
     int64_t beat=millis(), last=beat;
     while (live(l) && !(l->local_fin && l->remote_fin && !l->count && !l->queued)) {
         int64_t now=millis();
@@ -575,8 +596,9 @@ static void *worker(void *arg) {
     return NULL;
 }
 
-int td_connect(const char *config, const char *peer_card, int port, int64_t expires) {
+int td_connect_target(const char *config, const char *peer_card, const char *host, int port, int64_t expires) {
     if (!config || !peer_card || port<0 || port>65535 || expires<=time(NULL) || sodium_init()<0) return -1;
+    if (host && *host && (!port || !valid_target_host(host))) return -1;
     Link *l=calloc(1,sizeof *l);
     if (!l) return -1;
     int pair[2];
@@ -586,6 +608,7 @@ int td_connect(const char *config, const char *peer_card, int port, int64_t expi
     l->relay=l->direct=-1;
     l->expires=expires;
     l->port=port;
+    if (host && *host) strcpy(l->target_host,host);
     if (prepare(pair[0]) && prepare(pair[1]) && !fcntl(pair[1],F_SETFL,O_NONBLOCK)) {
         pthread_mutex_lock(&lock);
         l->next=links;
@@ -604,4 +627,8 @@ fail:
     sodium_memzero(l,sizeof *l);
     free(l);
     return -1;
+}
+
+int td_connect(const char *config, const char *peer_card, int port, int64_t expires) {
+    return td_connect_target(config, peer_card, NULL, port, expires);
 }

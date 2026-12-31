@@ -41,13 +41,31 @@ pub fn encode(kind: u8, stream: u32, payload: [u8]) -> std.bytes.Bytes {
     move b
 }
 
+priv fn valid_open_host(host: [u8]) -> bool {
+    if host.len == 0 || host.len > 255 { return false }
+    let has_colon = for b in host { if b == 58 { break true } } else { false }
+    if !has_colon && (host[0] == 46 || host[host.len - 1] == 46 || host[0] == 45 || host[host.len - 1] == 45) {
+        return false
+    }
+    let prev = 0u8
+    for b in host {
+        let ok = (b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 45 || b == 46 || (has_colon && b == 58)
+        if !ok || (!has_colon && prev == 46 && b == 46) { return false }
+        prev = b
+    }
+    true
+}
+
 pub fn valid(b: [u8]) -> bool {
     if b.len < HEADER || b.len > HEADER + TCP_BODY || !std.bytes.eq(b[0..4], "TDP2") { return false }
     let kind = b[4]
     let n = b.len - HEADER
     let id = std.bytes.load_u32_le(b, 5)
     if kind == DATA { return id != 0 && n > 0 }
-    if kind == OPEN && n == 2 { return id != 0 && (b[9] != 0 || b[10] != 0) }
+    if kind == OPEN && n >= 2 && n <= 257 {
+        if id == 0 || (b[9] == 0 && b[10] == 0) { return false }
+        return n == 2 || valid_open_host(b[11..b.len])
+    }
     if kind >= OPEN && kind <= RESET { return id != 0 && n == 0 }
     if id != 0 { return false }
     if kind == MEDIA { return n > 9 && n <= UDP_BODY }
@@ -179,6 +197,23 @@ test "control and data records cannot substitute for each other" {
     assert valid(encode(DATA, 1, "a")) && valid(encode(ACK, 0, ""))
     assert !valid(encode(ACK, 1, "")) && !valid(encode(DATA, 0, "a"))
     assert !valid(encode(OPEN, 2, "a")) && !valid(encode(PROBE, 0, ""))
+    assert valid(encode(OPEN, 2, [0x66u8, 0x0du8]))
+    let remote = std.bytes.Bytes.new()
+    remote.push_bytes([0x66u8, 0x0du8])
+    remote.push_str("198.51.100.10")
+    assert valid(encode(OPEN, 2, remote))
+    let ipv6 = std.bytes.Bytes.new()
+    ipv6.push_bytes([0x90u8, 0x1fu8])
+    ipv6.push_str("::1")
+    assert valid(encode(OPEN, 2, ipv6))
+    let zero_port = std.bytes.Bytes.new()
+    zero_port.push_bytes([0u8, 0u8])
+    zero_port.push_str("198.51.100.10")
+    assert !valid(encode(OPEN, 2, zero_port))
+    let bad_host = std.bytes.Bytes.new()
+    bad_host.push_bytes([0x50u8, 0x00u8])
+    bad_host.push_str("bad host/path")
+    assert !valid(encode(OPEN, 2, bad_host))
 }
 
 test "cumulative acknowledgments cannot retire unsent or missing records" {

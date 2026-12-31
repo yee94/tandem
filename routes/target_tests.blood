@@ -30,3 +30,25 @@ test "literal prefixes are rewritten once under the base, with optional query fo
         assert t.resolve(request).is_none()
     }
 }
+
+test "service aliases resolve loopback and remote TCP hosts while rejecting paths and virtual IPs" {
+    let .Some(local) = alias_target(Target { url: "http://127.0.0.1:3430/" }) else { assert false; return }
+    assert local.incoming == 80 && local.host == "127.0.0.1" && local.port == 3430 && local.loopback
+    let .Some(remote_v4) = alias_target(Target { url: "http://198.51.100.10:3430/" }) else { assert false; return }
+    assert remote_v4.incoming == 80 && remote_v4.host == "198.51.100.10" && remote_v4.port == 3430 && !remote_v4.loopback
+    let .Some(remote_tls) = alias_target(Target { url: "https://api.internal.test:8443/" }) else { assert false; return }
+    assert remote_tls.incoming == 443 && remote_tls.host == "api.internal.test" && remote_tls.port == 8443 && !remote_tls.loopback
+    let .Some(remote_v6) = alias_target(Target { url: "http://[::1]:8080/" }) else { assert false; return }
+    assert remote_v6.incoming == 80 && remote_v6.host == "::1" && remote_v6.port == 8080 && !remote_v6.loopback
+    assert alias_ports(Target { url: "http://198.51.100.10:3430/" }) == .Some((80u16, 3430u16))
+    for bad in [
+        Target { url: "http://198.51.100.10:3430/api" },
+        Target { url: "http://198.51.100.10:3430/", match_path: "/api", replace_path: "/" },
+        Target { url: "http://198.51.100.10:3430/", keep_query: false },
+        Target { url: "http://127.83.0.1:80/" },
+        Target { url: "http://0.0.0.0:80/" },
+        Target { url: "http://[::]:80/" }
+    ] {
+        assert alias_target(bad).is_none()
+    }
+}

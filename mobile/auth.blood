@@ -787,7 +787,7 @@ pub fn aliases_from_domain_rows(rows: Vec<str>, zone: str) -> Vec<AliasEntry> {
         if !fqdn.ends_with(".$zone") { continue }
         let label = fqdn.clone()
         let host = std.text.lower(names.get_cloned(target_card) ?? card_host(target_card))
-        let port = if f.len() == 5 || (f.len() == 8 && f[5].is_empty() && f[6].is_empty() && f[7] == "keep") { extract_url_port(target_url) } else { 0u16 }
+        let (target_host, port) = if f.len() == 5 || (f.len() == 8 && f[5].is_empty() && f[6].is_empty() && f[7] == "keep") { extract_url_target(target_url) } else { ("", 0u16) }
         out.push(AliasEntry {
             id: next_id
             record_id: rec_id
@@ -796,6 +796,7 @@ pub fn aliases_from_domain_rows(rows: Vec<str>, zone: str) -> Vec<AliasEntry> {
             device_host: host
             target_card
             target_url
+            target_host
             target_port: port
         })
         next_id += 1
@@ -803,16 +804,35 @@ pub fn aliases_from_domain_rows(rows: Vec<str>, zone: str) -> Vec<AliasEntry> {
     move out
 }
 
-pub fn extract_url_port(url: str) -> u16 {
-    // host-v1 forwards a loopback port. Never silently discard a remote URL or rewrite rule.
+pub fn extract_url_target(url: str) -> (str, u16) {
+    // host-v1 forwards a loopback port or an allowlisted remote host:port. Never silently discard a path or rewrite rule.
     let numeric = std.num.parse_u64(url) ?? 0
-    if numeric > 0 && numeric <= 65535 { return numeric.to_u16() }
-    let .Ok(parsed) = try std.url.parse_view(url) else { return 0 }
-    if parsed.host != "127.0.0.1" && std.text.lower(parsed.host) != "localhost" { return 0 }
-    if !parsed.userinfo.is_empty() || parsed.query.is_some() || parsed.fragment.is_some() || parsed.path != "/" { return 0 }
-    if parsed.scheme == "https" { return parsed.port ?? 443 }
-    if parsed.scheme == "http" { return parsed.port ?? 80 }
-    0
+    if numeric > 0 && numeric <= 65535 { return ("", numeric.to_u16()) }
+    let .Ok(parsed) = try std.url.parse_view(url) else { return ("", 0) }
+    if !parsed.userinfo.is_empty() || parsed.query.is_some() || parsed.fragment.is_some() || parsed.path != "/" { return ("", 0) }
+    let scheme = std.text.lower(parsed.scheme)
+    let port = if scheme == "https" { parsed.port ?? 443 } else if scheme == "http" { parsed.port ?? 80 } else { 0u16 }
+    if port == 0 { return ("", 0) }
+    let lower_host = std.text.lower(parsed.host)
+    let host = if lower_host.starts_with("[") && lower_host.ends_with("]") && lower_host.len() > 2 {
+        lower_host[1..lower_host.len() - 1].clone()
+    } else {
+        move lower_host
+    }
+    if host == "127.0.0.1" || host == "localhost" { return ("", port) }
+    if host.is_empty() || host.len() > 255 || host == "0.0.0.0" || host == "::" || host.starts_with("127.83.") { return ("", 0) }
+    let has_colon = host.contains(":")
+    if !has_colon && (host.starts_with(".") || host.ends_with(".") || host.starts_with("-") || host.ends_with("-") || host.contains("..")) { return ("", 0) }
+    for c in host.chars() {
+        let ok = (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c == 45 || c == 46 || (has_colon && c == 58)
+        if !ok { return ("", 0) }
+    }
+    (move host, port)
+}
+
+pub fn extract_url_port(url: str) -> u16 {
+    let (_, port) = extract_url_target(url)
+    port
 }
 
 pub fn rebase_domain_rows(rows: Vec<str>, old_zone: str, new_zone: str) -> Option<Vec<str>> {

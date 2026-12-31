@@ -26,6 +26,11 @@ int td_connect(const char *config, const char *card, int target, int64_t expires
     return fd;
 }
 
+int td_connect_target(const char *config, const char *card, const char *host, int target, int64_t expires) {
+    (void)host;
+    return td_connect(config, card, target, expires);
+}
+
 static void write16(uint8_t *p, uint16_t value) {
     value=htons(value);
     memcpy(p,&value,2);

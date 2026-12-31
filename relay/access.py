@@ -56,6 +56,18 @@ def listen(handler):
     return server.server_address[1]
 
 
+class ThreadingTCPServerV6(socketserver.ThreadingTCPServer):
+    address_family = socket.AF_INET6
+
+
+def listen_v6(handler):
+    server = stack.enter_context(ThreadingTCPServerV6(('::1', 0), handler))
+    server.daemon_threads = True
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    stack.callback(server.shutdown)
+    return server.server_address[1]
+
+
 def free_port():
     with socket.socket() as sock:
         sock.bind(('127.0.0.1', 0))
@@ -315,6 +327,22 @@ with contextlib.ExitStack() as stack:
         time.sleep(.5)
     connect('web.tandem', 81, 2)
     connect('web.tandem', 80, destination=ports[0])
+    v6_port = listen_v6(Echo)
+    remote_rows = run('Alice', 'domain', 'add', 'Remote', bob, f'http://[::1]:{v6_port}/', 'remote').splitlines()
+    remote_id = next(row.split('\t')[0] for row in remote_rows if row.endswith('\tremote.tandem'))
+    local_remote_rows = run('Alice', 'domain', 'add', 'LocalRemote', alice, f'http://[::1]:{v6_port}/', 'local-remote').splitlines()
+    local_remote_id = next(row.split('\t')[0] for row in local_remote_rows if row.endswith('\tlocal-remote.tandem'))
+    connect('remote.tandem', 81, 2)
+    rsock, rstream = connect('remote.tandem', 80, destination=v6_port)
+    rsock.sendall(b'via-peer-relay')
+    assert rstream.read(14) == b'via-peer-relay'
+    lsock, lstream = connect('local-remote.tandem', 80, destination=v6_port)
+    lsock.sendall(b'via-local-host')
+    assert lstream.read(14) == b'via-local-host'
+    run('Alice', 'domain', 'remove', remote_id)
+    run('Alice', 'domain', 'remove', local_remote_id)
+    connect('remote.tandem', 80, 2)
+    connect('local-remote.tandem', 80, 2)
     def direct(name, port, expected):
         until = time.monotonic() + 24
         while True:

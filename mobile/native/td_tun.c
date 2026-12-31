@@ -19,6 +19,7 @@ typedef struct route {
     uint32_t ip;
     int port; // zero preserves the machine's requested port
     char *card;
+    char *host; // optional remote host for non-loopback alias routes
 } route;
 
 typedef struct {
@@ -115,12 +116,18 @@ static route *lookup(td_tun *t, uint32_t ip) {
 }
 
 static void parse_route(td_tun *t, char *line) {
-    char *col[7]={line};
+    char *col[8]={line};
     for (int i=1;i<7;i++) {
         char *tab=strchr(col[i-1],'\t');
         if (!tab) return;
         *tab=0;
         col[i]=tab+1;
+    }
+    char *extra=strchr(col[6],'\t');
+    if (extra) {
+        *extra=0;
+        col[7]=extra+1;
+        if (!*col[7] || strchr(col[7],'\t')) return;
     }
     struct in_addr addr;
     if (!*col[0] || !*col[2] || !*col[5] || inet_pton(AF_INET,col[1],&addr)!=1) return;
@@ -134,10 +141,10 @@ static void parse_route(td_tun *t, char *line) {
             if (port>65535) return;
         }
         if (!port) return;
-    } else if (strcmp(col[6],"machine")) return;
+    } else if (strcmp(col[6],"machine") || col[7]) return;
     route *r=malloc(sizeof(*r));
     if (!r) return;
-    *r=(route){t->routes,ip,port,col[5]};
+    *r=(route){t->routes,ip,port,col[5],col[7]};
     t->routes=r;
 }
 
@@ -174,7 +181,9 @@ void td_tun_config(td_tun *t, const char *config, const char *routes, int64_t ex
         flow *f=t->slots[i];
         if (!f) continue;
         route *r=lookup(t,f->key.server);
-        if (invalidate || !r || r->port!=f->target->port || strcmp(r->card,f->target->card))
+        const char *h1=r ? (r->host ? r->host : "") : "";
+        const char *h2=f->target->host ? f->target->host : "";
+        if (invalidate || !r || r->port!=f->target->port || strcmp(r->card,f->target->card) || strcmp(h1,h2))
             drop(t,i,1);
         else f->target=r;
     }
@@ -192,7 +201,8 @@ static int open_flow(td_tun *t, int i, tuple key, uint32_t seq, int mss) {
     if (!r || i<0 || t->expires<=time(NULL)) return 0;
     flow *f=calloc(1,sizeof(*f));
     if (!f) return 0;
-    int fd=td_connect(t->config,r->card,r->port ? r->port : key.dst,t->expires);
+    int fd=r->host ? td_connect_target(t->config,r->card,r->host,r->port ? r->port : key.dst,t->expires)
+                   : td_connect(t->config,r->card,r->port ? r->port : key.dst,t->expires);
     if (fd<0) { free(f); return 0; }
     int flags=fcntl(fd,F_GETFL);
 #ifdef SO_NOSIGPIPE

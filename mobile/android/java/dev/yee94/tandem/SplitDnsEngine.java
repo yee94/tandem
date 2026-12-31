@@ -86,7 +86,7 @@ public final class SplitDnsEngine {
         public final String deviceHost;
         public final int targetPort;
         public final String routeKind;
-        public final String card, kind;
+        public final String card, kind, targetHost;
 
         public RouteEntry(
                 String domain,
@@ -94,13 +94,14 @@ public final class SplitDnsEngine {
                 String deviceHost,
                 int targetPort,
                 String routeKind) {
-            this(domain, virtualIp, deviceHost, targetPort, routeKind, "", "");
+            this(domain, virtualIp, deviceHost, targetPort, routeKind, "", "", "");
         }
 
         RouteEntry(String domain, int virtualIp, String deviceHost, int targetPort,
-                   String routeKind, String card, String kind) {
+                   String routeKind, String card, String kind, String targetHost) {
             this.card = card;
             this.kind = kind;
+            this.targetHost = targetHost == null ? "" : targetHost.trim();
             this.domain = normalizeDomain(domain);
             this.virtualIp = virtualIp;
             this.virtualIpString = formatIpv4(virtualIp);
@@ -111,7 +112,8 @@ public final class SplitDnsEngine {
 
         public String toTsvLine() {
             return domain + "\t" + virtualIpString + "\t" + deviceHost + "\t" + targetPort + "\t" + routeKind
-                    + (kind.isEmpty() ? "" : "\t" + card + "\t" + kind);
+                    + (kind.isEmpty() ? "" : "\t" + card + "\t" + kind
+                    + (targetHost.isEmpty() ? "" : "\t" + targetHost));
         }
     }
 
@@ -393,10 +395,11 @@ public final class SplitDnsEngine {
                 continue;
             }
             String[] cols = line.split("\t", -1);
-            if (cols.length != 5 && cols.length != 7) {
+            if (cols.length != 5 && cols.length != 7 && cols.length != 8) {
                 continue;
             }
             if (cols.length == 7 && !("machine".equals(cols[6]) || "alias".equals(cols[6]))) continue;
+            if (cols.length == 8 && (!"alias".equals(cols[6]) || cols[7].isEmpty())) continue;
             String domain = normalizeDomain(cols[0]);
             if (domain.isEmpty()) {
                 continue;
@@ -438,7 +441,8 @@ public final class SplitDnsEngine {
             }
 
             RouteEntry entry = new RouteEntry(domain, virtualIp, deviceHost, targetPort, routeKind,
-                    cols.length == 7 ? cols[5] : "", cols.length == 7 ? cols[6] : "");
+                    cols.length >= 7 ? cols[5] : "", cols.length >= 7 ? cols[6] : "",
+                    cols.length == 8 ? cols[7] : "");
             if (existingIdx != null) {
                 entries.set(existingIdx, entry);
             } else {

@@ -42,11 +42,46 @@ pub fn qualified(input: str, zone: str) -> str {
     "$name.$zone"
 }
 
+pub struct AliasTarget {
+    pub incoming: u16
+    pub host: str
+    pub port: u16
+    pub loopback: bool
+}
+
+priv fn valid_target_host(host: str) -> bool {
+    if host.is_empty() || host.len() > 255 { return false }
+    if host == "0.0.0.0" || host == "::" || host.starts_with("127.83.") { return false }
+    let has_colon = host.contains(":")
+    if !has_colon && (host.starts_with(".") || host.ends_with(".") || host.starts_with("-") || host.ends_with("-") || host.contains("..")) {
+        return false
+    }
+    for c in host.chars() {
+        let ok = (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c == 45 || c == 46 || (has_colon && c == 58)
+        if !ok { return false }
+    }
+    true
+}
+
 // A service alias forwards one TCP port without terminating HTTP or TLS.
-pub fn alias_ports(target: Target) -> Option<(u16,u16)> {
+pub fn alias_target(target: Target) -> Option<AliasTarget> {
+    if address(target.url).is_none() { return .None }
     let .Ok(url) = try std.url.parse_view(target.url) else { return .None }
-    if std.text.lower(url.host) != "localhost" && url.host != "127.0.0.1" { return .None }
     if url.path != "/" || !target.match_path.is_empty() || !target.keep_query { return .None }
+    let lower_host = std.text.lower(url.host)
+    let host = if lower_host.starts_with("[") && lower_host.ends_with("]") && lower_host.len() > 2 {
+        lower_host[1..lower_host.len() - 1].clone()
+    } else {
+        move lower_host
+    }
+    if !valid_target_host(host) { return .None }
     let incoming = if std.text.lower(url.scheme) == "https" { 443u16 } else { 80u16 }
-    .Some((incoming, url.port ?? incoming))
+    let port = url.port ?? incoming
+    let loopback = host == "localhost" || host == "127.0.0.1"
+    .Some(AliasTarget { incoming, host, port, loopback })
+}
+
+pub fn alias_ports(target: Target) -> Option<(u16,u16)> {
+    let .Some(resolved) = alias_target(target) else { return .None }
+    .Some((resolved.incoming, resolved.port))
 }

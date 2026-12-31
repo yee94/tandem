@@ -1,6 +1,6 @@
 namespace tandem
 
-priv struct ServiceRoute { card: str, port: u64 }
+priv struct ServiceRoute { card: str, domain: str = "", host: str = "", incoming: u64 = 0, port: u64 }
 
 priv fn system_names(config: DomainConfig, mine: str, cards: Vec<str>) -> str {
     if mine.is_empty() { return "" }
@@ -10,7 +10,7 @@ priv fn system_names(config: DomainConfig, mine: str, cards: Vec<str>) -> str {
     for row in config.rows {
         let fields = row.split("\t")
         if !fields[4].ends_with(".${config.zone}") || names.contains(fields[4]) || (fields[2] != mine && !cards.contains(fields[2])) { continue }
-        if routes.read_target(fields) is .Some(target) && routes.alias_ports(target).is_some() { names.push(fields[4].clone()) }
+        if routes.read_target(fields) is .Some(target) && routes.alias_target(target).is_some() { names.push(fields[4].clone()) }
     }
     std.text.join(names,"\n")
 }
@@ -32,9 +32,12 @@ priv fn lookup_route(config: DomainConfig, mine: str, cards: Vec<str>, domain: s
         let fields = row.split("\t")
         if fields[4] != domain || (fields[2] != mine && !cards.contains(fields[2])) { continue }
         let .Some(target) = routes.read_target(fields) else { return .None }
-        let .Some((incoming, destination)) = routes.alias_ports(target) else { return .None }
-        if incoming.to_u64() != port { return .None }
-        return .Some(ServiceRoute { card: fields[2].clone(), port: destination.to_u64() })
+        let .Some(alias) = routes.alias_target(target) else { return .None }
+        if alias.incoming.to_u64() != port { return .None }
+        if alias.loopback {
+            return .Some(ServiceRoute { card: fields[2].clone(), port: alias.port.to_u64() })
+        }
+        return .Some(ServiceRoute { card: fields[2].clone(), domain: fields[4].clone(), host: alias.host.clone(), incoming: port, port: alias.port.to_u64() })
     }
     .None
 }
@@ -49,9 +52,9 @@ priv fn warm_peers(config: DomainConfig, running: Vec<HostWorker>, outlets: Vec<
         let fields=row.split("\t")
         if seen.contains(fields[2]) || !fields[4].ends_with(".${config.zone}") { continue }
         let .Some(target)=routes.read_target(fields) else { continue }
-        let .Some((_,port))=routes.alias_ports(target) else { continue }
+        let .Some(alias)=routes.alias_target(target) else { continue }
         for worker in running {
-            if worker.catalog && worker.card==fields[2] && worker.ports.split(",").contains("$port") {
+            if worker.catalog && worker.card==fields[2] && (!alias.loopback || worker.ports.split(",").contains("${alias.port}")) {
                 let _=seen.insert(worker.card.clone())
                 peers.push(worker.card.clone())
                 break
@@ -104,7 +107,7 @@ priv fn outlet(cli: str, card: str, zone: str, udp: bool, mut workers: Vec<std.s
     fail refused()
 }
 
-priv fn dispatch_socks(app: std.os.Fd, target: [u8], config: DomainConfig, mine: str, cards: Vec<str>, cli: str, udp: bool, mut workers: Vec<std.sys.IoChild>, mut outlets: Vec<Outlet>, mut reply_until: u64) -> std.os.Fd from {} needs { std.sys.Process, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+priv fn dispatch_socks(app: std.os.Fd, target: [u8], config: DomainConfig, mine: str, cards: Vec<str>, cli: str, udp: bool, mut workers: Vec<std.sys.IoChild>, mut outlets: Vec<Outlet>, mut reply_until: u64) -> std.os.Fd from {} needs { std.sys.Process, std.sys.Dns, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
     let request = std.bytes.Bytes.with_capacity(260)
     let requested = std.bytes.load_u16_be(target,0).to_u64()
     let system = requested!=0
@@ -121,17 +124,25 @@ priv fn dispatch_socks(app: std.os.Fd, target: [u8], config: DomainConfig, mine:
     let .Some(route) = lookup_route(config, mine, cards, domain, requested) else { if !system { socks_reply(app, 2)? }; fail refused() }
     let card = route.card
     if card == mine {
-        let attempt: std.Result<std.os.Fd,std.sys.IoError> = try dial(local_port("${route.port}")?)
+        let attempt: std.Result<std.os.Fd,std.sys.IoError> = if route.host.is_empty() {
+            try dial(local_port("${route.port}")?)
+        } else {
+            try dial_remote(route.host, route.port)
+        }
         let .Ok(local) = move attempt else { if !system { socks_reply(app, 5)? }; fail refused() }
         errdefer std.sys.Net.close_quiet(move local)
         if !system { socks_reply(app, 0)? }
         return move local
     }
-    let host = machine_domain(card,config.zone)
+    let (host, forward_port) = if route.host.is_empty() {
+        (machine_domain(card, config.zone), route.port)
+    } else {
+        (route.domain.clone(), route.incoming)
+    }
     request.clear()
     request.push_bytes([5u8,1,0,3,host.len().to_u8()])
     request.push_str(host)
-    request.push_bytes([(route.port/256).to_u8(),(route.port%256).to_u8()])
+    request.push_bytes([(forward_port/256).to_u8(),(forward_port%256).to_u8()])
     errdefer { if !system { socks_reply(app, 4) ?? () } }
     let port = outlet(cli, card, config.zone, udp, mut workers, mut outlets)?
     let fd = dial(local_port(port)?)?

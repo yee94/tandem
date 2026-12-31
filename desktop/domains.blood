@@ -101,7 +101,11 @@ priv fn device_name_issue(s: AppState, card: PairCard) -> str {
     ""
 }
 
-priv fn service_url(row: DomainRow) -> str { "http://${row.name}/" }
+priv fn service_scheme(row: DomainRow) -> str {
+    if routes.alias_target(row.target) is .Some(alias) && alias.incoming == 443 { "https" } else { "http" }
+}
+
+priv fn service_url(row: DomainRow) -> str { "${service_scheme(row)}://${row.name}/" }
 
 priv fn draft_domain(board: DomainBoard) -> str {
     let prefix = board.draft.name.value.trim()

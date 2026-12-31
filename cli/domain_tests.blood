@@ -56,6 +56,32 @@ test "preconnect only advertised alias ports and reuse one tunnel per peer" {
     assert warm_peers(config,[catalog],[Outlet { card:"peer",zone:"tandem",port:"" }]).is_empty()
 }
 
+test "remote service aliases register DNS, route with host metadata and enforce host allowlist" {
+    let mine = "td1.${std.enc.hex_str(Vec.filled<u8>(32, 3))}.desk"
+    let peer = "td1.${std.enc.hex_str(Vec.filled<u8>(32, 1))}.dev"
+    let cards: Vec<str> = [peer.clone()]
+    let cfg = DomainConfig {
+        zone: "tandem"
+        rows: [
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\tUS\t$peer\thttp://198.51.100.10:3430/\tmagpie-u.tandem",
+            "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\tTLS\t$mine\thttps://api.internal.test:8443/\tapi.tandem"
+        ]
+    }
+    let names = system_names(cfg, mine, cards)
+    assert names.contains("magpie-u.tandem") && names.contains("api.tandem")
+    let .Some(r1) = lookup_route(cfg, mine, cards, "magpie-u.tandem", 80) else { assert false; return }
+    assert r1.card == peer && r1.domain == "magpie-u.tandem" && r1.host == "198.51.100.10" && r1.incoming == 80 && r1.port == 3430
+    assert lookup_route(cfg, mine, cards, "magpie-u.tandem", 443).is_none()
+    let .Some(r2) = lookup_route(cfg, mine, cards, "api.tandem", 443) else { assert false; return }
+    assert r2.card == mine && r2.domain == "api.tandem" && r2.host == "api.internal.test" && r2.incoming == 443 && r2.port == 8443
+    assert warm_peers(cfg, [HostWorker { card: peer.clone(), catalog: true, ports: "" }], []) == [peer.clone()]
+    assert config_allows_remote(cfg, peer, "198.51.100.10", 3430)
+    assert !config_allows_remote(cfg, mine, "198.51.100.10", 3430)
+    assert !config_allows_remote(cfg, peer, "198.51.100.10", 3431)
+    assert !config_allows_remote(cfg, peer, "198.51.100.11", 3430)
+    assert config_allows_remote(cfg, mine, "api.internal.test", 8443)
+}
+
 test "domain ciphertext binds the account, key and revision and detects modifications" {
     provide { Sodium } {
         assert Sodium.init() >= 0

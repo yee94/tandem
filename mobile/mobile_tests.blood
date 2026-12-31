@@ -8,7 +8,8 @@ test "synced device names survive directory refresh and root edits without chang
     let mine = "td1.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.phone"
     let peer = "td1.bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.macbook"
     let service = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\tai\t$peer\thttp://127.0.0.1:3000\tai.tandem"
-    let raw = "@root\ttandem\n$service\n@device\t$mine\tPocket\n@device\t$peer\tStudio-2"
+    let remote = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\tus\t$peer\thttp://198.51.100.10:3430/\tmagpie-u.tandem"
+    let raw = "@root\ttandem\n$service\n$remote\n@device\t$mine\tPocket\n@device\t$peer\tStudio-2"
     let .Some(snapshot) = parse_domain_snapshot_text(raw) else { assert false; return }
     assert parse_domain_snapshot_text("$raw\n@device\t$peer\tmore").is_none()
     assert parse_domain_snapshot_text("@root\ttandem\n$service\n@device\t$mine\tAI").is_none()
@@ -21,8 +22,11 @@ test "synced device names survive directory refresh and root edits without chang
     s.devices = devices_from_cards([peer.clone()])
     rebuild_routes(mut s)
     assert s.devices[0].name == "Studio-2" && s.devices[0].card == peer
-    assert s.routes.len() == 2 && s.routes[0].domain == "studio-2.tandem"
-    assert s.routes[1].domain == "ai.tandem" && s.routes[1].card == peer && s.routes[1].target_port == 3000
+    assert s.routes.len() == 3 && s.routes[0].domain == "studio-2.tandem"
+    assert s.routes[1].domain == "ai.tandem" && s.routes[1].card == peer && s.routes[1].target_port == 3000 && s.routes[1].target_host.is_empty()
+    assert s.routes[2].domain == "magpie-u.tandem" && s.routes[2].card == peer && s.routes[2].target_port == 3430 && s.routes[2].target_host == "198.51.100.10"
+    let roundtrip = parse_routes_tsv(serialize_routes_tsv(s.routes))
+    assert roundtrip.len() == 3 && roundtrip[2].target_host == "198.51.100.10" && roundtrip[2].target_port == 3430
     let .Some(rebased) = rebase_domain_rows(snapshot.rows, "tandem", "home.test") else { assert false; return }
     assert format_domain_snapshot("home.test", rebased).contains("@device\t$peer\tStudio-2")
     s.auth.domain_raw_rows = []

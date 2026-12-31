@@ -72,7 +72,7 @@ priv fn discover_devices(root: str, requests: std.sync.Channel<str>, updates: st
     }
 }
 
-priv fn host_devices(attached: bool, udp_enabled: bool) -> u8 needs { std.tasks.Tasks, Interfaces, Windows, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Poll, std.sys.Net, std.sys.Unix, std.sys.Stdio, Sodium } fails { std.sys.IoError } {
+priv fn host_devices(attached: bool, udp_enabled: bool) -> u8 needs { std.tasks.Tasks, Interfaces, Windows, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Poll, std.sys.Dns, std.sys.Net, std.sys.Unix, std.sys.Stdio, Sodium } fails { std.sys.IoError } {
     let root = client_root()?
     let requests = std.sync.Channel.new<str>(1)
     defer std.sync.Channel.release(move requests)
@@ -88,7 +88,7 @@ priv fn host_devices(attached: bool, udp_enabled: bool) -> u8 needs { std.tasks.
     }
 }
 
-priv fn serve_devices(root: str, attached: bool, udp_enabled: bool, requests: std.sync.Channel<str>, updates: std.sync.Channel<DirectorySnapshot>) -> u8 needs { Interfaces, Windows, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Poll, std.sys.Net, std.sys.Unix, std.sys.Stdio, Sodium } fails { std.sys.IoError } {
+priv fn serve_devices(root: str, attached: bool, udp_enabled: bool, requests: std.sync.Channel<str>, updates: std.sync.Channel<DirectorySnapshot>) -> u8 needs { Interfaces, Windows, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Poll, std.sys.Dns, std.sys.Net, std.sys.Unix, std.sys.Stdio, Sodium } fails { std.sys.IoError } {
     let cli = std.sys.Process.self_path()?
     let login = std.sys.Fs.stat("$root/login")?
     let port = std.sys.Env.var("TANDEM_SOCKS_PORT") ?? "17890"

@@ -165,7 +165,7 @@ priv fn draw_domain_line(s: AppState, index: Option<u64>, compact: bool, t: shad
             let title = v.style(ui.Style { font: t.font(14.0, ui.FACE_MEDIUM), color: .Some(t.foreground) })
             v.text_box("service", r.service, service, .Hug, title)
             v.row("name", ui.Box { w: .Fill, h: .Hug, gap: 4.0, align: .Center }) { mut v =>
-                let display_url = "http://${r.name}"
+                let display_url = "${service_scheme(r)}://${r.name}"
                 let font = t.font(13.5, ui.FACE_MEDIUM)
                 let domain = v.style(ui.Style { font, color: .Some(t.primary) })
                 v.col("address", ui.Box { w: .Fill, max_w: v.measure_text(display_url, font) + 2.0, h: .Hug }) { mut v =>

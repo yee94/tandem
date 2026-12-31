@@ -279,11 +279,12 @@ public struct SplitDnsEngine: Sendable {
 
     // MARK: - Route Table Parsing & Lookup
 
-    /// Parses the seven route columns defined in td_mobile.h.
+    /// Parses the seven or eight route columns defined in td_mobile.h.
     public static func parseRoutesTSV(_ tsv: String) -> [TunnelRoute] {
         tsv.split(whereSeparator: \.isNewline).compactMap { line in
             let cols = line.split(separator: "\t", omittingEmptySubsequences: false).map(String.init)
-            guard cols.count == 7, !cols[0].isEmpty, !cols[2].isEmpty,
+            guard (cols.count == 7 || (cols.count == 8 && cols[6] == "alias" && !cols[7].isEmpty)),
+                  !cols[0].isEmpty, !cols[2].isEmpty,
                   let ip = parseIPv4(cols[1]), isAllocatableVirtualIP(ip), formatIPv4(ip) == cols[1],
                   let port = UInt16(cols[3]), String(port) == cols[3], !cols[5].isEmpty,
                   port > 0 || cols[6] == "machine",

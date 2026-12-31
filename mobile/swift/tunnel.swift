@@ -113,7 +113,8 @@ private final class TandemTunnelBridge {
         let rows = tsv.split(whereSeparator: \.isNewline)
         guard !tsv.utf8.contains(0), rows.allSatisfy({ row in
             let fields = row.split(separator: "\t", omittingEmptySubsequences: false)
-            return fields.count == 7 && (fields[6] == "machine" || fields[6] == "alias")
+            return (fields.count == 7 && (fields[6] == "machine" || fields[6] == "alias")) ||
+                   (fields.count == 8 && fields[6] == "alias" && !fields[7].isEmpty)
         }) else { throw Failure.invalidRoutes }
         routes = tsv
         #if canImport(NetworkExtension) && os(iOS) && !targetEnvironment(simulator)

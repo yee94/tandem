@@ -12,10 +12,11 @@ int td_lease(const char *config, const char *digest, unsigned char *packet, cons
 // port=0 means screen-v1, messages in both directions are prefixed with uint32 little endian length.
 // port>0 means host-v1 TCP byte stream. lease is Unix seconds, checked during connection too.
 int td_connect(const char *config, const char *peer_card, int port, int64_t expires);
+int td_connect_target(const char *config, const char *peer_card, const char *host, int port, int64_t expires);
 void td_refresh(const char *config, int64_t expires); // update matching workers, close removed peers, NULL closes all
 
 // Single-threaded IPv4 TCP adapter. Inject raw packets, pump on timer (10ms) and read output.
-// routes TSV columns domain, virtualIP, deviceHost, port, path, card, kind(machine/alias).
+// routes TSV columns domain, virtualIP, deviceHost, port, path, card, kind(machine/alias)[, targetHost].
 typedef struct td_tun td_tun;
 td_tun *td_tun_new(void);
 void td_tun_config(td_tun *t, const char *config, const char *routes, int64_t expires);

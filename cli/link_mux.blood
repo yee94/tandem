@@ -15,7 +15,45 @@ priv fn find_channel(rows: Vec<ChannelState>, id: u32) -> Option<u64> {
     .None
 }
 
-priv fn deliver(mut l: Link, fd: std.os.Fd, udp: Option<std.os.Fd>, lan: Vec<std.os.Fd>, s: PeerSession, mut rows: Vec<ChannelState>, mut apps: Vec<std.os.Fd>, body: [u8]) needs { std.sys.Net, std.sys.Poll, std.sys.Stdio, Sodium } fails { std.sys.IoError } {
+priv fn resolve_peer_alias(root: str, peer: str, domain: str, incoming: u64) -> Option<routes.AliasTarget> needs { Windows, std.sys.Fs, Sodium } {
+    let .Ok(config) = try domain_config(root) else { return .None }
+    if !domain.ends_with(".${config.zone}") { return .None }
+    for row in config.rows {
+        let fields = row.split("\t")
+        if fields[2] != peer || fields[4] != domain { continue }
+        let .Some(target) = routes.read_target(fields) else { return .None }
+        let .Some(alias) = routes.alias_target(target) else { return .None }
+        if alias.incoming.to_u64() != incoming { return .None }
+        return .Some(move alias)
+    }
+    .None
+}
+
+priv fn config_allows_remote(config: DomainConfig, mine: str, host: str, port: u64) -> bool {
+    for row in config.rows {
+        let fields = row.split("\t")
+        if fields[2] != mine { continue }
+        let .Some(target) = routes.read_target(fields) else { continue }
+        let .Some(alias) = routes.alias_target(target) else { continue }
+        if !alias.loopback && alias.host == host && alias.port.to_u64() == port { return true }
+    }
+    false
+}
+
+priv fn host_allows_remote(s: PeerSession, sk: [u8], host: str, port: u64, mut synced_at: u64) -> bool needs { Windows, std.sys.Fs, std.sys.Process, std.sys.Clock, Sodium } {
+    if s.root.is_empty() || s.mine.is_empty() { return false }
+    if (try domain_config(s.root)) is .Ok(config) && config_allows_remote(config, s.mine, host, port) { return true }
+    let now = std.perf.now_ns()
+    if synced_at != 0 && now < synced_at + 2_000_000_000 { return false }
+    if !(std.sys.Fs.exists("${s.root}/domain-key") ?? false) { return false }
+    synced_at = now
+    let .Ok(lock) = try lock_store(s.root) else { return false }
+    defer std.sys.Fs.close_quiet(move lock)
+    let .Ok(fresh) = try sync_domains(s.root, s.mine, sk) else { return false }
+    config_allows_remote(fresh, s.mine, host, port)
+}
+
+priv fn deliver(mut l: Link, fd: std.os.Fd, udp: Option<std.os.Fd>, lan: Vec<std.os.Fd>, s: PeerSession, sk: [u8], mut domain_sync_at: u64, mut rows: Vec<ChannelState>, mut apps: Vec<std.os.Fd>, body: [u8]) needs { Windows, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Dns, std.sys.Net, std.sys.Poll, std.sys.Stdio, Sodium } fails { std.sys.IoError } {
     let id = std.bytes.load_u32_le(body, 5)
     let kind = body[4]
     let index = find_channel(rows, id)
@@ -32,19 +70,29 @@ priv fn deliver(mut l: Link, fd: std.os.Fd, udp: Option<std.os.Fd>, lan: Vec<std
             return
         }
         if s.sending || index.is_some() { fail refused() }
-        let target = if s.service == "host-v1" {
-            if body.len != 11 { fail refused() }
-            let port = body[9].to_u64() + 256 * body[10].to_u64()
-            local_port("$port")?
+        let remote_host = ""
+        let port = 0u64
+        if s.service == "host-v1" {
+            if body.len < 11 || body.len > 266 { fail refused() }
+            port = body[9].to_u64() + 256 * body[10].to_u64()
+            if port == 0 || port > 65535 { fail refused() }
+            if body.len > 11 {
+                let .Ok(host) = try std.text.from_utf8_slice(body[11..body.len]) else { fail refused() }
+                remote_host = move host
+            }
         } else {
             if body.len != 9 { fail refused() }
-            local_port(s.service)?
+            port = local_port(s.service)?.port().to_u64()
         }
         if rows.len() < transport.STREAMS {
-            let attempt: std.Result<std.os.Fd,std.sys.IoError> = try dial(target)
+            let attempt: std.Result<std.os.Fd,std.sys.IoError> = if remote_host.is_empty() {
+                try dial(local_port("$port")?)
+            } else if host_allows_remote(s, sk, remote_host, port, mut domain_sync_at) {
+                try dial_remote(remote_host, port)
+            } else { .Err(refused()) }
             if move attempt is .Ok(app) {
                 apps.push_linear(move app)
-                rows.push(ChannelState { id, port: target.port() })
+                rows.push(ChannelState { id, port: port.to_u16() })
                 if s.service == "host-v1" { emit(mut l, fd, udp, lan, transport.OPEN, id, "")? }
                 return
             }
@@ -145,7 +193,7 @@ priv fn path_ready(l: Link, s: PeerSession, elapsed: u64) -> bool {
     l.direct.is_some() || elapsed >= if s.udp_enabled { 700_000_000u64 } else { 350_000_000u64 }
 }
 
-priv fn multiplex(fd: std.os.Fd, server: std.sys.SocketAddr, listener: std.os.Fd, s: PeerSession, sk: [u8], mut l: Link, attached: bool) needs { std.tasks.Tasks, Interfaces, Screen, Windows, std.sys.Env, std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Clock, std.sys.Stdio, Sodium } fails { std.sys.IoError } {
+priv fn multiplex(fd: std.os.Fd, server: std.sys.SocketAddr, listener: std.os.Fd, s: PeerSession, sk: [u8], mut l: Link, attached: bool) needs { std.tasks.Tasks, Interfaces, Screen, Windows, std.sys.Env, std.sys.Process, std.sys.Dns, std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Clock, std.sys.Stdio, Sodium } fails { std.sys.IoError } {
     let queue = std.sync.Channel.new<LinkSample>(16)
     defer std.sync.Channel.release(move queue)
     let verified = std.sync.Atomic.new(std.perf.now_ns())
@@ -158,20 +206,20 @@ priv fn multiplex(fd: std.os.Fd, server: std.sys.SocketAddr, listener: std.os.Fd
             let tx = l.tx.clone()
             let rx = l.rx.clone()
             let dialer = fork { probe_screen_routes(probes, tx, rx) }
-            let outcome = try pump_link(fd, server, listener, s, mut l, attached, queue, verified, probes)
+            let outcome = try pump_link(fd, server, listener, s, sk, mut l, attached, queue, verified, probes)
             probes.requests.close()
             std.tasks.Task.join_ok(move dialer)
             Sodium.clear(mut tx)
             Sodium.clear(mut rx)
             outcome
-        } else { try pump_link(fd, server, listener, s, mut l, attached, queue, verified, probes) }
+        } else { try pump_link(fd, server, listener, s, sk, mut l, attached, queue, verified, probes) }
         queue.close()
         std.tasks.Task.join_ok(move worker)
         result?
     }
 }
 
-priv fn pump_link(fd: std.os.Fd, server: std.sys.SocketAddr, listener: std.os.Fd, s: PeerSession, mut l: Link, attached: bool, queue: std.sync.Channel<LinkSample>, verified: std.sync.Atomic<u64>, retries: ScreenProbes) needs { Interfaces, Screen, Windows, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, Sodium } fails { std.sys.IoError } {
+priv fn pump_link(fd: std.os.Fd, server: std.sys.SocketAddr, listener: std.os.Fd, s: PeerSession, sk: [u8], mut l: Link, attached: bool, queue: std.sync.Channel<LinkSample>, verified: std.sync.Atomic<u64>, retries: ScreenProbes) needs { Interfaces, Screen, Windows, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Dns, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, Sodium } fails { std.sys.IoError } {
     let udp: Option<std.os.Fd> = .None
     defer { if move udp is .Some(sock) { std.sys.Net.close_quiet(move sock) } }
     let udp_started = false
@@ -193,6 +241,7 @@ priv fn pump_link(fd: std.os.Fd, server: std.sys.SocketAddr, listener: std.os.Fd
     let events = Vec.new<std.sys.PollEvent>()
     let start = std.perf.now_ns()
     let beat = start
+    let domain_sync_at: u64 = 0
     let ready = false
     let screen = screen_start(s.screen, s.peer[69..s.peer.len()].clone())?
     let relay_screen = ScreenReader {}
@@ -339,7 +388,7 @@ priv fn pump_link(fd: std.os.Fd, server: std.sys.SocketAddr, listener: std.os.Fd
                         if screen.viewer && screen.offered != 0 && screen.inbox.size == 0 && !l.lan_active && l.direct.is_none() { relay_ack = true }
                         if first && screen.received_frame { std.sys.Stdio.write_out("screen\n")? }
                         l.measure.down += item.body.len()-9
-                    } else { deliver(mut l, fd, udp, lan, s, mut rows, mut apps, item.body)? }
+                    } else { deliver(mut l, fd, udp, lan, s, sk, mut domain_sync_at, mut rows, mut apps, item.body)? }
                 }
                 if lan_ack && l.lan_active && (try control(mut l,lan.view_linear()[0],transport.ACK,"")).is_err() { fallback(mut l,fd)? }
                 if relay_ack { control(mut l,fd,transport.ACK,"")? }
@@ -353,18 +402,29 @@ priv fn pump_link(fd: std.os.Fd, server: std.sys.SocketAddr, listener: std.os.Fd
             if l.window.pending.len() >= l.window.limit { continue }
             if token == 4 {
                 let app = std.sys.Net.accept_nonblocking(listener)?
-                let payload = std.bytes.Bytes.with_capacity(2)
+                let payload = std.bytes.Bytes.with_capacity(260)
                 let negotiating = s.service == "host-v1" && s.target_port == 0
                 let port = s.target_port.to_u64()
+                let remote_host = ""
                 if s.service == "host-v1" {
                     if negotiating {
-                        let .Ok(request) = try socks_port(app, machine_domain(s.peer,s.zone)) else {
+                        let .Ok((req_host, req_port)) = try socks_connect(app) else {
                             std.sys.Net.close_quiet(move app)
                             continue
                         }
-                        port = request
+                        if req_host == machine_domain(s.peer, s.zone) {
+                            port = req_port
+                        } else if resolve_peer_alias(s.root, s.peer, req_host, req_port) is .Some(alias) {
+                            port = alias.port.to_u64()
+                            if !alias.loopback { remote_host = alias.host.clone() }
+                        } else {
+                            socks_reply(app, 2) ?? ()
+                            std.sys.Net.close_quiet(move app)
+                            continue
+                        }
                     }
                     payload.push_bytes([(port % 256).to_u8(), (port / 256).to_u8()])
+                    if !remote_host.is_empty() { payload.push_str(remote_host) }
                 }
                 apps.push_linear(move app)
                 rows.push(ChannelState { id: next, negotiating, port: port.to_u16() })

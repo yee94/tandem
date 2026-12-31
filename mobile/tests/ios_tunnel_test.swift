@@ -385,6 +385,16 @@ func testConnect(_ config: UnsafePointer<CChar>, _ card: UnsafePointer<CChar>, _
     return pair[0]
 }
 
+@_cdecl("td_connect_target")
+func testConnectTarget(_ config: UnsafePointer<CChar>, _ card: UnsafePointer<CChar>, _ host: UnsafePointer<CChar>?, _ port: Int32, _ expires: Int64) -> Int32 {
+    precondition(String(cString: card) == "card" && port == 3430)
+    precondition(host != nil && String(cString: host!) == "198.51.100.10")
+    var pair = [Int32](repeating: -1, count: 2)
+    precondition(socketpair(AF_UNIX, SOCK_STREAM, 0, &pair) == 0)
+    peerFD = pair[1]
+    return pair[0]
+}
+
 @_cdecl("td_refresh")
 func testRefresh(_ config: UnsafePointer<CChar>?, _ expires: Int64) {}
 
