@@ -138,9 +138,76 @@ verify_one_archive() {
       ;;
     Tandem-SDK-macos-*|Tandem-SDK-linux-*|Tandem-SDK-windows-*)
       verify_manifest_json "$root/build/tandem-sdk-manifest.json"
-      for f in sdk/network.ts sdk/native.ts sdk/server.ts sdk/browser.ts sdk/network.test.ts embedded/tandem.h build/tandem.h; do
+      for f in sdk/network.ts sdk/native.ts sdk/server.ts sdk/browser.ts sdk/network.test.ts sdk/security.test.ts embedded/tandem.h build/tandem.h; do
         [ -f "$root/$f" ] || die "$base missing $f"
       done
+
+      # Verify binary format and target architecture match the archive label
+      local file_info=""
+      case "$base" in
+        Tandem-SDK-macos-arm64*)
+          [ -s "$root/build/libtandem_sdk.dylib" ] || die "$base missing build/libtandem_sdk.dylib"
+          file_info="$(file "$root/build/libtandem_sdk.dylib")"
+          printf '%s\n' "$file_info" | grep -q 'arm64' || die "$base expected arm64 Mach-O, got: $file_info"
+          if [ "$(uname -s)" = "Darwin" ] && otool -L "$root/build/libtandem_sdk.dylib" | grep -qi libsodium; then
+            die "$base dynamically links libsodium"
+          fi
+          ;;
+        Tandem-SDK-macos-x86_64*)
+          [ -s "$root/build/libtandem_sdk.dylib" ] || die "$base missing build/libtandem_sdk.dylib"
+          file_info="$(file "$root/build/libtandem_sdk.dylib")"
+          printf '%s\n' "$file_info" | grep -q 'x86_64' || die "$base expected x86_64 Mach-O, got: $file_info"
+          if [ "$(uname -s)" = "Darwin" ] && otool -L "$root/build/libtandem_sdk.dylib" | grep -qi libsodium; then
+            die "$base dynamically links libsodium"
+          fi
+          ;;
+        Tandem-SDK-linux-x86_64*)
+          [ -s "$root/build/libtandem_sdk.so" ] || die "$base missing build/libtandem_sdk.so"
+          file_info="$(file "$root/build/libtandem_sdk.so")"
+          printf '%s\n' "$file_info" | grep -qiE 'x86-64|x86_64' || die "$base expected x86_64 ELF, got: $file_info"
+          if [ "$(uname -s)" = "Linux" ] && command -v ldd >/dev/null 2>&1; then
+            ldd_out="$(ldd "$root/build/libtandem_sdk.so" 2>&1 || true)"
+            if printf '%s\n' "$ldd_out" | grep -qi libsodium; then
+              die "$base dynamically links libsodium: $ldd_out"
+            fi
+          fi
+          for elf_tool in readelf llvm-readelf; do
+            if command -v "$elf_tool" >/dev/null 2>&1; then
+              elf_dyn="$("$elf_tool" -d "$root/build/libtandem_sdk.so" 2>/dev/null || true)"
+              if printf '%s\n' "$elf_dyn" | grep -qi libsodium; then
+                die "$base has DT_NEEDED libsodium"
+              fi
+              break
+            fi
+          done
+          ;;
+        Tandem-SDK-linux-arm64*)
+          [ -s "$root/build/libtandem_sdk.so" ] || die "$base missing build/libtandem_sdk.so"
+          file_info="$(file "$root/build/libtandem_sdk.so")"
+          printf '%s\n' "$file_info" | grep -qiE 'aarch64|arm64' || die "$base expected aarch64 ELF, got: $file_info"
+          if [ "$(uname -s)" = "Linux" ] && command -v ldd >/dev/null 2>&1; then
+            ldd_out="$(ldd "$root/build/libtandem_sdk.so" 2>&1 || true)"
+            if printf '%s\n' "$ldd_out" | grep -qi libsodium; then
+              die "$base dynamically links libsodium: $ldd_out"
+            fi
+          fi
+          for elf_tool in readelf llvm-readelf; do
+            if command -v "$elf_tool" >/dev/null 2>&1; then
+              elf_dyn="$("$elf_tool" -d "$root/build/libtandem_sdk.so" 2>/dev/null || true)"
+              if printf '%s\n' "$elf_dyn" | grep -qi libsodium; then
+                die "$base has DT_NEEDED libsodium"
+              fi
+              break
+            fi
+          done
+          ;;
+        Tandem-SDK-windows-x64*)
+          [ -s "$root/build/tandem_sdk.dll" ] || die "$base missing build/tandem_sdk.dll"
+          file_info="$(file "$root/build/tandem_sdk.dll")"
+          printf '%s\n' "$file_info" | grep -qiE 'PE32\+|x86-64' || die "$base expected PE32+ x86_64 DLL, got: $file_info"
+          ;;
+      esac
+      echo "  ok: target binary format/architecture verified"
 
       # Verify C11 header compiles cleanly when clang/cc is available
       if command -v cc >/dev/null 2>&1; then
@@ -153,18 +220,18 @@ verify_one_archive() {
       local host_os host_arch matches_host=0
       host_os="$(uname -s)"
       host_arch="$(uname -m)"
-      case "${base}|${host_os}-${host_arch}" in
-        Tandem-SDK-macos-arm64*|Darwin-arm64) matches_host=1 ;;
-        Tandem-SDK-macos-x86_64*|Darwin-x86_64) matches_host=1 ;;
-        Tandem-SDK-linux-x86_64*|Linux-x86_64) matches_host=1 ;;
-        Tandem-SDK-linux-arm64*|Linux-aarch64|Tandem-SDK-linux-arm64*|Linux-arm64) matches_host=1 ;;
+      case "${base}:${host_os}-${host_arch}" in
+        Tandem-SDK-macos-arm64*:Darwin-arm64) matches_host=1 ;;
+        Tandem-SDK-macos-x86_64*:Darwin-x86_64) matches_host=1 ;;
+        Tandem-SDK-linux-x86_64*:Linux-x86_64) matches_host=1 ;;
+        Tandem-SDK-linux-arm64*:Linux-aarch64|Tandem-SDK-linux-arm64*:Linux-arm64) matches_host=1 ;;
       esac
 
       if [ "$RUN_TESTS" -eq 1 ] && [ "$matches_host" -eq 1 ]; then
         command -v bun >/dev/null 2>&1 || die "--run-tests requested but bun not found"
         (
           cd "$root"
-          bun test sdk/network.test.ts
+          bun test sdk/network.test.ts sdk/security.test.ts
           bun -e '
             import { TandemDirectoryServer } from "./sdk/server.ts";
             import { mkdtempSync, rmSync } from "node:fs";
@@ -183,7 +250,29 @@ verify_one_archive() {
             }
           '
         )
-        echo "  ok: live unpacked Bun SDK + directory server tests passed"
+        echo "  ok: live unpacked Bun SDK (network + security) + directory server tests passed"
+      elif [ "$RUN_TESTS" -eq 1 ] && [ "$host_os" = "Darwin" ] && [ "$host_arch" = "arm64" ] && [[ "$base" == Tandem-SDK-macos-x86_64* ]]; then
+        if arch -x86_64 /usr/bin/true 2>/dev/null; then
+          cat > "$tmp/x64_smoke.c" <<'EOF'
+#include <stdio.h>
+#include "tandem.h"
+int main(void) {
+  if (tandem_rt_thread_enter() != 0) return 1;
+  int maj = tandem_abi_major();
+  int min = tandem_abi_minor();
+  unsigned long long caps = (unsigned long long)tandem_capabilities();
+  printf("ok: Rosetta x86_64 smoke passed: abi=%d.%d caps=0x%llx\n", maj, min, caps);
+  tandem_rt_thread_leave();
+  return (maj == 1 && min == 0 && caps == 0x3fULL) ? 0 : 2;
+}
+EOF
+          xcrun --sdk macosx clang -arch x86_64 -mmacosx-version-min=15.0 -I"$root/embedded" \
+            "$tmp/x64_smoke.c" "$root/build/libtandem_sdk.dylib" \
+            -Wl,-rpath,"$root/build" -o "$tmp/x64_smoke"
+          arch -x86_64 "$tmp/x64_smoke"
+        else
+          echo "  info: Rosetta 2 unavailable; skipped x86_64 execution smoke (binary/arch/exports verified)"
+        fi
       fi
       ;;
     *)

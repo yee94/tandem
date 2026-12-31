@@ -26,6 +26,12 @@ fi
     blood build lab.main -o "$root/build/tandem-lab"
 )
 if [ "$(uname -s)" = Linux ]; then
+    sodium_a=$(cc -print-file-name=libsodium.a 2>/dev/null || clang -print-file-name=libsodium.a 2>/dev/null || true)
+    if [ -n "$sodium_a" ] && [ "$sodium_a" != libsodium.a ] && [ -f "$sodium_a" ]; then
+        mkdir -p embedded/native
+        rm -f embedded/native/libsodium.so*
+        install -m 644 "$sodium_a" embedded/native/libsodium.a
+    fi
     sh network/build-linux.sh build
 fi
 if [ "$(uname -s)" = Darwin ]; then

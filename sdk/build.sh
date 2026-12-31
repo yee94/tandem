@@ -29,16 +29,72 @@ done
 find_blood() {
   if [ -n "${BLOOD_BIN:-}" ] && [ -x "${BLOOD_BIN}" ]; then printf '%s\n' "${BLOOD_BIN}"; return 0; fi
   if [ -x "${HOME}/.blood/bin/blood" ]; then printf '%s\n' "${HOME}/.blood/bin/blood"; return 0; fi
+  if [ -x "/opt/blood/blood" ]; then printf '%s\n' "/opt/blood/blood"; return 0; fi
   if command -v blood >/dev/null 2>&1; then command -v blood; return 0; fi
+  return 1
+}
+
+find_linux_static_sodium() {
+  if [ -n "${TANDEM_LINUX_SODIUM_A:-}" ] && [ -f "${TANDEM_LINUX_SODIUM_A}" ]; then
+    printf '%s\n' "${TANDEM_LINUX_SODIUM_A}"
+    return 0
+  fi
+  for compiler in clang cc gcc; do
+    if command -v "$compiler" >/dev/null 2>&1; then
+      local found
+      found="$("$compiler" -print-file-name=libsodium.a 2>/dev/null || true)"
+      if [ -n "$found" ] && [ "$found" != "libsodium.a" ] && [ -f "$found" ]; then
+        printf '%s\n' "$found"
+        return 0
+      fi
+    fi
+  done
+  for p in \
+    "/usr/lib/$(uname -m)-linux-gnu/libsodium.a" \
+    "/lib/$(uname -m)-linux-gnu/libsodium.a" \
+    /usr/lib/x86_64-linux-gnu/libsodium.a \
+    /usr/lib/aarch64-linux-gnu/libsodium.a \
+    /lib/x86_64-linux-gnu/libsodium.a \
+    /lib/aarch64-linux-gnu/libsodium.a \
+    /usr/lib64/libsodium.a \
+    /usr/lib/libsodium.a; do
+    if [ -f "$p" ]; then
+      printf '%s\n' "$p"
+      return 0
+    fi
+  done
   return 1
 }
 
 BLOOD="$(find_blood)" || { echo "error: blood compiler not found" >&2; exit 1; }
 
-if [ "$(uname -s)" = "Darwin" ] && [ -z "$TARGET" ] && [ ! -f "$ROOT_DIR/embedded/native/libsodium.a" ]; then
-  if [ -f /opt/homebrew/lib/libsodium.a ]; then
+if [ "$(uname -s)" = "Darwin" ]; then
+  if [ "$TARGET" = "macos-x64" ] || [ "$TARGET" = "x86_64-apple-darwin" ]; then
+    SODIUM_X64="$(sh "$ROOT_DIR/scripts/mobile-sodium.sh" macos-x64 | tail -n 1)"
     mkdir -p "$ROOT_DIR/embedded/native"
-    install -m 644 /opt/homebrew/lib/libsodium.a "$ROOT_DIR/embedded/native/libsodium.a"
+    if [ -f /opt/homebrew/lib/libsodium.a ]; then
+      lipo -create /opt/homebrew/lib/libsodium.a "$SODIUM_X64/lib/libsodium.a" -output "$ROOT_DIR/embedded/native/libsodium.a"
+    else
+      install -m 644 "$SODIUM_X64/lib/libsodium.a" "$ROOT_DIR/embedded/native/libsodium.a"
+    fi
+  elif [ -z "$TARGET" ] && [ ! -f "$ROOT_DIR/embedded/native/libsodium.a" ]; then
+    if [ -f /opt/homebrew/lib/libsodium.a ]; then
+      mkdir -p "$ROOT_DIR/embedded/native"
+      install -m 644 /opt/homebrew/lib/libsodium.a "$ROOT_DIR/embedded/native/libsodium.a"
+    elif [ -f /usr/local/lib/libsodium.a ]; then
+      mkdir -p "$ROOT_DIR/embedded/native"
+      install -m 644 /usr/local/lib/libsodium.a "$ROOT_DIR/embedded/native/libsodium.a"
+    fi
+  fi
+elif [ "$(uname -s)" = "Linux" ]; then
+  if [ -z "$TARGET" ] || [[ "$TARGET" == *linux* ]]; then
+    LINUX_SODIUM_A="$(find_linux_static_sodium)" || {
+      echo "error: static libsodium.a not found on Linux (install libsodium-dev or set TANDEM_LINUX_SODIUM_A)" >&2
+      exit 1
+    }
+    mkdir -p "$ROOT_DIR/embedded/native"
+    rm -f "$ROOT_DIR/embedded/native"/libsodium.so*
+    install -m 644 "$LINUX_SODIUM_A" "$ROOT_DIR/embedded/native/libsodium.a"
   fi
 fi
 
@@ -111,11 +167,40 @@ if [ "$CHECK_HEADER" -eq 1 ]; then
   echo "ok: verified C ABI header symbols against embedded/tandem.h"
 fi
 
-# Verify zero dynamic libsodium linkage on macOS (self-contained static archive required)
-if [ "$(uname -s)" = "Darwin" ] && [ -z "$TARGET" ] && [ "$EMIT" = "cdylib" ] && command -v otool >/dev/null 2>&1; then
-  if otool -L "$OUT" | grep -qi libsodium; then
-    echo "error: $OUT dynamically links libsodium; static libsodium.a is required" >&2
-    exit 1
+# Verify zero dynamic libsodium linkage and expected architecture on macOS / Linux (self-contained static archive required)
+if [ "$(uname -s)" = "Darwin" ] && [ "$EMIT" = "cdylib" ] && command -v otool >/dev/null 2>&1; then
+  if [ -z "$TARGET" ] || [ "$TARGET" = "macos-arm64" ] || [ "$TARGET" = "macos-x64" ] || [ "$TARGET" = "x86_64-apple-darwin" ]; then
+    otool_out="$(otool -L "$OUT")"
+    if printf '%s\n' "$otool_out" | grep -qi libsodium; then
+      echo "error: $OUT dynamically links libsodium; static libsodium.a is required" >&2
+      exit 1
+    fi
+    if [ "$TARGET" = "macos-x64" ] || [ "$TARGET" = "x86_64-apple-darwin" ]; then
+      lipo_out="$(lipo -info "$OUT")"
+      printf '%s\n' "$lipo_out" | grep -q 'x86_64' || { echo "error: expected x86_64 Mach-O in $OUT" >&2; exit 1; }
+    fi
+  fi
+elif [ "$(uname -s)" = "Linux" ] && [ "$EMIT" = "cdylib" ]; then
+  if [ -z "$TARGET" ] || [[ "$TARGET" == *linux* ]]; then
+    if command -v ldd >/dev/null 2>&1; then
+      ldd_out="$(ldd "$OUT" 2>&1 || true)"
+      if printf '%s\n' "$ldd_out" | grep -qi libsodium; then
+        echo "error: $OUT dynamically links libsodium (ldd output follows); static libsodium.a is required:" >&2
+        printf '%s\n' "$ldd_out" >&2
+        exit 1
+      fi
+    fi
+    for elf_tool in readelf llvm-readelf; do
+      if command -v "$elf_tool" >/dev/null 2>&1; then
+        elf_dyn="$("$elf_tool" -d "$OUT" 2>/dev/null || true)"
+        if printf '%s\n' "$elf_dyn" | grep -qi libsodium; then
+          echo "error: $OUT has DT_NEEDED libsodium; static libsodium.a is required" >&2
+          exit 1
+        fi
+        break
+      fi
+    done
+    echo "ok: verified static libsodium (zero dynamic libsodium dependency) in $OUT"
   fi
 fi
 

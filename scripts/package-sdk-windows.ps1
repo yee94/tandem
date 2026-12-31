@@ -85,7 +85,7 @@ try {
     Copy-Item 'build/tandem-sdk-manifest.json' "$pkgDir/build/" -Force
     Copy-Item 'embedded/tandem.h' "$pkgDir/embedded/" -Force
     Copy-Item 'THIRD_PARTY_NOTICES.txt' "$pkgDir/" -Force
-    foreach ($f in @('native.ts', 'network.ts', 'server.ts', 'browser.ts', 'network.test.ts')) {
+    foreach ($f in @('native.ts', 'network.ts', 'server.ts', 'browser.ts', 'network.test.ts', 'security.test.ts')) {
         Copy-Item "sdk/$f" "$pkgDir/sdk/" -Force
     }
     Copy-Item 'bindings/c/*' "$pkgDir/bindings/c/" -Recurse -Force
@@ -106,30 +106,61 @@ try {
     $zipPath = Join-Path $OutDir "$pkgName.zip"
     if (Test-Path $zipPath) { Remove-Item $zipPath -Force }
     Compress-Archive -LiteralPath $pkgDir.FullName -DestinationPath $zipPath
-
     $zipSha = (Get-FileHash $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
     "$zipSha  $pkgName.zip`n" | Set-Content "$zipPath.sha256" -Encoding ascii -NoNewline
 
-    # Unpack into an isolated directory and execute Bun SDK + directory server tests
-    $unpack = New-Item "$stage/unpack" -ItemType Directory -Force
-    Expand-Archive -LiteralPath $zipPath -DestinationPath $unpack.FullName
-    Push-Location "$unpack/$pkgName"
-    try {
-        # Verify every file in SHA256SUMS.txt
-        foreach ($line in (Get-Content 'SHA256SUMS.txt')) {
-            if ([string]::IsNullOrWhiteSpace($line)) { continue }
-            $parts = $line -split '  ', 2
-            $actual = (Get-FileHash $parts[1] -Algorithm SHA256).Hash.ToLowerInvariant()
-            if ($actual -ne $parts[0]) { throw "Checksum mismatch for $($parts[1])" }
+    # Also produce .tar.gz with identical contents (Bun entrypoint + tandem_sdk.dll) for Yuri build consumption
+    $tgzPath = Join-Path $OutDir "$pkgName.tar.gz"
+    if (Test-Path $tgzPath) { Remove-Item $tgzPath -Force }
+    tar.exe -czf $tgzPath -C $stage.FullName $pkgName
+    if ($LASTEXITCODE -ne 0 -or !(Test-Path $tgzPath)) { throw 'Failed to create Tandem-SDK-windows-x64.tar.gz' }
+    $tgzSha = (Get-FileHash $tgzPath -Algorithm SHA256).Hash.ToLowerInvariant()
+    "$tgzSha  $pkgName.tar.gz`n" | Set-Content "$tgzPath.sha256" -Encoding ascii -NoNewline
+
+    # Verify both .zip and .tar.gz by unpacking into isolated directories and running full Bun test suite
+    foreach ($kind in @('zip', 'tgz')) {
+        $unpack = New-Item "$stage/unpack-$kind" -ItemType Directory -Force
+        if ($kind -eq 'zip') {
+            Expand-Archive -LiteralPath $zipPath -DestinationPath $unpack.FullName
+        } else {
+            tar.exe -xzf $tgzPath -C $unpack.FullName
+            if ($LASTEXITCODE -ne 0) { throw 'Failed to extract Tandem-SDK-windows-x64.tar.gz' }
         }
-        if (Get-Command bun -ErrorAction SilentlyContinue) {
-            bun test sdk/network.test.ts
-            if ($LASTEXITCODE -ne 0) { throw 'Unpacked Windows SDK bun test failed' }
+        Push-Location "$unpack/$pkgName"
+        try {
+            foreach ($line in (Get-Content 'SHA256SUMS.txt')) {
+                if ([string]::IsNullOrWhiteSpace($line)) { continue }
+                $parts = $line -split '  ', 2
+                $actual = (Get-FileHash $parts[1] -Algorithm SHA256).Hash.ToLowerInvariant()
+                if ($actual -ne $parts[0]) { throw "Checksum mismatch ($kind) for $($parts[1])" }
+            }
+            if (!(Get-Command bun -ErrorAction SilentlyContinue)) {
+                throw 'bun is required to verify unpacked Windows SDK'
+            }
+            bun test sdk/network.test.ts sdk/security.test.ts
+            if ($LASTEXITCODE -ne 0) { throw "Unpacked Windows SDK ($kind) bun test failed" }
+            bun -e '
+              import { TandemDirectoryServer } from "./sdk/server.ts";
+              import { mkdtempSync, rmSync } from "node:fs";
+              import { tmpdir } from "node:os";
+              import { join } from "node:path";
+              const dir = mkdtempSync(join(tmpdir(), "tandem-win-dir-"));
+              try {
+                const s = await TandemDirectoryServer.start({ port: 0, host: "127.0.0.1", dataDir: dir });
+                if (!s.directoryUrl.startsWith("http://127.0.0.1:") || s.issuerId.length !== 64) {
+                  throw new Error("invalid directory server state");
+                }
+                await s.close();
+              } finally {
+                rmSync(dir, { recursive: true, force: true });
+              }
+            '
+            if ($LASTEXITCODE -ne 0) { throw "Unpacked Windows SDK ($kind) directory smoke failed" }
+        } finally {
+            Pop-Location
         }
-    } finally {
-        Pop-Location
     }
-    Write-Host "ok: packaged & verified $zipPath (sha256=$zipSha)"
+    Write-Host "ok: packaged & verified $zipPath (sha256=$zipSha) and $tgzPath (sha256=$tgzSha)"
 } finally {
     if ($stage) { Remove-Item -LiteralPath $stage.FullName -Recurse -Force -ErrorAction SilentlyContinue }
     Pop-Location

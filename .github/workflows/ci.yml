@@ -49,7 +49,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: Tandem-SDK-windows-x64
-          path: build/dist/Tandem-SDK-windows-x64.zip*
+          path: build/dist/Tandem-SDK-windows-x64.*
           if-no-files-found: error
           retention-days: 14
   test:
@@ -67,6 +67,11 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
         with:
           bun-version: 1.5.0
+      - uses: actions/cache@v4
+        if: runner.os == 'macOS'
+        with:
+          path: build/libsodium-*.tar.gz
+          key: mobile-sodium-source-${{ hashFiles('scripts/mobile-sodium.sh') }}
       - name: Install libsodium (macOS)
         if: runner.os == 'macOS'
         run: test -f /opt/homebrew/lib/libsodium.a || brew install libsodium
@@ -85,6 +90,9 @@ jobs:
       - name: Package and unpack-verify desktop Embedded SDK
         run: |
           bash scripts/package-sdk.sh desktop
+          if [ "${{ runner.os }}" = "macOS" ]; then
+            bash scripts/package-sdk.sh macos-x64
+          fi
           bash scripts/verify-sdk-package.sh build/dist --run-tests
       - name: Test system resolution and package the Linux client
         if: runner.os == 'Linux'
@@ -120,6 +128,56 @@ jobs:
         with:
           name: Tandem-SDK-macos-arm64
           path: build/dist/Tandem-SDK-macos-arm64.tar.gz*
+          if-no-files-found: error
+          retention-days: 14
+      - uses: actions/upload-artifact@v4
+        if: runner.os == 'macOS'
+        with:
+          name: Tandem-SDK-macos-x86_64
+          path: build/dist/Tandem-SDK-macos-x86_64.tar.gz*
+          if-no-files-found: error
+          retention-days: 14
+
+  linux-arm64:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install pinned Linux ARM64 Blood toolchain
+        run: |
+          curl -fsSL --retry 3 https://github.com/anomalyco/blood/releases/download/v0.0.28/blood-0.0.28-linux-arm64.tar.gz -o "$RUNNER_TEMP/blood.tar.gz"
+          echo "657610f36a2c0b04148a651f2f1308f58ef304e11f2991a4b7e0ad2207db1bce  $RUNNER_TEMP/blood.tar.gz" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/blood"
+          tar -xzf "$RUNNER_TEMP/blood.tar.gz" -C "$RUNNER_TEMP/blood"
+          echo "$RUNNER_TEMP/blood" >> "$GITHUB_PATH"
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        with:
+          bun-version: 1.5.0
+      - name: Install libsodium (Linux ARM64)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libsodium-dev clang
+      - name: Run Blood check, lint, and tests on Linux ARM64
+        run: |
+          sodium_a=$(cc -print-file-name=libsodium.a)
+          test -f "$sodium_a"
+          mkdir -p embedded/native
+          rm -f embedded/native/libsodium.so*
+          install -m 644 "$sodium_a" embedded/native/libsodium.a
+          blood check embedded cli i18n routes web transport
+          blood lint embedded cli i18n routes web transport
+          blood test --release embedded cli i18n routes web transport
+          python3 relay/access.py
+      - name: Package and unpack-verify Linux ARM64 Embedded SDK
+        run: |
+          bash scripts/package-sdk.sh desktop
+          bash scripts/verify-sdk-package.sh build/dist --run-tests
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Tandem-SDK-linux-arm64
+          path: build/dist/Tandem-SDK-linux-arm64.tar.gz*
           if-no-files-found: error
           retention-days: 14
 

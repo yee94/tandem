@@ -2,7 +2,7 @@
 set -euo pipefail
 
 # Package release-ready Tandem Embedded SDK archives with SHA-256 checksums.
-# Usage: scripts/package-sdk.sh [desktop|ios|android|all] [--out-dir <dir>]
+# Usage: scripts/package-sdk.sh [desktop|macos-x64|ios|android|all] [--out-dir <dir>]
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="$(cd -- "$SCRIPT_DIR/.." && pwd)"
@@ -13,7 +13,7 @@ OUT_DIR="$ROOT_DIR/build/dist"
 
 while [ "$#" -gt 0 ]; do
   case "$1" in
-    desktop|ios|android|all) TARGET_KIND="$1"; shift ;;
+    desktop|macos-x64|ios|android|all) TARGET_KIND="$1"; shift ;;
     --out-dir) OUT_DIR="$2"; shift 2 ;;
     *) echo "package-sdk: unknown argument: $1" >&2; exit 2 ;;
   esac
@@ -63,33 +63,25 @@ write_tree_sums() {
 TMP_STAGE="$(mktemp -d "${TMPDIR:-/tmp}/tandem-sdk-stage.XXXXXX")"
 trap 'rm -rf "$TMP_STAGE"' EXIT
 
-package_desktop() {
-  local os arch label lib_name
-  os="$(uname -s)"
-  arch="$(uname -m)"
-  case "${os}-${arch}" in
-    Darwin-arm64)  label="macos-arm64";  lib_name="libtandem_sdk.dylib" ;;
-    Darwin-x86_64) label="macos-x86_64"; lib_name="libtandem_sdk.dylib" ;;
-    Linux-x86_64)  label="linux-x86_64"; lib_name="libtandem_sdk.so" ;;
-    Linux-aarch64|Linux-arm64) label="linux-arm64"; lib_name="libtandem_sdk.so" ;;
-    *) die "unsupported desktop host ${os}-${arch}" ;;
-  esac
-
-  echo "==> Packaging Tandem Desktop SDK (${label})"
-  bash "$ROOT_DIR/sdk/build.sh" --release -o "$ROOT_DIR/build/$lib_name"
+stage_desktop_tree() {
+  local label="$1"
+  local lib_name="$2"
+  local lib_src="$3"
+  local manifest_src="$4"
 
   local pkg_name="Tandem-SDK-${label}"
   local stage="$TMP_STAGE/$pkg_name"
+  rm -rf "$stage"
   mkdir -p "$stage/build" "$stage/embedded" "$stage/sdk" "$stage/bindings/c" "$stage/bindings/swift" "$stage/bindings/rust"
 
-  install -m 755 "$ROOT_DIR/build/$lib_name" "$stage/build/$lib_name"
+  install -m 755 "$lib_src" "$stage/build/$lib_name"
   install -m 644 "$ROOT_DIR/embedded/tandem.h" "$stage/build/tandem.h"
   install -m 644 "$ROOT_DIR/embedded/tandem.h" "$stage/embedded/tandem.h"
-  install -m 644 "$ROOT_DIR/build/tandem-sdk-manifest.json" "$stage/build/tandem-sdk-manifest.json"
+  install -m 644 "$manifest_src" "$stage/build/tandem-sdk-manifest.json"
   install -m 644 "$ROOT_DIR/THIRD_PARTY_NOTICES.txt" "$stage/THIRD_PARTY_NOTICES.txt"
 
-  # Bun SDK entrypoints + directory/relay server + tests
-  for f in native.ts network.ts server.ts browser.ts network.test.ts; do
+  # Bun SDK entrypoints + directory/relay server + full test suite (network + security)
+  for f in native.ts network.ts server.ts browser.ts network.test.ts security.test.ts; do
     install -m 644 "$ROOT_DIR/sdk/$f" "$stage/sdk/$f"
   done
 
@@ -105,6 +97,35 @@ package_desktop() {
   tar -czf "$archive" -C "$TMP_STAGE" "$pkg_name"
   write_archive_sha "$archive"
   echo "ok: packaged $archive (sha256=$(cut -d' ' -f1 "${archive}.sha256"))"
+}
+
+package_desktop() {
+  local os arch label lib_name
+  os="$(uname -s)"
+  arch="$(uname -m)"
+  case "${os}-${arch}" in
+    Darwin-arm64)  label="macos-arm64";  lib_name="libtandem_sdk.dylib" ;;
+    Darwin-x86_64) label="macos-x86_64"; lib_name="libtandem_sdk.dylib" ;;
+    Linux-x86_64)  label="linux-x86_64"; lib_name="libtandem_sdk.so" ;;
+    Linux-aarch64|Linux-arm64) label="linux-arm64"; lib_name="libtandem_sdk.so" ;;
+    *) die "unsupported desktop host ${os}-${arch}" ;;
+  esac
+
+  echo "==> Packaging Tandem Desktop SDK (${label})"
+  bash "$ROOT_DIR/sdk/build.sh" --release -o "$ROOT_DIR/build/$lib_name"
+  stage_desktop_tree "$label" "$lib_name" "$ROOT_DIR/build/$lib_name" "$ROOT_DIR/build/tandem-sdk-manifest.json"
+}
+
+package_macos_x64() {
+  [ "$(uname -s)" = "Darwin" ] || die "macos-x64 SDK packaging requires macOS host"
+  echo "==> Packaging Tandem Desktop SDK (macos-x86_64 cross-build)"
+  local out_dir="$ROOT_DIR/build/sdk/macos-x86_64"
+  mkdir -p "$out_dir"
+  local lib_out="$out_dir/libtandem_sdk.dylib"
+  local manifest_out="$out_dir/tandem-sdk-manifest.json"
+  bash "$ROOT_DIR/sdk/build.sh" --release --target macos-x64 -o "$lib_out" --manifest-out "$manifest_out"
+  install -m 644 "$ROOT_DIR/embedded/tandem.h" "$out_dir/tandem.h"
+  stage_desktop_tree "macos-x86_64" "libtandem_sdk.dylib" "$lib_out" "$manifest_out"
 }
 
 package_ios() {
@@ -182,11 +203,15 @@ package_android() {
 
 case "$TARGET_KIND" in
   desktop) package_desktop ;;
+  macos-x64) package_macos_x64 ;;
   ios) package_ios ;;
   android) package_android ;;
   all)
     package_desktop
     if [ "$(uname -s)" = "Darwin" ]; then
+      if [ "$(uname -m)" = "arm64" ]; then
+        package_macos_x64
+      fi
       package_ios
     fi
     package_android

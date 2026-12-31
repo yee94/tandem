@@ -1,0 +1,201 @@
+name: SDK Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Stable Embedded SDK version (X.Y.Z -> publishes tag sdk/vX.Y.Z without touching desktop latest)
+        required: true
+        type: string
+        default: '0.6.0'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sdk-release-${{ inputs.version }}
+  cancel-in-progress: false
+
+jobs:
+  validate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      version: ${{ steps.check.outputs.version }}
+      tag: ${{ steps.check.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Validate release branch, version format, and immutability
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          IN_VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_REF" != "refs/heads/main" ]]; then
+            echo "SDK Release must be dispatched from refs/heads/main (got $GITHUB_REF)." >&2
+            exit 1
+          fi
+          if [[ ! "$IN_VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo "SDK Release requires a stable SemVer X.Y.Z version (got $IN_VERSION)." >&2
+            exit 1
+          fi
+          tag="sdk/v${IN_VERSION}"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            echo "GitHub Release $tag already exists; refusing to overwrite immutable release." >&2
+            exit 1
+          fi
+          if gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${tag}" >/dev/null 2>&1; then
+            echo "Tag $tag already exists on origin; refusing to reuse." >&2
+            exit 1
+          fi
+          {
+            echo "version=$IN_VERSION"
+            echo "tag=$tag"
+          } >> "$GITHUB_OUTPUT"
+
+  ci:
+    needs: validate
+    uses: ./.github/workflows/ci.yml
+
+  publish-sdk:
+    needs: [validate, ci]
+    runs-on: macos-26
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        with:
+          bun-version: 1.5.0
+      - uses: actions/download-artifact@v4
+        with:
+          name: Tandem-SDK-macos-arm64
+          path: build/sdk-dist
+      - uses: actions/download-artifact@v4
+        with:
+          name: Tandem-SDK-macos-x86_64
+          path: build/sdk-dist
+      - uses: actions/download-artifact@v4
+        with:
+          name: Tandem-SDK-linux-x86_64
+          path: build/sdk-dist
+      - uses: actions/download-artifact@v4
+        with:
+          name: Tandem-SDK-linux-arm64
+          path: build/sdk-dist
+      - uses: actions/download-artifact@v4
+        with:
+          name: Tandem-SDK-windows-x64
+          path: build/sdk-dist
+      - uses: actions/download-artifact@v4
+        with:
+          name: Tandem-SDK-ios-arm64
+          path: build/sdk-dist
+      - uses: actions/download-artifact@v4
+        with:
+          name: Tandem-SDK-android-arm64
+          path: build/sdk-dist
+      - name: Verify all 7-platform SDK archives, generate Tandem-SDK-SHA256SUMS.txt, and run unpacked tests
+        env:
+          SDK_VERSION: ${{ needs.validate.outputs.version }}
+        run: |
+          set -euo pipefail
+          cd build/sdk-dist
+          archives=(
+            Tandem-SDK-macos-arm64.tar.gz
+            Tandem-SDK-macos-x86_64.tar.gz
+            Tandem-SDK-linux-x86_64.tar.gz
+            Tandem-SDK-linux-arm64.tar.gz
+            Tandem-SDK-windows-x64.tar.gz
+            Tandem-SDK-windows-x64.zip
+            Tandem-SDK-ios-arm64.tar.gz
+            Tandem-SDK-android-arm64.tar.gz
+          )
+          for pkg in "${archives[@]}"; do
+            test -s "$pkg"
+            test -s "${pkg}.sha256"
+            tr -d '\r' < "${pkg}.sha256" | shasum -a 256 -c -
+          done
+          shasum -a 256 "${archives[@]}" > Tandem-SDK-SHA256SUMS.txt
+          shasum -a 256 -c Tandem-SDK-SHA256SUMS.txt
+          cd ../..
+          bash scripts/verify-sdk-package.sh build/sdk-dist --run-tests
+
+          # Verify manifest version matches requested SDK release version
+          tmp_check=$(mktemp -d)
+          trap 'rm -rf "$tmp_check"' EXIT
+          tar -xzf build/sdk-dist/Tandem-SDK-macos-arm64.tar.gz -C "$tmp_check"
+          manifest_ver=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["version"])' \
+            "$tmp_check/Tandem-SDK-macos-arm64/build/tandem-sdk-manifest.json")
+          if [[ "$manifest_ver" != "$SDK_VERSION" ]]; then
+            echo "Manifest version ($manifest_ver) does not match requested SDK release version ($SDK_VERSION)." >&2
+            exit 1
+          fi
+      - name: Generate SDK release notes and publish stable GitHub Release (without touching desktop latest)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SDK_VERSION: ${{ needs.validate.outputs.version }}
+          SDK_TAG: ${{ needs.validate.outputs.tag }}
+        run: |
+          set -euo pipefail
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$GITHUB_SHA"
+          python3 - "$GITHUB_REPOSITORY" "$SDK_TAG" "$GITHUB_SHA" > build/sdk-release-notes.md <<'PY'
+          import sys
+          repo, tag, sha = sys.argv[1], sys.argv[2], sys.argv[3]
+          base = f"https://github.com/{repo}/releases/download/{tag}"
+          print(f"""# Tandem Embedded SDK `{tag}`
+
+          Standalone stable release of the VPN-free embedded Tandem SDK (`tandem.network/1`, ABI `1.0`, `--rt-prefix tandem_rt`, capabilities `0x3f`) built from verified commit `{sha}`.
+
+          > Published with `--latest=false` so the standalone Tandem desktop auto-update `/releases/latest` feed is untouched. This workflow does **not** trigger desktop app, TestFlight, mobile app, or container releases.
+
+          ## Release Assets & Internal Paths
+
+          | Platform | Archive | Download URL | Native Library & Entrypoint Inside Archive |
+          | --- | --- | --- | --- |
+          | macOS ARM64 | `Tandem-SDK-macos-arm64.tar.gz` | `{base}/Tandem-SDK-macos-arm64.tar.gz` | `Tandem-SDK-macos-arm64/build/libtandem_sdk.dylib`, `Tandem-SDK-macos-arm64/sdk/network.ts` |
+          | macOS Intel (x86_64) | `Tandem-SDK-macos-x86_64.tar.gz` | `{base}/Tandem-SDK-macos-x86_64.tar.gz` | `Tandem-SDK-macos-x86_64/build/libtandem_sdk.dylib`, `Tandem-SDK-macos-x86_64/sdk/network.ts` |
+          | Linux x86_64 | `Tandem-SDK-linux-x86_64.tar.gz` | `{base}/Tandem-SDK-linux-x86_64.tar.gz` | `Tandem-SDK-linux-x86_64/build/libtandem_sdk.so`, `Tandem-SDK-linux-x86_64/sdk/network.ts` |
+          | Linux ARM64 | `Tandem-SDK-linux-arm64.tar.gz` | `{base}/Tandem-SDK-linux-arm64.tar.gz` | `Tandem-SDK-linux-arm64/build/libtandem_sdk.so`, `Tandem-SDK-linux-arm64/sdk/network.ts` |
+          | Windows x64 (tar.gz) | `Tandem-SDK-windows-x64.tar.gz` | `{base}/Tandem-SDK-windows-x64.tar.gz` | `Tandem-SDK-windows-x64/build/tandem_sdk.dll`, `Tandem-SDK-windows-x64/sdk/network.ts` |
+          | Windows x64 (zip) | `Tandem-SDK-windows-x64.zip` | `{base}/Tandem-SDK-windows-x64.zip` | `Tandem-SDK-windows-x64/build/tandem_sdk.dll`, `Tandem-SDK-windows-x64/sdk/network.ts` |
+          | iOS ARM64 (Device + Sim + XCFramework) | `Tandem-SDK-ios-arm64.tar.gz` | `{base}/Tandem-SDK-ios-arm64.tar.gz` | `Tandem-SDK-ios-arm64/libtandem_sdk.xcframework`, `Tandem-SDK-ios-arm64/ios-sim-arm64/libtandem_sdk.dylib`, `Tandem-SDK-ios-arm64/ios-arm64/libtandem_sdk.dylib` |
+          | Android ARM64 (arm64-v8a) | `Tandem-SDK-android-arm64.tar.gz` | `{base}/Tandem-SDK-android-arm64.tar.gz` | `Tandem-SDK-android-arm64/jniLibs/arm64-v8a/libtandem_sdk.so`, `Tandem-SDK-android-arm64/jniLibs/arm64-v8a/libtandem_jni.so` |
+          | Aggregate Checksums | `Tandem-SDK-SHA256SUMS.txt` | `{base}/Tandem-SDK-SHA256SUMS.txt` | SHA-256 digests for all 8 release archives |
+
+          ## Verification
+
+          - Full cross-platform CI passed (Windows x64, macOS ARM64 & x86_64, Linux x86_64 & ARM64, iOS, Android).
+          - Every desktop archive was unpacked in isolation and verified with `bun test sdk/network.test.ts sdk/security.test.ts` and a live `TandemDirectoryServer` smoke check.
+          - Zero VPN/TUN symbols (`td_tun_*`, `PacketTunnel`, `VpnService`, `BIND_VPN_SERVICE`) verified across all binaries and manifests.
+          """.replace("\n          ", "\n"))
+          PY
+
+          gh release create "$SDK_TAG" \
+            --target "$GITHUB_SHA" \
+            --latest=false \
+            --title "Tandem Embedded SDK ${SDK_TAG}" \
+            --notes-file build/sdk-release-notes.md \
+            build/sdk-dist/Tandem-SDK-macos-arm64.tar.gz \
+            build/sdk-dist/Tandem-SDK-macos-arm64.tar.gz.sha256 \
+            build/sdk-dist/Tandem-SDK-macos-x86_64.tar.gz \
+            build/sdk-dist/Tandem-SDK-macos-x86_64.tar.gz.sha256 \
+            build/sdk-dist/Tandem-SDK-linux-x86_64.tar.gz \
+            build/sdk-dist/Tandem-SDK-linux-x86_64.tar.gz.sha256 \
+            build/sdk-dist/Tandem-SDK-linux-arm64.tar.gz \
+            build/sdk-dist/Tandem-SDK-linux-arm64.tar.gz.sha256 \
+            build/sdk-dist/Tandem-SDK-windows-x64.tar.gz \
+            build/sdk-dist/Tandem-SDK-windows-x64.tar.gz.sha256 \
+            build/sdk-dist/Tandem-SDK-windows-x64.zip \
+            build/sdk-dist/Tandem-SDK-windows-x64.zip.sha256 \
+            build/sdk-dist/Tandem-SDK-ios-arm64.tar.gz \
+            build/sdk-dist/Tandem-SDK-ios-arm64.tar.gz.sha256 \
+            build/sdk-dist/Tandem-SDK-android-arm64.tar.gz \
+            build/sdk-dist/Tandem-SDK-android-arm64.tar.gz.sha256 \
+            build/sdk-dist/Tandem-SDK-SHA256SUMS.txt

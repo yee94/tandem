@@ -1,4 +1,5 @@
 import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeSync } from "node:fs";
+import { networkInterfaces, type NetworkInterfaceInfo } from "node:os";
 import { join } from "node:path";
 import type { Socket, TCPSocketListener } from "bun";
 import {
@@ -159,6 +160,10 @@ export interface NetworkProfile {
   nativeLibPath?: string;
   directListenHost?: string;
   enableDirectListen?: boolean;
+  /** Optional system network interface enumerator override (defaults to os.networkInterfaces). */
+  networkInterfacesProvider?: () => NodeJS.Dict<NetworkInterfaceInfo[]>;
+  /** Optional background interface change poll interval in ms (default 5000; 0 disables background poll). */
+  interfaceWatchIntervalMs?: number;
 }
 
 export interface KeyStore {
@@ -212,6 +217,147 @@ export interface PublishOptions {
   features?: string[];
   ttlMs?: number;
   onlineOnly?: boolean;
+  /** Automatically renew the directory lease before expiry (default true). */
+  autoRenew?: boolean;
+}
+
+// ---------------------------------------------------------------------------
+// System Interface & Address Classification (Zero VPN / Zero System Mutation)
+// ---------------------------------------------------------------------------
+
+const EXCLUDED_IFACE_PREFIX_RE =
+  /^(lo|loopback|utun|tun|tap|ppp|ipsec|wg|wireguard|tailscale|zerotier|nordlynx|mullvad|proton|clash|mihomo|sing-box|feth|gif|stf|awdl|llw|anpi|anri|bridge|vmnet|vmenet|vboxnet|docker|br-|veth|cni|flannel|kube|virbr|podman|wsl|hyper-v|vethernet|npcap|ham|radmin)/i;
+const EXCLUDED_SHORT_IFACE_RE = /^(ts|zt|ap)\d*$/i;
+const PREFERRED_PHYSICAL_IFACE_RE = /^(en|eth|wlan|wl|wi-fi|ethernet|eno|enp|ens|wlp|wlo|bond)/i;
+
+function normalizeHost(raw: string): string {
+  let h = raw.trim().toLowerCase();
+  if (h.startsWith("[") && h.endsWith("]")) h = h.slice(1, -1);
+  const pct = h.indexOf("%");
+  if (pct >= 0) h = h.slice(0, pct);
+  return h;
+}
+
+export function isLoopbackAddress(host: string): boolean {
+  const h = normalizeHost(host);
+  if (!h) return false;
+  if (h === "localhost" || h === "::1" || h === "0:0:0:0:0:0:0:1") return true;
+  if (h.startsWith("127.")) return true;
+  if (h.startsWith("::ffff:127.") || h.startsWith("0:0:0:0:0:ffff:127.")) return true;
+  return false;
+}
+
+export function isUnspecifiedAddress(host: string): boolean {
+  const h = normalizeHost(host);
+  return h === "0.0.0.0" || h === "::" || h === "0:0:0:0:0:0:0:0";
+}
+
+export function isExcludedInterfaceName(name: string): boolean {
+  const trimmed = name.trim();
+  if (!trimmed) return true;
+  return EXCLUDED_IFACE_PREFIX_RE.test(trimmed) || EXCLUDED_SHORT_IFACE_RE.test(trimmed);
+}
+
+function classifyIpv4(addr: string): "rfc1918" | "public" | "excluded" {
+  const parts = addr.split(".");
+  if (parts.length !== 4) return "excluded";
+  const nums = parts.map((p) => (/^\d{1,3}$/.test(p) ? Number(p) : -1));
+  if (nums.some((n) => n < 0 || n > 255)) return "excluded";
+  const [a, b] = nums as [number, number, number, number];
+  if (a === 0 || a === 127 || a >= 224) return "excluded";
+  if (a === 169 && b === 254) return "excluded"; // APIPA link-local
+  if (a === 100 && b >= 64 && b <= 127) return "excluded"; // CGNAT / Tailscale / overlay VPN
+  if (a === 198 && (b === 18 || b === 19)) return "excluded"; // Fake-IP / RFC2544 benchmark
+  if (a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168)) {
+    return "rfc1918";
+  }
+  return "public";
+}
+
+function classifyIpv6(addr: string): "ula" | "global" | "excluded" {
+  const h = normalizeHost(addr);
+  if (!h || !h.includes(":")) return "excluded";
+  if (isLoopbackAddress(h) || isUnspecifiedAddress(h)) return "excluded";
+  if (/^fe[89ab][0-9a-f]:/i.test(h)) return "excluded"; // link-local fe80::/10
+  if (h.startsWith("ff")) return "excluded"; // multicast
+  if (h.includes("::ffff:")) return "excluded"; // IPv4-mapped
+  if (/^2001:0?db8:/i.test(h)) return "excluded"; // documentation
+  if (/^f[cd][0-9a-f]{2}:/i.test(h)) return "ula"; // RFC 4193 private LAN IPv6
+  if (/^[23][0-9a-f]{3}:/i.test(h)) return "global"; // global unicast
+  return "excluded";
+}
+
+function parseEndpointHostPort(addr: string): { host: string; port: number } | null {
+  if (!addr) return null;
+  let host: string;
+  let portStr: string;
+  if (addr.startsWith("[")) {
+    const close = addr.indexOf("]");
+    if (close <= 1 || addr[close + 1] !== ":") return null;
+    host = addr.slice(1, close);
+    portStr = addr.slice(close + 2);
+  } else {
+    const lastColon = addr.lastIndexOf(":");
+    if (lastColon <= 0) return null;
+    host = addr.slice(0, lastColon);
+    if (host.includes(":")) return null; // unbracketed IPv6 invalid
+    portStr = addr.slice(lastColon + 1);
+  }
+  if (!/^\d{1,5}$/.test(portStr)) return null;
+  const port = Number(portStr);
+  if (!Number.isInteger(port) || port <= 0 || port > 65535) return null;
+  return { host, port };
+}
+
+function formatEndpointHostPort(host: string, port: number): string {
+  return host.includes(":") ? `[${host}]:${port}` : `${host}:${port}`;
+}
+
+export function selectDirectBindCandidates(
+  ifaces: NodeJS.Dict<NetworkInterfaceInfo[]> = networkInterfaces(),
+): { lanIpv4: string[]; directIpv6: string[] } {
+  const v4Candidates: Array<{ prio: number; ifName: string; address: string }> = [];
+  const v6Candidates: Array<{ prio: number; ifName: string; address: string }> = [];
+  const seenV4 = new Set<string>();
+  const seenV6 = new Set<string>();
+
+  for (const [ifName, entries] of Object.entries(ifaces)) {
+    if (!entries || isExcludedInterfaceName(ifName)) continue;
+    const physBonus = PREFERRED_PHYSICAL_IFACE_RE.test(ifName) ? 0 : 10;
+    for (const entry of entries) {
+      if (!entry || entry.internal) continue;
+      if (entry.mac && entry.mac.toLowerCase() === "00:00:00:00:00:00") continue;
+      const fam = String(entry.family);
+      if (fam === "IPv4" || fam === "4") {
+        const cls = classifyIpv4(entry.address);
+        if (cls === "excluded" || seenV4.has(entry.address)) continue;
+        seenV4.add(entry.address);
+        v4Candidates.push({
+          prio: physBonus + (cls === "rfc1918" ? 0 : 5),
+          ifName,
+          address: entry.address,
+        });
+      } else if (fam === "IPv6" || fam === "6") {
+        const clean = normalizeHost(entry.address);
+        const cls = classifyIpv6(clean);
+        if (cls === "excluded" || seenV6.has(clean)) continue;
+        seenV6.add(clean);
+        v6Candidates.push({
+          prio: physBonus + (cls === "ula" ? 0 : 5),
+          ifName,
+          address: clean,
+        });
+      }
+    }
+  }
+
+  v4Candidates.sort((a, b) => a.prio - b.prio || a.ifName.localeCompare(b.ifName) || a.address.localeCompare(b.address));
+  v6Candidates.sort((a, b) => a.prio - b.prio || a.ifName.localeCompare(b.ifName) || a.address.localeCompare(b.address));
+
+  return {
+    lanIpv4: v4Candidates.slice(0, 4).map((c) => c.address),
+    directIpv6: v6Candidates.slice(0, 2).map((c) => c.address),
+  };
 }
 
 export function createMemoryKeyStore(): KeyStore {
@@ -349,6 +495,10 @@ class TcpFramedLeg implements FramedLeg {
     new DataView(out.buffer).setUint32(0, frame.byteLength, true);
     out.set(frame, 4);
     this.sock.write(out);
+  }
+
+  isClosedForDial(): boolean {
+    return this.closed;
   }
 
   close(): void {
@@ -779,10 +929,22 @@ export class TandemStream {
 // Published Lease + Embedded TandemNetwork (T1–T6)
 // ---------------------------------------------------------------------------
 
+interface DirectListenerEntry {
+  path: "local" | "lan" | "ipv6";
+  host: string;
+  address: string;
+  listener: TCPSocketListener<TcpLegCtx>;
+}
+
 interface PublishedService {
   offer: Offer;
   handler: StreamHandler;
   withdrawn: boolean;
+  ttlMs: number;
+  autoRenew: boolean;
+  renewTimer?: ReturnType<typeof setTimeout>;
+  updateEndpoints: (endpoints: OfferEndpoint[]) => Promise<void>;
+  stopRenew: () => void;
 }
 
 export class TandemNetwork {
@@ -813,8 +975,11 @@ export class TandemNetwork {
   private lastMonotonicWallMs = Date.now();
   private coordinatorOfflineForTest = false;
 
-  private tcpListener?: TCPSocketListener<TcpLegCtx>;
-  private directListenAddr = "";
+  private readonly directListeners = new Map<string, DirectListenerEntry>();
+  private localListenAddr = "";
+  private lastDirectSignature = "";
+  private membershipExpiryTimer?: ReturnType<typeof setTimeout>;
+  private interfaceWatchTimer?: ReturnType<typeof setInterval>;
   private relayHostWs?: WebSocket;
   private eventWs?: WebSocket;
   private connectedAuthKey = "";
@@ -1012,9 +1177,89 @@ export class TandemNetwork {
     this.coordinatorOfflineForTest = offline;
   }
 
-  notifyNetworkChanged(): void {
+  getDirectEndpoints(): OfferEndpoint[] {
+    const eps: OfferEndpoint[] = [];
+    for (const entry of this.directListeners.values()) {
+      eps.push({ path: entry.path, address: entry.address });
+    }
+    return eps;
+  }
+
+  private buildCurrentOfferEndpoints(): OfferEndpoint[] {
+    const eps = this.getDirectEndpoints();
+    if (this.policy.allowRelay) {
+      eps.push({ path: "relay", address: this.relayUrl });
+    }
+    return eps;
+  }
+
+  private isAuthenticatedActive(): boolean {
+    if (this.closed || this.selfRevoked) return false;
+    if (!this.accountId || !this.networkId || !this.appGrant) return false;
+    if (this.membershipExpiresAt > 0 && Date.now() >= this.membershipExpiresAt) return false;
+    return true;
+  }
+
+  async notifyNetworkChanged(): Promise<void> {
     if (this.closed) return;
     this.lib.networkOp(this.netHandle, { op: "network_changed" });
+    if (!this.isAuthenticatedActive()) return;
+    const changed = this.syncDirectListeners();
+    if (changed) {
+      await this.refreshPublishedEndpoints();
+    }
+  }
+
+  async setAllowRelay(allowed: boolean): Promise<void> {
+    await this.updatePolicy({ allowRelay: allowed });
+  }
+
+  async updatePolicy(patch: Partial<NetworkPolicy>): Promise<void> {
+    if (this.closed) return;
+    const prevRelay = this.policy.allowRelay;
+    if (patch.allowLocal !== undefined) this.policy.allowLocal = patch.allowLocal;
+    if (patch.allowLan !== undefined) this.policy.allowLan = patch.allowLan;
+    if (patch.allowIpv6 !== undefined) this.policy.allowIpv6 = patch.allowIpv6;
+    if (patch.allowUdp !== undefined) this.policy.allowUdp = patch.allowUdp;
+    if (patch.allowRelay !== undefined) this.policy.allowRelay = patch.allowRelay;
+    if (patch.allowOfflineDirect !== undefined) this.policy.allowOfflineDirect = patch.allowOfflineDirect;
+    if (patch.offlineGrantTtlMs !== undefined) this.policy.offlineGrantTtlMs = patch.offlineGrantTtlMs;
+    if (patch.maxParallelProbes !== undefined) this.policy.maxParallelProbes = patch.maxParallelProbes;
+    if (patch.connectTimeoutMs !== undefined) this.policy.connectTimeoutMs = patch.connectTimeoutMs;
+    if (patch.authorizeOpen !== undefined) this.policy.authorizeOpen = patch.authorizeOpen;
+
+    if (!this.isAuthenticatedActive()) return;
+    const directChanged = this.syncDirectListeners();
+    if (!this.policy.allowRelay && prevRelay) {
+      const rws = this.relayHostWs;
+      this.relayHostWs = undefined;
+      if (rws) {
+        try { rws.close(); } catch {}
+      }
+      for (const s of this.activeStreams.values()) {
+        if (s.route.path === "relay") {
+          s.cancel("relay_disabled").catch(() => {});
+        }
+      }
+    } else if (this.policy.allowRelay && !prevRelay) {
+      await this.connectRelayHost();
+    }
+    if (directChanged) {
+      await this.refreshPublishedEndpoints();
+    }
+  }
+
+  private async refreshPublishedEndpoints(): Promise<void> {
+    if (!this.isAuthenticatedActive() || this.published.size === 0) return;
+    const endpoints = this.buildCurrentOfferEndpoints();
+    const updates: Promise<void>[] = [];
+    for (const entry of [...this.published.values()]) {
+      if (entry.withdrawn) continue;
+      updates.push(entry.updateEndpoints(endpoints).catch(() => {}));
+    }
+    if (updates.length > 0) {
+      await Promise.all(updates);
+    }
   }
 
   private async persistSession(): Promise<void> {
@@ -1037,36 +1282,221 @@ export class TandemNetwork {
   }
 
   private async startListeners(): Promise<void> {
-    if (this.profile.enableDirectListen !== false) {
-      const host = this.profile.directListenHost ?? "127.0.0.1";
-      this.tcpListener = Bun.listen<TcpLegCtx>({
-        hostname: host,
-        port: 0,
-        socket: {
-          open: (sock) => {
-            const leg = new TcpFramedLeg();
-            leg.attach(sock);
-            sock.data = { leg };
-            this.handleIncomingLeg(leg, "lan");
-          },
-          data: (sock, data) => {
-            sock.data.leg.feed(new Uint8Array(data.buffer, data.byteOffset, data.byteLength));
-          },
-          close: (sock) => {
-            sock.data.leg.handleClosed("tcp_closed");
-          },
-          error: (sock) => {
-            sock.data.leg.handleClosed("tcp_error");
-          },
-        },
-      });
-      this.directListenAddr = `${host}:${this.tcpListener.port}`;
+    // NEVER open TCP listeners or realtime sockets for unauthenticated/signed-out clients!
+    if (this.isAuthenticatedActive()) {
+      await this.ensureAuthenticatedSessionResources();
+    }
+  }
+
+  private desiredDirectBinds(): Array<{ path: "local" | "lan" | "ipv6"; host: string }> {
+    if (!this.isAuthenticatedActive() || this.profile.enableDirectListen === false) {
+      return [];
+    }
+    const targets: Array<{ path: "local" | "lan" | "ipv6"; host: string }> = [];
+    const seen = new Set<string>();
+    const pushTarget = (path: "local" | "lan" | "ipv6", host: string) => {
+      const k = `${path}|${host}`;
+      if (seen.has(k)) return;
+      seen.add(k);
+      targets.push({ path, host });
+    };
+
+    const explicit = this.profile.directListenHost?.trim();
+    if (explicit) {
+      if (isUnspecifiedAddress(explicit)) {
+        if (this.policy.allowLocal) pushTarget("local", "127.0.0.1");
+        if (this.policy.allowLan || this.policy.allowIpv6) {
+          const { lanIpv4, directIpv6 } = selectDirectBindCandidates(
+            this.profile.networkInterfacesProvider ? this.profile.networkInterfacesProvider() : networkInterfaces(),
+          );
+          if (this.policy.allowLan) {
+            for (const ip of lanIpv4) pushTarget("lan", ip);
+          }
+          if (this.policy.allowIpv6) {
+            for (const ip6 of directIpv6) pushTarget("ipv6", ip6);
+          }
+        }
+      } else if (isLoopbackAddress(explicit)) {
+        // Explicit loopback ONLY binds as `local`, NEVER advertised as `lan`!
+        if (this.policy.allowLocal) pushTarget("local", explicit);
+      } else if (explicit.includes(":")) {
+        if (this.policy.allowLocal) pushTarget("local", "127.0.0.1");
+        if (this.policy.allowIpv6) pushTarget("ipv6", normalizeHost(explicit));
+      } else {
+        if (this.policy.allowLocal) pushTarget("local", "127.0.0.1");
+        if (this.policy.allowLan) pushTarget("lan", explicit);
+      }
+      return targets;
     }
 
-    // Connect authenticated relay-host and event stream ONLY if we already have an active session grant.
-    if (this.accountId && this.networkId && this.appGrant) {
-      await this.ensureAuthenticatedRealtimeConnections();
+    if (this.policy.allowLocal) {
+      pushTarget("local", "127.0.0.1");
     }
+    if (this.policy.allowLan || this.policy.allowIpv6) {
+      const { lanIpv4, directIpv6 } = selectDirectBindCandidates(
+        this.profile.networkInterfacesProvider ? this.profile.networkInterfacesProvider() : networkInterfaces(),
+      );
+      if (this.policy.allowLan) {
+        for (const ip of lanIpv4) pushTarget("lan", ip);
+      }
+      if (this.policy.allowIpv6) {
+        for (const ip6 of directIpv6) pushTarget("ipv6", ip6);
+      }
+    }
+    return targets;
+  }
+
+  private syncDirectListeners(): boolean {
+    const desired = this.desiredDirectBinds();
+    const desiredKeys = new Set(desired.map((d) => `${d.path}|${d.host}`));
+
+    // Stop stale/removed interface listeners immediately
+    for (const [k, entry] of [...this.directListeners.entries()]) {
+      if (!desiredKeys.has(k)) {
+        this.directListeners.delete(k);
+        try { entry.listener.stop(true); } catch {}
+      }
+    }
+
+    // Open listeners on any newly available interfaces (ordinary app TCP sockets only — ZERO VPN/TUN!)
+    for (const target of desired) {
+      const k = `${target.path}|${target.host}`;
+      if (this.directListeners.has(k)) continue;
+      try {
+        const pathKind = target.path;
+        const listener = Bun.listen<TcpLegCtx>({
+          hostname: target.host,
+          port: 0,
+          socket: {
+            open: (sock) => {
+              const leg = new TcpFramedLeg();
+              leg.attach(sock);
+              sock.data = { leg };
+              this.handleIncomingLeg(leg, pathKind);
+            },
+            data: (sock, data) => {
+              sock.data.leg.feed(new Uint8Array(data.buffer, data.byteOffset, data.byteLength));
+            },
+            close: (sock) => {
+              sock.data.leg.handleClosed("tcp_closed");
+            },
+            error: (sock) => {
+              sock.data.leg.handleClosed("tcp_error");
+            },
+          },
+        });
+        const address = formatEndpointHostPort(target.host, listener.port);
+        this.directListeners.set(k, { path: target.path, host: target.host, address, listener });
+      } catch {
+        // Interface may be transient/unavailable during network transition; skip cleanly without crashing
+      }
+    }
+
+    const localEntry = [...this.directListeners.values()].find((e) => e.path === "local");
+    this.localListenAddr = localEntry?.address ?? "";
+
+    const nextSig = [...this.directListeners.values()]
+      .map((e) => `${e.path}=${e.address}`)
+      .sort()
+      .join(";");
+    const changed = nextSig !== this.lastDirectSignature;
+    this.lastDirectSignature = nextSig;
+    return changed;
+  }
+
+  private stopDirectListeners(): void {
+    for (const entry of this.directListeners.values()) {
+      try { entry.listener.stop(true); } catch {}
+    }
+    this.directListeners.clear();
+    this.localListenAddr = "";
+    this.lastDirectSignature = "";
+  }
+
+  private stopTimers(): void {
+    if (this.membershipExpiryTimer) {
+      clearTimeout(this.membershipExpiryTimer);
+      this.membershipExpiryTimer = undefined;
+    }
+    if (this.interfaceWatchTimer) {
+      clearInterval(this.interfaceWatchTimer);
+      this.interfaceWatchTimer = undefined;
+    }
+  }
+
+  private stopAllLeaseRenewTimers(): void {
+    for (const entry of this.published.values()) {
+      entry.stopRenew();
+    }
+  }
+
+  private scheduleMembershipExpiryTimer(): void {
+    if (this.membershipExpiryTimer) {
+      clearTimeout(this.membershipExpiryTimer);
+      this.membershipExpiryTimer = undefined;
+    }
+    if (!this.isAuthenticatedActive() || this.membershipExpiresAt <= 0) return;
+    const remaining = this.membershipExpiresAt - Date.now();
+    if (remaining <= 0) {
+      this.handleMembershipExpired();
+      return;
+    }
+    const delay = Math.min(remaining, 2_147_483_647);
+    this.membershipExpiryTimer = setTimeout(() => {
+      this.membershipExpiryTimer = undefined;
+      if (this.closed) return;
+      if (this.membershipExpiresAt > 0 && Date.now() >= this.membershipExpiresAt) {
+        this.handleMembershipExpired();
+      } else {
+        this.scheduleMembershipExpiryTimer();
+      }
+    }, delay);
+    this.membershipExpiryTimer.unref?.();
+  }
+
+  private startInterfaceWatcher(): void {
+    if (this.interfaceWatchTimer) return;
+    const intervalMs = this.profile.interfaceWatchIntervalMs ?? 5_000;
+    if (intervalMs <= 0 || this.profile.enableDirectListen === false) return;
+    this.interfaceWatchTimer = setInterval(() => {
+      if (!this.isAuthenticatedActive()) return;
+      const desired = this.desiredDirectBinds();
+      const desiredKeys = new Set(desired.map((d) => `${d.path}|${d.host}`));
+      let differs = desiredKeys.size !== this.directListeners.size;
+      if (!differs) {
+        for (const k of desiredKeys) {
+          if (!this.directListeners.has(k)) {
+            differs = true;
+            break;
+          }
+        }
+      }
+      if (differs) {
+        this.notifyNetworkChanged().catch(() => {});
+      }
+    }, intervalMs);
+    this.interfaceWatchTimer.unref?.();
+  }
+
+  private async ensureAuthenticatedSessionResources(): Promise<void> {
+    if (!this.isAuthenticatedActive()) return;
+    this.syncDirectListeners();
+    this.scheduleMembershipExpiryTimer();
+    this.startInterfaceWatcher();
+    await this.ensureAuthenticatedRealtimeConnections();
+  }
+
+  private handleMembershipExpired(): void {
+    this.stopTimers();
+    this.stopAllLeaseRenewTimers();
+    this.stopDirectListeners();
+    this.closeRealtimeConnections();
+    for (const s of this.activeStreams.values()) {
+      s.cancel("expired").catch(() => {});
+    }
+    this.activeStreams.clear();
+    this.appGrant = "";
+    this.persistSession().catch(() => {});
   }
 
   private closeRealtimeConnections(): void {
@@ -1195,7 +1625,14 @@ export class TandemNetwork {
     this.selfRevoked = true;
     this.revokedDevices.add(this.devicePkHex);
     this.appGrant = "";
+    this.stopTimers();
+    this.stopAllLeaseRenewTimers();
+    this.stopDirectListeners();
     this.closeRealtimeConnections();
+    for (const s of this.activeStreams.values()) {
+      s.cancel("revoked").catch(() => {});
+    }
+    this.activeStreams.clear();
     this.persistSession().catch(() => {});
   }
 
@@ -1364,7 +1801,7 @@ export class TandemNetwork {
       const appGrant = String(out.app_grant ?? "");
       this.applyMembership(membership, appGrant);
       await this.persistSession();
-      await this.ensureAuthenticatedRealtimeConnections();
+      await this.ensureAuthenticatedSessionResources();
       return {
         membership,
         networkId: String(out.network_id ?? membership.principal.networkId),
@@ -1393,7 +1830,7 @@ export class TandemNetwork {
       if (state === "active" && out.membership) {
         this.applyMembership(out.membership as Membership, String(out.app_grant ?? ""));
         await this.persistSession();
-        await this.ensureAuthenticatedRealtimeConnections();
+        await this.ensureAuthenticatedSessionResources();
       }
       return {
         state,
@@ -1491,7 +1928,7 @@ export class TandemNetwork {
       if (state === "active" && out.membership) {
         this.applyMembership(out.membership as Membership, appGrant);
         await this.persistSession();
-        await this.ensureAuthenticatedRealtimeConnections();
+        await this.ensureAuthenticatedSessionResources();
       }
       return {
         state,
@@ -1565,7 +2002,7 @@ export class TandemNetwork {
       const appGrant = String(out.app_grant ?? "");
       this.applyMembership(membership, appGrant);
       await this.persistSession();
-      await this.ensureAuthenticatedRealtimeConnections();
+      await this.ensureAuthenticatedSessionResources();
       return { membership, appInstanceGrant: appGrant };
     },
 
@@ -1580,6 +2017,9 @@ export class TandemNetwork {
       if (!out.ok) {
         throw new TandemError((out.error as OpenErrorCode) ?? "denied", `signOut failed: ${String(out.error)}`);
       }
+      this.stopTimers();
+      this.stopAllLeaseRenewTimers();
+      this.stopDirectListeners();
       this.closeRealtimeConnections();
       for (const s of this.activeStreams.values()) {
         await s.cancel("sign_out");
@@ -1689,7 +2129,7 @@ export class TandemNetwork {
     if (claimedAppId === this.appId) {
       this.applyMembership(mem, appInstanceGrant);
       await this.persistSession();
-      await this.ensureAuthenticatedRealtimeConnections();
+      await this.ensureAuthenticatedSessionResources();
     }
     return mem;
   }
@@ -1701,19 +2141,15 @@ export class TandemNetwork {
     handler: StreamHandler,
     options: PublishOptions = {},
   ): Promise<Lease> {
-    if (!this.appGrant || !this.accountId || !this.networkId) {
-      throw new TandemError("denied", "Must sign in before publishing a service");
+    if (!this.isAuthenticatedActive()) {
+      throw new TandemError(this.selfRevoked ? "revoked" : "denied", "Must hold active membership before publishing a service");
     }
+    this.syncDirectListeners();
     const offerId = options.offerId ?? `off-${this.profile.instanceId}-${service}-${Date.now()}`;
-    const ttlMs = options.ttlMs ?? 60_000;
-    const endpoints: OfferEndpoint[] = [];
-    if (this.directListenAddr) {
-      endpoints.push({ path: "local", address: this.directListenAddr });
-      endpoints.push({ path: "lan", address: this.directListenAddr });
-    }
-    if (this.policy.allowRelay) {
-      endpoints.push({ path: "relay", address: this.relayUrl });
-    }
+    const ttlMs = Math.max(100, options.ttlMs ?? 60_000);
+    const autoRenew = options.autoRenew ?? true;
+    let currentEndpoints: OfferEndpoint[] = this.buildCurrentOfferEndpoints();
+    let currentMeta = encodeMetadata(opaqueMetadata);
     let generation = 1;
     let revisionNum = 1;
     const key: OfferKey = {
@@ -1727,7 +2163,7 @@ export class TandemNetwork {
       offerId,
     };
 
-    const buildOffer = (meta: string, expiresAt: number): Offer => ({
+    const buildOffer = (meta: string, expiresAt: number, endpoints: OfferEndpoint[]): Offer => ({
       key,
       major,
       features: options.features ?? [],
@@ -1736,11 +2172,11 @@ export class TandemNetwork {
       revision: String(revisionNum),
       expiresAt,
       opaqueMetadata: meta,
-      endpoints,
+      endpoints: endpoints.map((e) => ({ ...e })),
       onlineOnly: options.onlineOnly ?? false,
     });
 
-    const initialOffer = buildOffer(encodeMetadata(opaqueMetadata), Date.now() + ttlMs);
+    const initialOffer = buildOffer(currentMeta, Date.now() + ttlMs, currentEndpoints);
     const out = await this.postDir({
       op: "publish",
       requestId: `pub-${offerId}-${generation}`,
@@ -1754,9 +2190,98 @@ export class TandemNetwork {
     generation = Number(out.generation ?? 1);
     initialOffer.generation = generation;
     const pubKey = `${service}|${offerId}`;
-    this.published.set(pubKey, { offer: initialOffer, handler, withdrawn: false });
-
     const selfNet = this;
+
+    const entry: PublishedService = {
+      offer: initialOffer,
+      handler,
+      withdrawn: false,
+      ttlMs,
+      autoRenew,
+      renewTimer: undefined,
+      stopRenew() {
+        if (entry.renewTimer) {
+          clearTimeout(entry.renewTimer);
+          entry.renewTimer = undefined;
+        }
+      },
+      async updateEndpoints(nextEndpoints: OfferEndpoint[]) {
+        if (entry.withdrawn || !selfNet.isAuthenticatedActive()) return;
+        currentEndpoints = nextEndpoints.map((e) => ({ ...e }));
+        const prevGen = generation;
+        generation += 1;
+        revisionNum += 1;
+        const nextOffer = buildOffer(currentMeta, Date.now() + ttlMs, currentEndpoints);
+        const res = await selfNet.postDir({
+          op: "publish",
+          requestId: `pub-ep-${offerId}-${generation}-${Date.now()}`,
+          appGrant: selfNet.appGrant,
+          expectedGeneration: prevGen,
+          offer: nextOffer,
+        });
+        if (res.ok) {
+          generation = Number(res.generation ?? generation);
+          nextOffer.generation = generation;
+          entry.offer = nextOffer;
+          scheduleNextRenew();
+        }
+      },
+    };
+    this.published.set(pubKey, entry);
+
+    const renewIntervalMs = Math.max(50, Math.min(Math.floor(ttlMs / 2), ttlMs - 50));
+
+    const scheduleNextRenew = () => {
+      entry.stopRenew();
+      if (!entry.autoRenew || entry.withdrawn || !selfNet.isAuthenticatedActive()) return;
+      entry.renewTimer = setTimeout(async () => {
+        entry.renewTimer = undefined;
+        if (entry.withdrawn || selfNet.closed) return;
+        if (selfNet.membershipExpiresAt > 0 && Date.now() >= selfNet.membershipExpiresAt) {
+          selfNet.handleMembershipExpired();
+          return;
+        }
+        if (!selfNet.isAuthenticatedActive()) return;
+        try {
+          await lease.renew(ttlMs);
+        } catch (err) {
+          if (err instanceof TandemError && err.code === "revoked") {
+            selfNet.handleSelfRevokedLocal();
+            return;
+          }
+          // Self-heal expired/stale lease on directory if still active and not withdrawn
+          if (err instanceof TandemError && (err.code === "stale_offer" || err.code === "denied")) {
+            try {
+              const nextGen = generation + 1;
+              generation = nextGen;
+              revisionNum += 1;
+              currentEndpoints = selfNet.buildCurrentOfferEndpoints();
+              const healOffer = buildOffer(currentMeta, Date.now() + ttlMs, currentEndpoints);
+              const healRes = await selfNet.postDir({
+                op: "publish",
+                requestId: `pub-heal-${offerId}-${generation}-${Date.now()}`,
+                appGrant: selfNet.appGrant,
+                expectedGeneration: 0,
+                offer: healOffer,
+              });
+              if (healRes.ok) {
+                generation = Number(healRes.generation ?? generation);
+                healOffer.generation = generation;
+                entry.offer = healOffer;
+              }
+            } catch {
+              // ignore transient heal error; retry on next tick
+            }
+          }
+          // T3: renewal failure due to transient outage NEVER equates to device revocation!
+          if (!entry.withdrawn && selfNet.isAuthenticatedActive()) {
+            scheduleNextRenew();
+          }
+        }
+      }, renewIntervalMs);
+      entry.renewTimer.unref?.();
+    };
+
     const lease: Lease = {
       get offerKey() {
         return key;
@@ -1771,7 +2296,9 @@ export class TandemNetwork {
         const prevGen = generation;
         generation += 1;
         revisionNum += 1;
-        const nextOffer = buildOffer(encodeMetadata(newMeta), Date.now() + ttlMs);
+        currentMeta = encodeMetadata(newMeta);
+        currentEndpoints = selfNet.buildCurrentOfferEndpoints();
+        const nextOffer = buildOffer(currentMeta, Date.now() + ttlMs, currentEndpoints);
         const res = await selfNet.postDir({
           op: "publish",
           requestId: `pub-${offerId}-${generation}`,
@@ -1780,14 +2307,17 @@ export class TandemNetwork {
           offer: nextOffer,
         });
         if (!res.ok) throw new TandemError((res.error as OpenErrorCode) ?? "stale_offer", `lease.update failed`);
-        const entry = selfNet.published.get(pubKey);
-        if (entry) entry.offer = nextOffer;
+        entry.offer = nextOffer;
+        scheduleNextRenew();
       },
       async renew(newTtlMs = ttlMs) {
+        if (entry.withdrawn || !selfNet.isAuthenticatedActive()) {
+          throw new TandemError(selfNet.selfRevoked ? "revoked" : "cancelled", "Lease is no longer active");
+        }
         const newExpiresAt = Date.now() + newTtlMs;
         const res = await selfNet.postDir({
           op: "renew",
-          requestId: `renew-${offerId}-${Date.now()}`,
+          requestId: `renew-${offerId}-${Date.now()}-${selfNet.makeNonce().slice(0, 8)}`,
           appGrant: selfNet.appGrant,
           deviceId: selfNet.devicePkHex,
           instanceId: selfNet.profile.instanceId,
@@ -1795,13 +2325,13 @@ export class TandemNetwork {
           expectedGeneration: generation,
           newExpiresAt,
         });
-        if (!res.ok) throw new TandemError((res.error as OpenErrorCode) ?? "stale_offer", `lease.renew failed`);
-        const entry = selfNet.published.get(pubKey);
-        if (entry) entry.offer.expiresAt = newExpiresAt;
+        if (!res.ok) throw new TandemError((res.error as OpenErrorCode) ?? "stale_offer", `lease.renew failed: ${String(res.error)}`);
+        entry.offer.expiresAt = newExpiresAt;
+        scheduleNextRenew();
       },
       async withdraw() {
-        const entry = selfNet.published.get(pubKey);
-        if (entry) entry.withdrawn = true;
+        entry.withdrawn = true;
+        entry.stopRenew();
         selfNet.published.delete(pubKey);
         if (selfNet.closed) return;
         try {
@@ -1819,6 +2349,8 @@ export class TandemNetwork {
         }
       },
     };
+
+    scheduleNextRenew();
     return lease;
   }
 
@@ -1922,18 +2454,90 @@ export class TandemNetwork {
     };
   }
 
+  private sanitizeOfferEndpoints(offer: Offer): Offer | null {
+    const rawEndpoints = Array.isArray(offer.endpoints) ? offer.endpoints : [];
+    if (rawEndpoints.length === 0) {
+      return { ...offer, endpoints: [] };
+    }
+    const valid: OfferEndpoint[] = [];
+    for (const ep of rawEndpoints) {
+      if (ep.path === "relay") {
+        valid.push(ep);
+        continue;
+      }
+      if (ep.path === "local") {
+        if (offer.key.deviceId !== this.devicePkHex) continue;
+        if (!ep.address) {
+          if (this.localListenAddr) valid.push({ path: "local", address: this.localListenAddr });
+          continue;
+        }
+        const hp = parseEndpointHostPort(ep.address);
+        if (hp && isLoopbackAddress(hp.host)) {
+          valid.push(ep);
+        }
+        continue;
+      }
+      // lan / ipv6 / udp: NEVER accept loopback or unspecified address!
+      const hp = parseEndpointHostPort(ep.address);
+      if (!hp) continue;
+      if (isLoopbackAddress(hp.host) || isUnspecifiedAddress(hp.host)) continue;
+      valid.push(ep);
+    }
+    if (valid.length === 0) return null;
+    return { ...offer, endpoints: valid };
+  }
+
+  private recordPathObservation(
+    offerKey: OfferKey,
+    path: RoutePath,
+    endpoint: string,
+    params: { latencyMs: number; failureRateMilli: number; stable: boolean; recentSuccess: boolean },
+  ): void {
+    if (this.closed) return;
+    try {
+      this.lib.networkOp(this.netHandle, {
+        op: "observe_path",
+        observation: {
+          offerCanonical: canonicalOfferKey(offerKey),
+          path,
+          endpoint,
+          networkGen: 0,
+          observedAt: Date.now(),
+          latencyMs: params.latencyMs,
+          failureRateMilli: params.failureRateMilli,
+          loadMilli: 0,
+          stable: params.stable,
+          recentSuccess: params.recentSuccess,
+        },
+      });
+    } catch {
+      // ignore during shutdown
+    }
+  }
+
   select(
     eligibleOffers: readonly Offer[],
     options: { preferLocal?: boolean; preferDirect?: boolean; affinity?: string } = {},
   ): Route[] {
     if (this.closed) throw new TandemError("cancelled", "Network is closed");
-    const filtered = eligibleOffers.filter((o) => !this.revokedDevices.has(o.key.deviceId));
+    const filtered: Offer[] = [];
+    for (const o of eligibleOffers) {
+      if (this.revokedDevices.has(o.key.deviceId)) continue;
+      const sanitized = this.sanitizeOfferEndpoints(o);
+      if (sanitized) filtered.push(sanitized);
+    }
     const res = this.lib.networkOp(this.netHandle, {
       op: "select",
       eligible: filtered,
       preferLocal: options.preferLocal ?? true,
       preferDirect: options.preferDirect ?? true,
       affinity: options.affinity ?? "",
+      overridePolicy: true,
+      allowLocal: this.policy.allowLocal,
+      allowLan: this.policy.allowLan,
+      allowIpv6: this.policy.allowIpv6,
+      allowUdp: this.policy.allowUdp,
+      allowRelay: this.policy.allowRelay,
       nowMs: Date.now(),
     });
     if (!res.ok) {
@@ -1953,7 +2557,10 @@ export class TandemNetwork {
     return routes;
   }
 
-  private async dialLeg(route: Route, sessionId: string): Promise<FramedLeg> {
+  private async dialLeg(route: Route, sessionId: string, signal?: AbortSignal): Promise<FramedLeg> {
+    if (signal?.aborted) {
+      throw new TandemError("cancelled", "Dial cancelled before connect");
+    }
     if (route.path === "relay") {
       if (this.coordinatorOfflineForTest) {
         throw new TandemError("transportFailedBeforeDispatch", "Relay unavailable while coordinator is offline");
@@ -1968,17 +2575,24 @@ export class TandemNetwork {
         let settled = false;
         const ws = new WebSocket(relayEndpoint);
         ws.binaryType = "arraybuffer";
+        const cleanup = () => {
+          clearTimeout(timer);
+          signal?.removeEventListener("abort", onAbort);
+        };
         const fail = (err: TandemError) => {
           if (settled) return;
           settled = true;
-          clearTimeout(timer);
+          cleanup();
           try { ws.close(); } catch {}
           reject(err);
         };
+        const onAbort = () => fail(new TandemError("cancelled", "Relay dial cancelled"));
+        signal?.addEventListener("abort", onAbort, { once: true });
         const timer = setTimeout(() => {
           fail(new TandemError("transportFailedBeforeDispatch", "Relay match timeout"));
         }, this.policy.connectTimeoutMs);
         ws.addEventListener("open", () => {
+          if (settled) return;
           try {
             ws.send(authFrame);
           } catch {
@@ -1993,7 +2607,7 @@ export class TandemNetwork {
               : new Uint8Array(ev.data as ArrayBufferLike);
           if (bytes.byteLength === 1 && bytes[0] === 49) {
             settled = true;
-            clearTimeout(timer);
+            cleanup();
             ws.removeEventListener("message", onMsg);
             resolve(new WsFramedLeg(ws));
           }
@@ -2015,42 +2629,104 @@ export class TandemNetwork {
     }
 
     // Direct TCP (local / lan / ipv6): ordinary app socket, ZERO VPN / ZERO TUN!
-    const addr = route.endpoint;
-    const lastColon = addr.lastIndexOf(":");
-    if (lastColon <= 0) {
+    const addr =
+      route.endpoint ||
+      (route.path === "local" && route.offerKey.deviceId === this.devicePkHex ? this.localListenAddr : "");
+    const hp = parseEndpointHostPort(addr);
+    if (!hp) {
       throw new TandemError("transportFailedBeforeDispatch", "Invalid direct endpoint");
     }
-    const hostname = addr.slice(0, lastColon).replace(/^\[|\]$/g, "");
-    const port = Number(addr.slice(lastColon + 1));
+    if (route.path === "local") {
+      if (route.offerKey.deviceId !== this.devicePkHex || !isLoopbackAddress(hp.host)) {
+        throw new TandemError("denied", "Local path restricted to loopback on self device");
+      }
+    } else if (isLoopbackAddress(hp.host) || isUnspecifiedAddress(hp.host)) {
+      throw new TandemError("denied", "Refusing loopback or unspecified address on non-local path");
+    }
+
     const leg = new TcpFramedLeg();
-    try {
-      const sock = await Bun.connect<TcpLegCtx>({
-        hostname,
-        port,
+    return await new Promise<FramedLeg>((resolve, reject) => {
+      let settled = false;
+      let connectedSock: Socket<TcpLegCtx> | null = null;
+      const cleanup = () => {
+        clearTimeout(timer);
+        signal?.removeEventListener("abort", onAbort);
+      };
+      const fail = (err: TandemError) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        try { connectedSock?.end(); } catch {}
+        leg.close();
+        reject(err);
+      };
+      const onAbort = () => fail(new TandemError("cancelled", "Direct TCP connect cancelled"));
+      signal?.addEventListener("abort", onAbort, { once: true });
+      const timer = setTimeout(() => {
+        fail(new TandemError("transportFailedBeforeDispatch", "Direct TCP connect timeout"));
+      }, this.policy.connectTimeoutMs);
+
+      Bun.connect<TcpLegCtx>({
+        hostname: hp.host,
+        port: hp.port,
         data: { leg },
         socket: {
           open(s) {
+            connectedSock = s;
+            if (settled) {
+              try { s.end(); } catch {}
+              return;
+            }
+            settled = true;
+            cleanup();
             s.data.leg.attach(s);
+            resolve(leg);
           },
           data(s, data) {
             s.data.leg.feed(new Uint8Array(data.buffer, data.byteOffset, data.byteLength));
           },
           close(s) {
+            if (!settled) {
+              fail(new TandemError("transportFailedBeforeDispatch", "Direct TCP closed before open"));
+              return;
+            }
             s.data.leg.handleClosed("tcp_closed");
           },
           error(s) {
+            if (!settled) {
+              fail(new TandemError("transportFailedBeforeDispatch", "Direct TCP connect error"));
+              return;
+            }
             s.data.leg.handleClosed("tcp_error");
           },
+          connectError(_s, err) {
+            fail(new TandemError("transportFailedBeforeDispatch", `Direct dial failed: ${err?.message ?? "connect_error"}`));
+          },
         },
-      });
-      leg.attach(sock);
-      return leg;
-    } catch (err) {
-      throw new TandemError(
-        "transportFailedBeforeDispatch",
-        `Direct dial failed: ${err instanceof Error ? err.message : String(err)}`,
-      );
-    }
+      })
+        .then((sock) => {
+          connectedSock = sock;
+          if (settled) {
+            // If we already timed out or aborted, close the late socket immediately!
+            if (leg.isClosedForDial?.() ?? false) {
+              try { sock.end(); } catch {}
+            }
+            return;
+          }
+          settled = true;
+          cleanup();
+          leg.attach(sock);
+          resolve(leg);
+        })
+        .catch((err) => {
+          fail(
+            new TandemError(
+              "transportFailedBeforeDispatch",
+              `Direct dial failed: ${err instanceof Error ? err.message : String(err)}`,
+            ),
+          );
+        });
+    });
   }
 
   async open(
@@ -2094,7 +2770,20 @@ export class TandemNetwork {
     const startMs = Date.now();
     const openId = `open-${Date.now()}-${Math.random().toString(16).slice(2, 10)}`;
     const streamId = `str-${openId}`;
-    const leg = await this.dialLeg(route, openId);
+    let leg: FramedLeg;
+    try {
+      leg = await this.dialLeg(route, openId, signal);
+    } catch (err) {
+      if (err instanceof TandemError && err.code === "transportFailedBeforeDispatch") {
+        this.recordPathObservation(route.offerKey, route.path, route.endpoint, {
+          latencyMs: Math.max(1, Date.now() - startMs),
+          failureRateMilli: 1000,
+          stable: false,
+          recentSuccess: false,
+        });
+      }
+      throw err;
+    }
 
     const eph = this.lib.cryptoOp({ op: "ephemeral" });
     if (!eph.ok) {
@@ -2130,36 +2819,49 @@ export class TandemNetwork {
       }),
     );
 
-    const reply = await new Promise<Record<string, unknown>>((resolve, reject) => {
-      const timer = setTimeout(() => {
-        leg.close();
-        reject(new TandemError("transportFailedBeforeDispatch", "Handshake ready timeout"));
-      }, this.policy.connectTimeoutMs);
-      const onAbort = () => {
-        clearTimeout(timer);
-        leg.close();
-        reject(new TandemError("cancelled", "Open cancelled"));
-      };
-      signal?.addEventListener("abort", onAbort, { once: true });
-      leg.setHandlers(
-        (frame) => {
+    let reply: Record<string, unknown>;
+    try {
+      reply = await new Promise<Record<string, unknown>>((resolve, reject) => {
+        const timer = setTimeout(() => {
+          leg.close();
+          reject(new TandemError("transportFailedBeforeDispatch", "Handshake ready timeout"));
+        }, this.policy.connectTimeoutMs);
+        const onAbort = () => {
           clearTimeout(timer);
-          signal?.removeEventListener("abort", onAbort);
-          try {
-            resolve(JSON.parse(td.decode(frame)) as Record<string, unknown>);
-          } catch {
-            leg.close();
-            reject(new TandemError("transportFailedBeforeDispatch", "Malformed handshake reply"));
-          }
-        },
-        (reason) => {
-          clearTimeout(timer);
-          signal?.removeEventListener("abort", onAbort);
-          reject(new TandemError("transportFailedBeforeDispatch", `Closed before ready: ${reason}`));
-        },
-      );
-      leg.send(hello);
-    });
+          leg.close();
+          reject(new TandemError("cancelled", "Open cancelled"));
+        };
+        signal?.addEventListener("abort", onAbort, { once: true });
+        leg.setHandlers(
+          (frame) => {
+            clearTimeout(timer);
+            signal?.removeEventListener("abort", onAbort);
+            try {
+              resolve(JSON.parse(td.decode(frame)) as Record<string, unknown>);
+            } catch {
+              leg.close();
+              reject(new TandemError("transportFailedBeforeDispatch", "Malformed handshake reply"));
+            }
+          },
+          (reason) => {
+            clearTimeout(timer);
+            signal?.removeEventListener("abort", onAbort);
+            reject(new TandemError("transportFailedBeforeDispatch", `Closed before ready: ${reason}`));
+          },
+        );
+        leg.send(hello);
+      });
+    } catch (err) {
+      if (err instanceof TandemError && err.code === "transportFailedBeforeDispatch") {
+        this.recordPathObservation(route.offerKey, route.path, route.endpoint, {
+          latencyMs: Math.max(1, Date.now() - startMs),
+          failureRateMilli: 1000,
+          stable: false,
+          recentSuccess: false,
+        });
+      }
+      throw err;
+    }
 
     if (!reply.ok) {
       leg.close();
@@ -2202,11 +2904,27 @@ export class TandemNetwork {
       instanceId: route.offerKey.instanceId,
     };
 
+    const resolveEndpointForPath = (targetPath: RoutePath): string => {
+      if (targetPath === "relay") return this.relayUrl;
+      if (targetPath === route.path && route.endpoint) return route.endpoint;
+      const cached = this.cachedOffersByService
+        .get(route.offerKey.service)
+        ?.find((o) => canonicalOfferKey(o.key) === canonical);
+      const sanitized = cached ? this.sanitizeOfferEndpoints(cached) : null;
+      const match = sanitized?.endpoints.find((ep) => ep.path === targetPath);
+      if (match?.address) return match.address;
+      if (targetPath === "local" && route.offerKey.deviceId === this.devicePkHex && this.localListenAddr) {
+        return this.localListenAddr;
+      }
+      throw new TandemError("unavailable", `No valid endpoint available for path '${targetPath}'`);
+    };
+
     const rebindFn = async (newPath: RoutePath): Promise<FramedLeg> => {
+      const targetEndpoint = resolveEndpointForPath(newPath);
       const rebindRoute: Route = {
         ...route,
         path: newPath,
-        endpoint: newPath === "relay" ? this.relayUrl : route.endpoint,
+        endpoint: targetEndpoint,
       };
       const newOpenId = `rebind-${Date.now()}-${Math.random().toString(16).slice(2, 8)}`;
       const newLeg = await this.dialLeg(rebindRoute, newOpenId);
@@ -2277,6 +2995,12 @@ export class TandemNetwork {
     this.activeStreams.set(streamId, stream);
 
     const handshakeMs = Math.max(0, Date.now() - startMs);
+    this.recordPathObservation(route.offerKey, route.path, route.endpoint, {
+      latencyMs: handshakeMs,
+      failureRateMilli: 0,
+      stable: true,
+      recentSuccess: true,
+    });
     this.recordObserve({
       kind: "ready",
       streamId,
@@ -2287,6 +3011,129 @@ export class TandemNetwork {
       reason: "ready",
     });
     return stream;
+  }
+
+  /**
+   * T4 Bounded Multi-Path Open: probes candidate routes in priority order with bounded parallelism
+   * (`maxParallelProbes`, staggered Happy Eyeballs), zero business payload before `ready`, automatic
+   * pre-dispatch failover on `transportFailedBeforeDispatch`, and immediate stop on `denied`/`revoked`/`cancelled`.
+   */
+  async openRoutes(
+    routes: readonly Route[],
+    purpose: string,
+    callerGrant: string,
+    signal?: AbortSignal,
+  ): Promise<TandemStream> {
+    if (this.closed) throw new TandemError("cancelled", "Network is closed");
+    if (signal?.aborted) throw new TandemError("cancelled", "Call cancelled before open");
+    if (routes.length === 0) throw new TandemError("unavailable", "No candidate routes provided");
+    if (routes.length === 1 || this.policy.maxParallelProbes <= 1) {
+      let lastErr: unknown;
+      for (const route of routes) {
+        try {
+          return await this.open(route, purpose, callerGrant, signal);
+        } catch (err) {
+          lastErr = err;
+          if (err instanceof TandemError && err.code === "transportFailedBeforeDispatch") {
+            continue;
+          }
+          throw err;
+        }
+      }
+      throw lastErr instanceof Error ? lastErr : new TandemError("unavailable", "All candidate routes failed");
+    }
+
+    const maxParallel = Math.max(1, Math.min(this.policy.maxParallelProbes, routes.length));
+    const staggerMs = Math.min(250, Math.max(40, Math.floor(this.policy.connectTimeoutMs / 3)));
+
+    return await new Promise<TandemStream>((resolve, reject) => {
+      let settled = false;
+      let nextIdx = 0;
+      let inFlight = 0;
+      let lastErr: unknown = new TandemError("unavailable", "All candidate routes failed");
+      const controllers = new Set<AbortController>();
+      let staggerTimer: ReturnType<typeof setTimeout> | undefined;
+
+      const cleanupAll = (winnerAc?: AbortController) => {
+        if (staggerTimer) {
+          clearTimeout(staggerTimer);
+          staggerTimer = undefined;
+        }
+        signal?.removeEventListener("abort", onOuterAbort);
+        for (const ac of controllers) {
+          if (ac !== winnerAc) {
+            try { ac.abort(); } catch {}
+          }
+        }
+        controllers.clear();
+      };
+
+      const finishReject = (err: unknown) => {
+        if (settled) return;
+        settled = true;
+        cleanupAll();
+        reject(err instanceof Error ? err : new TandemError("unavailable", String(err)));
+      };
+
+      const onOuterAbort = () => finishReject(new TandemError("cancelled", "Call cancelled during open"));
+      signal?.addEventListener("abort", onOuterAbort, { once: true });
+
+      const scheduleStagger = () => {
+        if (staggerTimer) {
+          clearTimeout(staggerTimer);
+          staggerTimer = undefined;
+        }
+        if (settled || nextIdx >= routes.length || inFlight >= maxParallel) return;
+        staggerTimer = setTimeout(() => {
+          staggerTimer = undefined;
+          if (!settled && nextIdx < routes.length && inFlight < maxParallel) {
+            launchNext();
+          }
+        }, staggerMs);
+      };
+
+      const launchNext = () => {
+        if (settled || nextIdx >= routes.length || inFlight >= maxParallel) return;
+        const route = routes[nextIdx++]!;
+        const ac = new AbortController();
+        controllers.add(ac);
+        inFlight += 1;
+        scheduleStagger();
+
+        this.open(route, purpose, callerGrant, ac.signal).then(
+          (stream) => {
+            inFlight -= 1;
+            controllers.delete(ac);
+            if (settled) {
+              stream.close().catch(() => {});
+              return;
+            }
+            settled = true;
+            cleanupAll(ac);
+            resolve(stream);
+          },
+          (err) => {
+            inFlight -= 1;
+            controllers.delete(ac);
+            if (settled) return;
+            const isPreDispatch = err instanceof TandemError && err.code === "transportFailedBeforeDispatch";
+            if (!isPreDispatch) {
+              // T4: denied / revoked / cancelled / stale_offer / unsupported MUST stop immediately!
+              finishReject(err);
+              return;
+            }
+            lastErr = err;
+            if (nextIdx < routes.length) {
+              launchNext();
+            } else if (inFlight === 0) {
+              finishReject(lastErr);
+            }
+          },
+        );
+      };
+
+      launchNext();
+    });
   }
 
   private handleIncomingLeg(leg: FramedLeg, incomingPath: RoutePath): void {
@@ -2329,8 +3176,18 @@ export class TandemNetwork {
         }
 
         // Strict target-side verification (runs on ALL paths including local!)
-        if (this.revokedDevices.has(msg.caller.deviceId) || this.revokedDevices.has(this.devicePkHex)) {
+        if (this.revokedDevices.has(msg.caller.deviceId) || this.revokedDevices.has(this.devicePkHex) || this.selfRevoked) {
           return rejectOpen("revoked", "device_revoked");
+        }
+        if (this.membershipExpiresAt > 0 && Date.now() >= this.membershipExpiresAt) {
+          this.handleMembershipExpired();
+          return rejectOpen("denied", "membership_expired");
+        }
+        if (!this.isAuthenticatedActive()) {
+          return rejectOpen("denied", "target_not_authenticated");
+        }
+        if (incomingPath === "relay" && !this.policy.allowRelay) {
+          return rejectOpen("denied", "relay_disabled");
         }
         if (
           msg.caller.issuerId !== this.profile.issuerId ||
@@ -2576,13 +3433,15 @@ export class TandemNetwork {
   async close(): Promise<void> {
     if (this.closed) return;
     this.closed = true;
+    this.stopTimers();
+    this.stopAllLeaseRenewTimers();
     for (const s of this.activeStreams.values()) {
       await s.close();
     }
     this.activeStreams.clear();
     this.published.clear();
     this.watchSubscribers.clear();
-    try { this.tcpListener?.stop(true); } catch {}
+    this.stopDirectListeners();
     this.closeRealtimeConnections();
     this.lib.networkClose(this.netHandle);
   }
@@ -2750,42 +3609,28 @@ export function createYuriNetworkAdapter(
         }),
       );
 
-      let lastErr: unknown;
-      for (const route of routes) {
-        try {
-          const stream = await network.open(route, purpose, network.currentAppGrant, request.signal);
-          try {
-            await stream.write(reqPayload);
-            await stream.shutdownWrite();
-            const respRaw = await readStreamAll(stream);
-            const parsed = JSON.parse(td.decode(respRaw)) as {
-              status: number;
-              statusText?: string;
-              headers?: Array<[string, string]>;
-              bodyBase64?: string;
-            };
-            const respBody = parsed.bodyBase64 ? Buffer.from(parsed.bodyBase64, "base64") : new Uint8Array(0);
-            await stream.close();
-            return new Response(respBody, {
-              status: parsed.status,
-              statusText: parsed.statusText,
-              headers: parsed.headers,
-            });
-          } catch (err) {
-            await stream.close();
-            throw err;
-          }
-        } catch (err) {
-          lastErr = err;
-          // Per T4: ONLY transportFailedBeforeDispatch may re-select within the same eligible set!
-          // denied / revoked / cancelled / delivery_unknown MUST stop immediately!
-          if (err instanceof TandemError && err.code === "transportFailedBeforeDispatch") {
-            continue;
-          }
-          throw err;
-        }
+      const stream = await network.openRoutes(routes, purpose, network.currentAppGrant, request.signal);
+      try {
+        await stream.write(reqPayload);
+        await stream.shutdownWrite();
+        const respRaw = await readStreamAll(stream);
+        const parsed = JSON.parse(td.decode(respRaw)) as {
+          status: number;
+          statusText?: string;
+          headers?: Array<[string, string]>;
+          bodyBase64?: string;
+        };
+        const respBody = parsed.bodyBase64 ? Buffer.from(parsed.bodyBase64, "base64") : new Uint8Array(0);
+        await stream.close();
+        return new Response(respBody, {
+          status: parsed.status,
+          statusText: parsed.statusText,
+          headers: parsed.headers,
+        });
+      } catch (err) {
+        await stream.close();
+        throw err;
       }
-      throw lastErr instanceof Error ? lastErr : new TandemError("unavailable", "All candidate routes failed");
     },
   };
 }

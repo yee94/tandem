@@ -24,7 +24,7 @@ Package {
             "crypto_aead_xchacha20poly1305_ietf_decrypt"
         ]
         macos: Link { libs: ["sodium"], lib_dirs: ["native"] }
-        linux: Link { libs: ["sodium"] }
+        linux: Link { libs: ["sodium"], lib_dirs: ["native"] }
         windows: Link { libs: ["libsodium"], lib_dirs: ["native"] }
     }
 }
