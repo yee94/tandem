@@ -1,0 +1,76 @@
+namespace tandem_mobile_core
+
+test "endpoint parsing handles ipv4, hostname, ipv6 and rejects invalid ports" {
+    assert parse_endpoint("127.0.0.1:8082") == .Some(("127.0.0.1", "8082"))
+    assert parse_endpoint("relay.example.org") == .Some(("relay.example.org", "8082"))
+    assert parse_endpoint("[2001:db8::1]:9443") == .Some(("2001:db8::1", "9443"))
+    assert parse_endpoint("[2001:db8::1]") == .Some(("2001:db8::1", "8082"))
+    assert parse_endpoint("2001:db8::1") == .Some(("2001:db8::1", "8082"))
+    assert parse_endpoint("bad:65536").is_none()
+    assert parse_endpoint("bad:0").is_none()
+    assert parse_endpoint("-bad.host:80").is_none()
+    assert parse_endpoint("").is_none()
+}
+
+test "target host validation accepts ipv4, hostname, ipv6 and rejects malformed inputs" {
+    assert valid_target_host("192.0.2.10")
+    assert valid_target_host("api.internal.example")
+    assert valid_target_host("2001:db8::1")
+    assert !valid_target_host("")
+    assert !valid_target_host(".bad.host")
+    assert !valid_target_host("bad..host")
+    assert !valid_target_host("BAD.HOST")
+    assert !valid_target_host("-bad")
+}
+
+test "hex and device name validation enforce lowercase hex and RFC-safe labels" {
+    assert decode_lower_hex_exact("00ff10ab", 4) == .Some([0u8, 255u8, 16u8, 171u8])
+    assert decode_lower_hex_exact("00FF10AB", 4).is_none()
+    assert decode_lower_hex_exact("00ff", 4).is_none()
+    assert valid_name("lab-1", true)
+    assert !valid_name("Lab-1", true)
+    assert valid_name("Alice-MBP", false)
+    assert !valid_name("-bad", false)
+    assert !valid_name("bad-", false)
+}
+
+test "ip checksum round-trips cleanly" {
+    let hdr = Vec.filled<u8>(20, 0)
+    hdr[0] = 0x45
+    hdr[3] = 40
+    hdr[8] = 64
+    hdr[9] = 6
+    hdr[12] = 198
+    hdr[13] = 18
+    hdr[15] = 2
+    hdr[16] = 198
+    hdr[17] = 18
+    hdr[18] = 1
+    hdr[19] = 1
+    let sum = ip_checksum(hdr, 0)
+    hdr[10] = ((sum >> 8) & 255).to_u8()
+    hdr[11] = (sum & 255).to_u8()
+    assert ip_checksum(hdr, 0) == 0
+}
+
+test "tcp sequence wrap-around arithmetic handles 32-bit boundary" {
+    let base: u32 = 0xfffffff0
+    let next = u32_add(base, 32)
+    assert next == 16
+    assert u32_sub(next, base) == 32
+    assert seq_diff(next, base) == 32
+    assert seq_diff(base, next) == -32
+}
+
+test "tun route parsing accepts 7-column loopback and 8-column remote alias rows" {
+    let routes = Vec.new<TunRoute>()
+    parse_route_line(mut routes, "bob.tandem\t198.18.1.1\tbob\t0\tunknown\tpeer-a\tmachine")
+    parse_route_line(mut routes, "app.tandem\t198.18.1.2\tbob\t3430\tunknown\tpeer-a\talias")
+    parse_route_line(mut routes, "us.tandem\t198.18.1.3\tbob\t3430\tunknown\tpeer-a\talias\t192.0.2.10")
+    parse_route_line(mut routes, "bad.tandem\t198.18.1.4\tbob\t0\tunknown\tpeer-a\tmachine\t192.0.2.10")
+    parse_route_line(mut routes, "oob.tandem\t10.0.0.1\tbob\t80\tunknown\tpeer-a\talias")
+    assert routes.len() == 3
+    assert routes[0].port == 0 && routes[0].host.is_empty()
+    assert routes[1].port == 3430 && routes[1].host.is_empty()
+    assert routes[2].port == 3430 && routes[2].host == "192.0.2.10"
+}

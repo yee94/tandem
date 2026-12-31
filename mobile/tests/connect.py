@@ -23,7 +23,7 @@ build = root / 'build'
 
 
 def screen_cli():
-    for name in ('cli', 'i18n', 'routes', 'lab/record', 'transport', 'desktop', 'web', 'updater'):
+    for name in ('cli', 'embedded', 'i18n', 'routes', 'lab/record', 'transport', 'desktop', 'web', 'updater', 'mobile/core'):
         shutil.copytree(root/name, base/name, ignore=shutil.ignore_patterns('*.a', 'build'))
     for name in ('workspace.blood', 'package.lock'):
         shutil.copy(root/name, base/name)
@@ -98,9 +98,13 @@ def read(s, n):
 with contextlib.ExitStack() as stack:
     base = Path(stack.enter_context(tempfile.TemporaryDirectory()))
     host = screen_cli() if sys.platform == 'darwin' else build/'tandem'
+    blood = shutil.which('blood') or str(Path.home()/'.blood/bin/blood')
+    core_lib = base/'libtandem_mobile_core.a'
+    sp.check_call([blood, 'build', 'tandem_mobile_core', '--emit', 'staticlib', '--rt-prefix', 'td_mob_rt', '--release', '-o', core_lib], cwd=root)
     flags = sp.check_output(['pkg-config', '--cflags', '--libs', 'libsodium']).decode().split()
     sp.check_call(['cc', '-shared', '-fPIC', '-Wall', '-Wextra', '-Werror', '-pthread',
-                   root/'mobile/tests/connect_fault.c', root/'mobile/native/td_tun.c', root/'mobile/native/td_lease.c', *flags, '-o', base/'connect.so'])
+                   '-I', root/'mobile/native',
+                   root/'mobile/tests/connect_fault.c', core_lib, *flags, '-o', base/'connect.so'])
     lib = c.CDLL(str(base/'connect.so'))
     lib.td_connect.argtypes = [c.c_char_p, c.c_char_p, c.c_int, c.c_int64]
     lib.td_refresh.argtypes = [c.c_char_p, c.c_int64]

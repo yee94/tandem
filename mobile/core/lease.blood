@@ -1,0 +1,82 @@
+namespace tandem_mobile_core
+
+// Recheck only the exact directory already verified by the foreground trust ledger.
+// A changed directory requires a full trust-chain check by the app.
+pub fn lease_step(config: [u8], digest: [u8], mut packet: [u8], reply: Option<[u8]>) -> i32 needs { Sodium, Sys } {
+    if packet.len < 2048 || digest.len != 64 || Sodium.init() < 0 { return 0 }
+    let head_len: u64 = 0
+    while head_len < config.len && config[head_len] != 10 { head_len += 1 }
+    if head_len == 0 || head_len >= 1024 { return 0 }
+    let .Ok(head_str) = try std.text.from_utf8_slice(config[0..head_len]) else { return 0 }
+    let f = head_str.split("\t")
+    if f.len() != 8 { return 0 }
+    let .Some(pin) = decode_lower_hex_exact(f[1], 32) else { return 0 }
+    let .Some(seed) = decode_lower_hex_exact(f[6], 32) else { return 0 }
+    defer Sodium.clear(mut seed)
+    let pk = Vec.filled<u8>(32, 0)
+    let sk = Vec.filled<u8>(64, 0)
+    defer Sodium.clear(mut sk)
+    if Sodium.derive(mut pk, mut sk, seed) != 0 { return 0 }
+
+    match reply {
+        .None => {
+            let nonce = Vec.filled<u8>(32, 0)
+            Sodium.random(mut nonce)
+            let nonce_hex = std.enc.hex_str(nonce)
+            let unix_ns = Sys.unix_sec() * 1_000_000_000
+            let body = "TQ1|${f[1]}|${f[5]}|inbox:${f[2]}|-|$nonce_hex|$unix_ns"
+            if body.len() == 0 || body.len() + 129 + 48 > 1024 { return 0 }
+            let sig = Vec.filled<u8>(64, 0)
+            let sig_len: u64 = 0
+            if Sodium.sign(mut sig, mut sig_len, std.bytes.of_str(body), sk) != 0 || sig_len != 64 { return 0 }
+            let signed = "$body|${std.enc.hex_str(sig)}"
+            let signed_bytes = std.bytes.of_str(signed)
+            let .Some(sealed) = seal_to_ed_pk(pin, signed_bytes) else { return 0 }
+            if signed_bytes.len() + 1 > 1024 || sealed.len() > 1024 { return 0 }
+            for i in 0..signed_bytes.len() { packet[i] = signed_bytes[i] }
+            packet[signed_bytes.len()] = 0
+            for i in 0..sealed.len() { packet[1024 + i] = sealed[i] }
+            sealed.len().to_i32()
+        }
+        .Some(rep) => {
+            if rep.len < 100 || rep.len > 4194304 { return 0 }
+            let nul: u64 = 1024
+            for i in 0..1024u64 {
+                if packet[i] == 0 { nul = i; break }
+            }
+            if nul == 1024 { return 0 }
+            let cleaned = std.bytes.Bytes.with_capacity(rep.len)
+            for b in rep {
+                if b == 10 || b == 13 { continue }
+                cleaned.push_byte(b)
+            }
+            let .Ok(hex_text) = try cleaned.to_str() else { return 0 }
+            let cipher = std.enc.hex_decode_vec(hex_text) ?? []
+            if cipher.len() <= 48 { return 0 }
+            let .Some(plain) = unseal_with_ed_sk(sk, cipher) else { return 0 }
+            for b in plain { if b == 0 { return 0 } }
+            let first_bar: u64 = plain.len()
+            for i in 0..plain.len() {
+                if plain[i] == 124 { first_bar = i; break }
+            }
+            if first_bar >= plain.len() { return 0 }
+            let acct_bytes = std.bytes.of_str(f[2])
+            if first_bar != acct_bytes.len() || !std.bytes.eq(plain[0..first_bar], acct_bytes) { return 0 }
+            let second_bar: u64 = plain.len()
+            for i in (first_bar + 1)..plain.len() {
+                if plain[i] == 124 { second_bar = i; break }
+            }
+            if second_bar >= plain.len() || plain.len() - (second_bar + 1) != 128 { return 0 }
+            let .Ok(sig_str) = try std.text.from_utf8_slice(plain[(second_bar + 1)..plain.len()]) else { return 0 }
+            let .Some(sig) = decode_lower_hex_exact(sig_str, 64) else { return 0 }
+            let verify_buf = std.bytes.Bytes.with_capacity(4 + second_bar + 1 + nul)
+            verify_buf.push_str("TA1|")
+            verify_buf.push_bytes(plain[0..(second_bar + 1)])
+            verify_buf.push_bytes(packet[0..nul])
+            if Sodium.verify(sig, verify_buf.view_of(), pin) != 0 { return 0 }
+            let .Some(hash) = blake2b_32(plain[(first_bar + 1)..second_bar]) else { return 0 }
+            let hash_hex = std.bytes.of_str(std.enc.hex_str(hash))
+            if std.bytes.eq(hash_hex, digest) { 1 } else { 0 }
+        }
+    }
+}

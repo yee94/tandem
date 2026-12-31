@@ -6,7 +6,7 @@ static ssize_t test_send(int, const void *, size_t, int);
 static int test_connect(int, const struct sockaddr *, socklen_t);
 #define connect test_connect
 #define send test_send
-#include "../native/td_connect.c"
+#include "../native/td_abi.c"
 #undef send
 #undef connect
 

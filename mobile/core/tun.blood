@@ -1,0 +1,581 @@
+namespace tandem_mobile_core
+
+// Single-threaded IPv4 TCP adapter for iOS PacketTunnelProvider and Android VpnService.
+priv const TCP_FIN: u8 = 1
+priv const TCP_SYN: u8 = 2
+priv const TCP_RST: u8 = 4
+priv const TCP_PUSH: u8 = 8
+priv const TCP_ACK: u8 = 16
+
+priv const TUN_LIMIT: u64 = 128
+priv const TUN_WINDOW: u64 = 32768
+priv const TUN_MSS: u64 = 1200
+priv const TUN_RTO: i64 = 300
+
+priv fn u32_add(a: u32, b: u32) -> u32 {
+    ((a.to_u64() + b.to_u64()) & 0xFFFF_FFFF).to_u32()
+}
+
+priv fn u32_sub(a: u32, b: u32) -> u32 {
+    ((a.to_u64() + 0x1_0000_0000 - b.to_u64()) & 0xFFFF_FFFF).to_u32()
+}
+
+priv fn seq_diff(a: u32, b: u32) -> i64 {
+    let d = u32_sub(a, b).to_u64()
+    if d >= 0x8000_0000 { d.to_i64() - 0x1_0000_0000 } else { d.to_i64() }
+}
+
+priv fn be16(p: [u8], at: u64) -> u16 {
+    ((p[at].to_u16() << 8) | p[at + 1].to_u16())
+}
+
+priv fn be32(p: [u8], at: u64) -> u32 {
+    (be16(p, at).to_u32() << 16) | be16(p, at + 2).to_u32()
+}
+
+priv fn put_be16(mut p: [u8], at: u64, n: u16) {
+    p[at] = ((n >> 8) & 255).to_u8()
+    p[at + 1] = (n & 255).to_u8()
+}
+
+priv fn put_be32(mut p: [u8], at: u64, n: u32) {
+    put_be16(mut p, at, ((n >> 16) & 65535).to_u16())
+    put_be16(mut p, at + 2, (n & 65535).to_u16())
+}
+
+pub fn ip_checksum(p: [u8], init: u64) -> u16 {
+    let sum = init
+    let i: u64 = 0
+    while i + 1 < p.len {
+        sum += (p[i].to_u64() << 8) | p[i + 1].to_u64()
+        i += 2
+    }
+    if i < p.len { sum += p[i].to_u64() << 8 }
+    while (sum >> 16) != 0 {
+        sum = (sum & 65535) + (sum >> 16)
+    }
+    ((sum ^ 65535) & 65535).to_u16()
+}
+
+@derive(Copy, Eq)
+priv struct Tuple {
+    client: u32 = 0
+    server: u32 = 0
+    src: u16 = 0
+    dst: u16 = 0
+}
+
+priv fn pseudo_sum(k: Tuple, len: u64) -> u64 {
+    (k.client.to_u64() >> 16) + (k.client.to_u64() & 65535)
+        + (k.server.to_u64() >> 16) + (k.server.to_u64() & 65535) + 6 + len
+}
+
+priv fn build_packet(mut p: [u8], k: Tuple, seq: u32, ack: u32, flags: u8, window: u16, data: [u8]) -> u64 {
+    let head: u64 = if (flags & TCP_SYN) != 0 { 44 } else { 40 }
+    for i in 0..head { p[i] = 0 }
+    p[0] = 0x45
+    put_be16(mut p, 2, (head + data.len).to_u16())
+    p[6] = 0x40
+    p[8] = 64
+    p[9] = 6
+    put_be32(mut p, 12, k.server)
+    put_be32(mut p, 16, k.client)
+    put_be16(mut p, 10, ip_checksum(p[0..20], 0))
+    put_be16(mut p, 20, k.dst)
+    put_be16(mut p, 22, k.src)
+    put_be32(mut p, 24, seq)
+    put_be32(mut p, 28, ack)
+    p[32] = ((head - 20) << 2).to_u8()
+    p[33] = flags
+    put_be16(mut p, 34, window)
+    if (flags & TCP_SYN) != 0 {
+        p[40] = 2
+        p[41] = 4
+        put_be16(mut p, 42, TUN_MSS.to_u16())
+    }
+    for i in 0..data.len { p[head + i] = data[i] }
+    let tcp_len = head + data.len - 20
+    put_be16(mut p, 36, ip_checksum(p[20..(head + data.len)], pseudo_sum(k, tcp_len)))
+    head + data.len
+}
+
+pub struct TunRoute {
+    pub ip: u32
+    pub port: i32
+    pub card: str
+    pub host: str
+}
+
+priv struct Flow {
+    key: Tuple
+    target_port: i32
+    target_card: str
+    target_host: str
+    fd: i32
+    mss: u64
+    window: u64 = 0
+    pending_ack: bool = false
+    next: u32
+    base: u32
+    established: bool = false
+    client_fin: bool = false
+    shutdown_sent: bool = false
+    eof: bool = false
+    fin_sent: bool = false
+    fin_acked: bool = false
+    last: i64
+    timer: i64 = 0
+    probe: i64 = 0
+    retries: i32 = 0
+    up: Vec<u8> = []
+    down: Vec<u8> = []
+    sent: u64 = 0
+}
+
+pub struct TunState {
+    config: Vec<u8> = []
+    header_len: u64 = 0
+    routes: Vec<TunRoute> = []
+    expires: i64 = 0
+    slots: Vec<Option<Flow>> = []
+    cursor: u64 = 0
+    resets: Vec<Vec<u8>> = []
+}
+
+priv fn new_tun_state() -> TunState {
+    let slots = Vec.with_capacity<Option<Flow>>(TUN_LIMIT)
+    for _ in 0..TUN_LIMIT { slots.push(.None) }
+    TunState { slots: move slots }
+}
+
+pub fn tun_new() -> u64 {
+    let .Ok(h) = std.hot.try_box_new_shared(new_tun_state()) else { return 0 }
+    h
+}
+
+priv fn push_reset(mut t: TunState, k: Tuple, seq: u32, ack: u32, flags: u8) {
+    if t.resets.len() >= TUN_LIMIT { return }
+    let pkt = Vec.filled<u8>(40, 0)
+    let _ = build_packet(mut pkt, k, seq, ack, TCP_RST | flags, 0, [])
+    t.resets.push(move pkt)
+}
+
+priv fn drop_flow(mut t: TunState, idx: u64, abortive: bool) needs { Sys } {
+    let slot = std.mem.replace(mut t.slots[idx], .None)
+    if move slot is .Some(f) {
+        if abortive {
+            let extra = f.sent + (if f.fin_sent { 1u64 } else { 0u64 }) + (if !f.established && f.timer != 0 { 1u64 } else { 0u64 })
+            push_reset(mut t, f.key, u32_add(f.base, extra.to_u32()), f.next, TCP_ACK)
+        }
+        Sys.close(f.fd)
+    }
+}
+
+priv fn lookup_route(routes: [TunRoute], ip: u32) -> Option<TunRoute> {
+    for r in routes {
+        if r.ip == ip { return .Some(r.clone()) }
+    }
+    .None
+}
+
+priv fn parse_ipv4_u32(s: str) -> Option<u32> {
+    let parts = s.split(".")
+    if parts.len() != 4 { return .None }
+    let out: u32 = 0
+    for part in parts {
+        if part.is_empty() || part.len() > 3 { return .None }
+        for i in 0..part.len() {
+            let b = part.byte(i)
+            if b < 48 || b > 57 { return .None }
+        }
+        let v = std.num.parse_u64(part) ?? 256
+        if v > 255 { return .None }
+        out = (out << 8) | v.to_u32()
+    }
+    .Some(out)
+}
+
+priv fn parse_route_line(mut routes: Vec<TunRoute>, line: str) {
+    let col = line.split("\t")
+    if col.len() != 7 && col.len() != 8 { return }
+    let host = if col.len() == 8 { col[7].clone() } else { "" }
+    if col.len() == 8 && host.is_empty() { return }
+    if col[0].is_empty() || col[2].is_empty() || col[5].is_empty() { return }
+    let .Some(ip) = parse_ipv4_u32(col[1]) else { return }
+    if ip < 0xc6120010u32 || ip >= 0xc6120010u32 + 65500u32 || lookup_route(routes, ip).is_some() { return }
+    let port: i32 = 0
+    if col[6] == "alias" {
+        if col[3].is_empty() || col[3].len() > 5 { return }
+        for i in 0..col[3].len() {
+            let b = col[3].byte(i)
+            if b < 48 || b > 57 { return }
+        }
+        let p = std.num.parse_u64(col[3]) ?? 0
+        if p == 0 || p > 65535 { return }
+        port = p.to_i32()
+    } else if col[6] != "machine" || !host.is_empty() {
+        return
+    }
+    routes.push(TunRoute { ip, port, card: col[5].clone(), host })
+}
+
+pub fn tun_config_state(mut t: TunState, config: Option<[u8]>, routes_bytes: Option<[u8]>, expires: i64) needs { Sodium, Sys } {
+    let header_len: u64 = 0
+    let same_header = false
+    if config is .Some(cfg) {
+        header_len = first_line_len(cfg)
+        if header_len > 0 && t.expires > Sys.unix_sec() && t.header_len == header_len && t.config.len() >= header_len {
+            same_header = std.bytes.eq(t.config[0..header_len], cfg[0..header_len])
+        }
+    }
+    let invalidate = !same_header
+    if !t.config.is_empty() { Sodium.clear(mut t.config) }
+    t.config = []
+    t.header_len = 0
+    t.routes = []
+    t.expires = expires
+    if header_len > 0 && expires > Sys.unix_sec() {
+        if config is .Some(cfg) && routes_bytes is .Some(rt) {
+            t.config = cfg.to_vec()
+            t.header_len = header_len
+            if (try std.text.from_utf8_slice(rt)) is .Ok(text) {
+                for raw in text.lines() {
+                    let line = raw.strip_suffix("\r") ?? raw.clone()
+                    if !line.is_empty() { parse_route_line(mut t.routes, line) }
+                }
+            }
+        }
+    }
+    for i in 0..TUN_LIMIT {
+        let should_drop = match t.slots[i] {
+            .None => false
+            .Some(f) => match lookup_route(t.routes, f.key.server) {
+                .None => true
+                .Some(r) => invalidate || r.port != f.target_port || r.card != f.target_card || r.host != f.target_host
+            }
+        }
+        if should_drop { drop_flow(mut t, i, true) }
+    }
+}
+
+pub fn tun_config(handle: u64, config: Option<[u8]>, routes: Option<[u8]>, expires: i64) needs { Sodium, Sys } {
+    if handle == 0 { return }
+    let _ = std.hot.try_with_box_mut(handle, |mut t: TunState| {
+        tun_config_state(mut t, config, routes, expires)
+    })
+}
+
+pub fn tun_free(handle: u64) needs { Sodium, Sys } {
+    if handle == 0 { return }
+    if std.hot.try_box_into_inner<TunState>(handle) is .Some(t) {
+        tun_config_state(mut t, .None, .None, 0)
+    }
+}
+
+priv fn open_flow(mut t: TunState, slot: u64, key: Tuple, seq: u32, mss: u64) -> bool needs { Sodium, Sys } {
+    if slot >= TUN_LIMIT || t.expires <= Sys.unix_sec() { return false }
+    let .Some(r) = lookup_route(t.routes, key.server) else { return false }
+    let target_port = if r.port != 0 { r.port } else { key.dst.to_i32() }
+    let fd = Sys.dial_peer(t.config, std.bytes.of_str(r.card), std.bytes.of_str(r.host), target_port, t.expires)
+    if fd < 0 { return false }
+    if Sys.set_nonblock(fd) != 0 {
+        Sys.close(fd)
+        return false
+    }
+    let _ = Sodium.init()
+    let base = random_u32()
+    t.slots[slot] = .Some(Flow {
+        key
+        target_port: r.port
+        target_card: r.card
+        target_host: r.host
+        fd
+        mss
+        next: u32_add(seq, 1)
+        base
+        last: Sys.monotonic_ms()
+    })
+    true
+}
+
+priv fn acknowledge(mut f: Flow, ack: u32, now: i64) {
+    let n = u32_sub(ack, f.base).to_u64()
+    if n == 0 { return }
+    f.base = ack
+    f.retries = 0
+    f.timer = now + TUN_RTO
+    if !f.established {
+        f.established = true
+        return
+    }
+    let acked = n
+    if acked > f.sent {
+        f.fin_acked = true
+        f.fin_sent = false
+        acked -= 1
+    }
+    f.sent -= acked
+    if acked >= f.down.len() {
+        f.down.clear()
+    } else if acked > 0 {
+        let rest = f.down[acked..f.down.len()].to_vec()
+        f.down = move rest
+    }
+}
+
+pub fn tun_input_state(mut t: TunState, p: [u8]) needs { Sodium, Sys } {
+    if p.len < 40 || (p[0] >> 4) != 4 || p[9] != 6 || (be16(p, 6) & 0x3fff) != 0 { return }
+    let ip_len = ((p[0] & 15).to_u64()) * 4
+    let total = be16(p, 2).to_u64()
+    if ip_len < 20 || total > p.len || total < ip_len + 20 || ip_checksum(p[0..ip_len], 0) != 0 { return }
+    let tcp = p[ip_len..total]
+    let head = ((tcp[12] >> 4).to_u64()) * 4
+    if head < 20 || total - ip_len < head { return }
+    let data_len = total - ip_len - head
+    let flags = tcp[13]
+    let k = Tuple { client: be32(p, 12), server: be32(p, 16), src: be16(tcp, 0), dst: be16(tcp, 2) }
+    if k.dst == 0 || k.src == 0 || ip_checksum(tcp, pseudo_sum(k, total - ip_len)) != 0 { return }
+    let seq = be32(tcp, 4)
+    let ack = be32(tcp, 8)
+    let empty: u64 = TUN_LIMIT
+    let found: u64 = TUN_LIMIT
+    for i in 0..TUN_LIMIT {
+        match t.slots[i] {
+            .None => { empty = i }
+            .Some(s) => { if s.key == k { found = i; break } }
+        }
+    }
+    if (flags & TCP_RST) != 0 {
+        if found < TUN_LIMIT {
+            let match_seq = match t.slots[found] {
+                .Some(f) => seq == f.next
+                .None => false
+            }
+            if match_seq { drop_flow(mut t, found, false) }
+        }
+        return
+    }
+    if found == TUN_LIMIT {
+        if (k.server >> 16) != 0xc612 { return }
+        if (flags & (TCP_SYN | TCP_ACK | TCP_FIN)) == TCP_SYN {
+            let mss: u64 = 536
+            let j: u64 = 20
+            while j < head && tcp[j] != 0 {
+                if tcp[j] == 1 { j += 1; continue }
+                if j + 1 >= head || tcp[j + 1] < 2 || j + tcp[j + 1].to_u64() > head { return }
+                if tcp[j] == 2 && tcp[j + 1] == 4 {
+                    let parsed = be16(tcp, j + 2).to_u64()
+                    if parsed == 0 { return }
+                    mss = if parsed > TUN_MSS { TUN_MSS } else { parsed }
+                }
+                j += tcp[j + 1].to_u64()
+            }
+            if open_flow(mut t, empty, k, seq, mss) { return }
+        }
+        if (flags & TCP_ACK) != 0 {
+            push_reset(mut t, k, ack, 0, 0)
+        } else {
+            let inc = data_len + (if (flags & TCP_SYN) != 0 { 1u64 } else { 0u64 }) + (if (flags & TCP_FIN) != 0 { 1u64 } else { 0u64 })
+            push_reset(mut t, k, 0, u32_add(seq, inc.to_u32()), TCP_ACK)
+        }
+        return
+    }
+    if t.expires <= Sys.unix_sec() {
+        drop_flow(mut t, found, true)
+        return
+    }
+    let now = Sys.monotonic_ms()
+    let slot = std.mem.replace(mut t.slots[found], .None)
+    if move slot is .Some(f) {
+        if (flags & TCP_SYN) != 0 {
+            if !f.established && u32_add(seq, 1) == f.next && f.timer != 0 { f.timer = now }
+            else { f.pending_ack = true }
+            t.slots[found] = .Some(move f)
+            return
+        }
+        if (flags & TCP_ACK) == 0 {
+            t.slots[found] = .Some(move f)
+            return
+        }
+        if !f.established && (f.timer == 0 || ack != u32_add(f.base, 1) || seq != f.next) {
+            t.slots[found] = .Some(move f)
+            return
+        }
+        let offset = seq_diff(seq, f.next)
+        let outstanding = f.sent + (if f.fin_sent { 1u64 } else { 0u64 }) + (if !f.established { 1u64 } else { 0u64 })
+        if offset > 0 || offset < -(data_len.to_i64()) || u32_sub(ack, f.base).to_u64() > outstanding {
+            f.pending_ack = true
+            t.slots[found] = .Some(move f)
+            return
+        }
+        f.last = now
+        acknowledge(mut f, ack, now)
+        f.window = be16(tcp, 14).to_u64()
+        if data_len > 0 || (flags & TCP_FIN) != 0 { f.pending_ack = true }
+        if !f.client_fin {
+            let skip = (-offset).to_u64()
+            let avail = data_len - skip
+            let room = TUN_WINDOW - f.up.len()
+            let take = if avail > room { room } else { avail }
+            for bi in 0..take { f.up.push(tcp[head + skip + bi]) }
+            f.next = u32_add(f.next, take.to_u32())
+            if (flags & TCP_FIN) != 0 && take == avail {
+                f.client_fin = true
+                f.next = u32_add(f.next, 1)
+            }
+        }
+        t.slots[found] = .Some(move f)
+    }
+}
+
+pub fn tun_input(handle: u64, packet: [u8]) needs { Sodium, Sys } {
+    if handle == 0 || packet.len == 0 { return }
+    let _ = std.hot.try_with_box_mut(handle, |mut t: TunState| {
+        tun_input_state(mut t, packet)
+    })
+}
+
+priv fn pump_flow(mut f: Flow) -> bool needs { Sys } {
+    if !f.up.is_empty() {
+        let n = Sys.send(f.fd, f.up)
+        if n == -2 { return false }
+        if n > 0 {
+            let sent = n.to_u64()
+            if sent >= f.up.len() { f.up.clear() }
+            else {
+                let rest = f.up[sent..f.up.len()].to_vec()
+                f.up = move rest
+            }
+            f.pending_ack = true
+        }
+    }
+    if f.client_fin && f.up.is_empty() && !f.shutdown_sent {
+        if Sys.shutdown(f.fd, SHUT_WR) < 0 { return false }
+        f.shutdown_sent = true
+    }
+    if !f.eof && f.down.len() < TUN_WINDOW {
+        let room = TUN_WINDOW - f.down.len()
+        let buf = Vec.filled<u8>(room, 0)
+        let n = Sys.recv(f.fd, mut buf)
+        if n == -2 { return false }
+        if n == 0 { f.eof = true }
+        else if n > 0 {
+            for i in 0..n.to_u64() { f.down.push(buf[i]) }
+        }
+    }
+    true
+}
+
+priv fn output_flow(mut f: Flow, mut p: [u8], now: i64) -> i32 {
+    let cap = p.len
+    let flags: u8 = TCP_ACK
+    let off = f.sent
+    let n: u64 = 0
+    let inflight = f.sent + (if f.fin_sent { 1u64 } else { 0u64 })
+    let retry = (!f.established || inflight > 0) && now >= f.timer
+    let seq = u32_add(f.base, inflight.to_u32())
+    if !f.established {
+        if !retry || cap < 44 { return 0 }
+        flags = flags | TCP_SYN
+    } else if retry {
+        off = 0
+        seq = f.base
+        n = f.sent
+        if n == 0 { flags = flags | TCP_FIN }
+    } else if f.window > inflight && !f.fin_sent && !f.fin_acked {
+        n = f.down.len() - off
+        let avail = f.window - inflight
+        if n > avail { n = avail }
+        if n == 0 && f.eof && off == f.down.len() { flags = flags | TCP_FIN }
+    } else if f.window == 0 && inflight == 0 && !f.fin_acked && (!f.down.is_empty() || f.eof) && now >= f.probe {
+        seq = u32_sub(seq, 1) // force a window update if the reopening ACK was lost
+        f.probe = now + 1000
+        f.pending_ack = true
+    }
+    if n > 0 && cap == 40 { return 0 }
+    if n > f.mss { n = f.mss }
+    if n > cap - 40 { n = cap - 40 }
+    if n > 0 { flags = flags | TCP_PUSH }
+    if flags == TCP_ACK && !f.pending_ack { return 0 }
+    if retry {
+        if f.retries >= 10 { return -1 }
+        let shift = if f.retries < 4 { f.retries } else { 4 }
+        f.timer = now + (TUN_RTO.to_u64() << shift.to_u64()).to_i64()
+        f.retries += 1
+    } else if n > 0 || (flags & TCP_FIN) != 0 {
+        if inflight == 0 { f.timer = now + TUN_RTO }
+        f.sent += n
+        if (flags & TCP_FIN) != 0 { f.fin_sent = true }
+    }
+    f.pending_ack = false
+    let slice = if n > 0 { f.down[off..(off + n)] } else { [] }
+    build_packet(mut p, f.key, seq, f.next, flags, (TUN_WINDOW - f.up.len()).to_u16(), slice).to_i32()
+}
+
+priv fn flow_stale(t: TunState, f: Flow, now: i64) -> bool needs { Sys } {
+    if t.expires <= Sys.unix_sec() { return true }
+    let limit: i64 = if !f.established { 30000 } else if f.client_fin || f.fin_acked { 120000 } else { 1800000 }
+    now - f.last > limit
+}
+
+pub fn tun_read_state(mut t: TunState, mut out: [u8]) -> i32 needs { Sys } {
+    if out.len < 40 { return 0 }
+    let now = Sys.monotonic_ms()
+    let step: u64 = 0
+    while step < TUN_LIMIT && t.resets.is_empty() {
+        step += 1
+        let i = t.cursor
+        t.cursor = (i + 1) % TUN_LIMIT
+        let slot = std.mem.replace(mut t.slots[i], .None)
+        if move slot is .Some(f) {
+            if flow_stale(t, f, now) || (f.established && !pump_flow(mut f)) {
+                t.slots[i] = .Some(move f)
+                drop_flow(mut t, i, true)
+                break
+            }
+            let n = output_flow(mut f, mut out, now)
+            if n < 0 {
+                t.slots[i] = .Some(move f)
+                drop_flow(mut t, i, true)
+                break
+            }
+            let done = f.fin_acked && f.shutdown_sent
+            t.slots[i] = .Some(move f)
+            if done { drop_flow(mut t, i, false) }
+            if n > 0 { return n }
+        }
+    }
+    if t.resets.is_empty() { return 0 }
+    let .Ok(pkt) = try t.resets.pop() else { return 0 }
+    for i in 0..40u64 { out[i] = pkt[i] }
+    40
+}
+
+pub fn tun_read(handle: u64, mut out: [u8]) -> i32 needs { Sys } {
+    if handle == 0 || out.len < 40 { return 0 }
+    match move std.hot.try_box_claim<TunState>(handle) {
+        .Claimed(t) => {
+            let n = tun_read_state(mut t, mut out)
+            std.hot.box_put(handle, move t)
+            n
+        }
+        _ => 0
+    }
+}
+
+pub fn tun_count(handle: u64) -> i32 needs { Sys } {
+    if handle == 0 { return 0 }
+    std.hot.try_with_box_mut(handle, |mut t: TunState| {
+        let count: i32 = 0
+        let now = Sys.monotonic_ms()
+        for i in 0..TUN_LIMIT {
+            let is_stale = match t.slots[i] {
+                .None => continue
+                .Some(f) => flow_stale(t, f, now)
+            }
+            if is_stale { drop_flow(mut t, i, true) }
+            else { count += 1 }
+        }
+        count
+    }) ?? 0
+}

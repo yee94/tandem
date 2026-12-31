@@ -1,0 +1,80 @@
+namespace tandem_mobile_core
+
+// C ABI exports bridged by the thin OS/thread shim in mobile/native/td_abi.c.
+
+@export("td_core_registry_new")
+pub fn td_core_registry_new() -> u64 {
+    new_registry()
+}
+
+@export("td_core_lease")
+pub fn td_core_lease(config: [u8], digest: [u8], mut packet: [u8], reply: [u8], has_reply: i32) -> i32 {
+    provide { Sodium, Sys } {
+        let opt: Option<[u8]> = if has_reply != 0 { .Some(reply) } else { .None }
+        lease_step(config, digest, mut packet, opt)
+    }
+}
+
+@export("td_core_connect_target")
+pub fn td_core_connect_target(registry: u64, config: [u8], peer: [u8], host: [u8], port: i32, expires: i64) -> i32 {
+    provide { Sodium, Sys } {
+        connect_target(registry, config, peer, host, port, expires)
+    }
+}
+
+@export("td_core_refresh")
+pub fn td_core_refresh(registry: u64, config: [u8], has_config: i32, expires: i64) {
+    provide { Sodium, Sys } {
+        let opt: Option<[u8]> = if has_config != 0 { .Some(config) } else { .None }
+        refresh_links(registry, opt, expires)
+    }
+}
+
+@export("td_core_worker")
+pub fn td_core_worker(registry: u64, worker_handle: u64) {
+    provide { Sodium, Sys } {
+        run_worker(registry, worker_handle)
+    }
+}
+
+@export("td_core_tun_new")
+pub fn td_core_tun_new() -> u64 {
+    tun_new()
+}
+
+@export("td_core_tun_config")
+pub fn td_core_tun_config(handle: u64, config: [u8], has_config: i32, routes: [u8], has_routes: i32, expires: i64) {
+    provide { Sodium, Sys } {
+        let cfg: Option<[u8]> = if has_config != 0 { .Some(config) } else { .None }
+        let rts: Option<[u8]> = if has_routes != 0 { .Some(routes) } else { .None }
+        tun_config(handle, cfg, rts, expires)
+    }
+}
+
+@export("td_core_tun_input")
+pub fn td_core_tun_input(handle: u64, packet: [u8]) {
+    provide { Sodium, Sys } {
+        tun_input(handle, packet)
+    }
+}
+
+@export("td_core_tun_read")
+pub fn td_core_tun_read(handle: u64, mut packet: [u8]) -> i32 {
+    provide { Sys } {
+        tun_read(handle, mut packet)
+    }
+}
+
+@export("td_core_tun_count")
+pub fn td_core_tun_count(handle: u64) -> i32 {
+    provide { Sys } {
+        tun_count(handle)
+    }
+}
+
+@export("td_core_tun_free")
+pub fn td_core_tun_free(handle: u64) {
+    provide { Sodium, Sys } {
+        tun_free(handle)
+    }
+}

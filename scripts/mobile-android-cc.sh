@@ -7,7 +7,7 @@ for arg do
         --version-script=*)
             native=$(dirname "$0")
             perl -0777 -pi -e 's/global:/global: Java_dev_yee94_tandem_*; JNI_OnLoad;/ or die "unknown Blood export map"' "${arg#*=}"
-            set -- "$@" "$native"/*.o "$native/libsodium.a" -Wl,-Map,"$native/../link.map"
+            set -- "$@" "$native/android_native_android.o" -L"$native" -ltandem_mobile -Wl,-Map,"$native/../app-link.map"
             break ;;
     esac
 done

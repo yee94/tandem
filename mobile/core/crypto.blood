@@ -1,0 +1,95 @@
+namespace tandem_mobile_core
+
+// libsodium primitives for mobile transport, lease verification, and sealed envelopes.
+pub shareable extern service Sodium {
+    fn init() -> i32 = "sodium_init"
+    fn random(mut buf: [u8]) = "randombytes_buf"
+    fn clear(mut buf: [u8]) = "sodium_memzero"
+    fn memcmp(@ptr a: [u8], @ptr b: [u8], len: u64) -> i32 = "sodium_memcmp"
+    fn derive(@ptr mut pk: [u8], @ptr mut sk: [u8], @ptr seed: [u8]) -> i32 = "crypto_sign_seed_keypair"
+    fn sign(@ptr mut signature: [u8], mut length: u64, message: [u8], @ptr sk: [u8]) -> i32 = "crypto_sign_detached"
+    fn verify(@ptr signature: [u8], message: [u8], @ptr pk: [u8]) -> i32 = "crypto_sign_verify_detached"
+    fn valid(@ptr pk: [u8]) -> i32 = "crypto_core_ed25519_is_valid_point"
+    fn digest(mut out: [u8], msg: [u8], @ptr key: Option<[u8]>, len: u64) -> i32 = "crypto_generichash"
+    fn box_pk(@ptr mut out: [u8], @ptr pk: [u8]) -> i32 = "crypto_sign_ed25519_pk_to_curve25519"
+    fn box_sk(@ptr mut out: [u8], @ptr sk: [u8]) -> i32 = "crypto_sign_ed25519_sk_to_curve25519"
+    fn scalarmult_base(@ptr mut pk: [u8], @ptr sk: [u8]) -> i32 = "crypto_scalarmult_base"
+    fn seal(@ptr mut out: [u8], message: [u8], @ptr pk: [u8]) -> i32 = "crypto_box_seal"
+    fn unseal(@ptr mut out: [u8], ciphertext: [u8], @ptr pk: [u8], @ptr sk: [u8]) -> i32 = "crypto_box_seal_open"
+    fn ephemeral(@ptr mut pk: [u8], @ptr mut sk: [u8]) -> i32 = "crypto_kx_keypair"
+    fn client_keys(@ptr mut rx: [u8], @ptr mut tx: [u8], @ptr pk: [u8], @ptr sk: [u8], @ptr peer: [u8]) -> i32 = "crypto_kx_client_session_keys"
+    fn encrypt(@ptr mut out: [u8], mut length: u64, input: [u8], aad: [u8], @ptr unused: Option<[u8]>, @ptr nonce: [u8], @ptr key: [u8]) -> i32 = "crypto_aead_xchacha20poly1305_ietf_encrypt"
+    fn decrypt(@ptr mut out: [u8], mut length: u64, @ptr unused: Option<[u8]>, input: [u8], aad: [u8], @ptr nonce: [u8], @ptr key: [u8]) -> i32 = "crypto_aead_xchacha20poly1305_ietf_decrypt"
+}
+
+pub fn is_lower_hex_str(s: str) -> bool {
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if !((b >= 48 && b <= 57) || (b >= 97 && b <= 102)) { return false }
+    }
+    true
+}
+
+pub fn decode_lower_hex_exact(s: str, expected_bytes: u64) -> Option<Vec<u8>> {
+    if s.len() != expected_bytes * 2 || !is_lower_hex_str(s) { return .None }
+    let bytes = std.enc.hex_decode_vec(s) ?? []
+    if bytes.len() != expected_bytes { return .None }
+    .Some(move bytes)
+}
+
+pub fn valid_name(s: str, account: bool) -> bool {
+    let n = s.len()
+    let max_len: u64 = if account { 32 } else { 63 }
+    if n == 0 || n > max_len || s.byte(0) == 45 || s.byte(n - 1) == 45 { return false }
+    for i in 0..n {
+        let b = s.byte(i)
+        let ok = (b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 45 || (!account && b >= 65 && b <= 90)
+        if !ok { return false }
+    }
+    true
+}
+
+pub fn parse_card_key(s: str) -> Option<Vec<u8>> needs { Sodium } {
+    if s.len() < 70 || !s.starts_with("td1.") || s.byte(68) != 46 { return .None }
+    if !valid_name(s[69..s.len()], false) { return .None }
+    let .Some(key) = decode_lower_hex_exact(s[4..68], 32) else { return .None }
+    if Sodium.valid(key) != 1 { return .None }
+    .Some(move key)
+}
+
+pub fn valid_ed_hex(s: str) -> bool needs { Sodium } {
+    let .Some(key) = decode_lower_hex_exact(s, 32) else { return false }
+    Sodium.valid(key) == 1
+}
+
+pub fn blake2b_32(data: [u8]) -> Option<Vec<u8>> needs { Sodium } {
+    let out = Vec.filled<u8>(32, 0)
+    if Sodium.digest(mut out, data, .None, 0) != 0 { return .None }
+    .Some(move out)
+}
+
+pub fn seal_to_ed_pk(ed_pk: [u8], msg: [u8]) -> Option<Vec<u8>> needs { Sodium } {
+    if ed_pk.len != 32 { return .None }
+    let curve = Vec.filled<u8>(32, 0)
+    if Sodium.box_pk(mut curve, ed_pk) != 0 { return .None }
+    let out = Vec.filled<u8>(msg.len + 48, 0)
+    if Sodium.seal(mut out, msg, curve) != 0 { return .None }
+    .Some(move out)
+}
+
+pub fn unseal_with_ed_sk(ed_sk: [u8], cipher: [u8]) -> Option<Vec<u8>> needs { Sodium } {
+    if ed_sk.len != 64 || cipher.len <= 48 { return .None }
+    let sk = Vec.filled<u8>(32, 0)
+    defer Sodium.clear(mut sk)
+    let pk = Vec.filled<u8>(32, 0)
+    if Sodium.box_sk(mut sk, ed_sk) != 0 || Sodium.scalarmult_base(mut pk, sk) != 0 { return .None }
+    let out = Vec.filled<u8>(cipher.len - 48, 0)
+    if Sodium.unseal(mut out, cipher, pk, sk) != 0 { return .None }
+    .Some(move out)
+}
+
+pub fn random_u32() -> u32 needs { Sodium } {
+    let b = Vec.filled<u8>(4, 0)
+    Sodium.random(mut b)
+    std.bytes.load_u32_le(b, 0)
+}

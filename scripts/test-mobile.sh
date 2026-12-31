@@ -93,7 +93,10 @@ step "1/8 Sync mobile/ into pinned Vein workspace"
 sh scripts/mobile.sh sync
 
 # 2. Blood typecheck + unit + vein.Probe UI integration tests
-step "2/8 Blood check & test (tandem_mobile + vein.Probe)"
+step "2/8 Blood check & test (tandem_mobile_core + tandem_mobile + vein.Probe)"
+blood check tandem_mobile_core
+blood lint tandem_mobile_core
+blood test --release tandem_mobile_core
 (cd "$src" && blood check "$app")
 (cd "$src" && blood test --release "$app") > "$tmp_root/blood.out" 2>&1 || {
     cat "$tmp_root/blood.out" >&2
@@ -103,7 +106,12 @@ cat "$tmp_root/blood.out"
 
 # 3. iOS Swift Split-DNS + IPv4/UDP packet tests
 step "3/8 Compile & run iOS Swift Split-DNS tests"
-cc -std=gnu11 -Wall -Wextra -Werror mobile/native/td_tun.c mobile/tests/tun_http.c -o "$tmp_root/tun_http"
+sh scripts/mobile-native.sh host "$tmp_root/td-host"
+sodium_flags=$(pkg-config --libs libsodium 2>/dev/null || echo "/opt/homebrew/lib/libsodium.a")
+# shellcheck disable=SC2086
+cc -std=gnu11 -Wall -Wextra -Werror -DTD_TUN_MOCK_CONNECT -Imobile/native \
+    mobile/native/td_abi.c mobile/tests/tun_http.c \
+    "$tmp_root/td-host/link/libtandem_mobile_core.a" $sodium_flags -o "$tmp_root/tun_http"
 "$tmp_root/tun_http"
 xcrun swiftc -swift-version 5 mobile/swift/remote_desktop.swift mobile/tests/rd_ios_test.swift -o "$tmp_root/rd_ios"
 "$tmp_root/rd_ios"
@@ -263,7 +271,7 @@ verify_ios_native() {
     deps=$(xcrun otool -L "$binary")
     if printf '%s\n' "$deps" | grep -qi libsodium; then fail "$binary uses dynamic libsodium"; fi
     grep -q 'libsodium\.a(' "$map" || fail "$map missing static libsodium"
-    for symbol in td_connect sodium_init "$3"; do
+    for symbol in td_connect td_core_connect_target sodium_init "$3"; do
         grep -Eq "^0x.* _${symbol}$" "$map" || fail "$binary missing live symbol $symbol"
     done
 }
@@ -337,16 +345,24 @@ if [ "$android_ready" -eq 1 ]; then
     printf '%s' "$apk_listing" | grep -q 'classes.dex' || fail "APK missing classes.dex"
     printf '%s' "$apk_listing" | grep -q 'lib/arm64-v8a/libveinapp.so' || fail "APK missing libveinapp.so"
     printf '%s' "$apk_listing" | grep -q 'lib/arm64-v8a/libveinhost.so' || fail "APK missing libveinhost.so"
+    printf '%s' "$apk_listing" | grep -q 'lib/arm64-v8a/libtandem_mobile.so' || fail "APK missing libtandem_mobile.so"
     llvm="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/darwin-x86_64/bin"
     unzip -p "$apk_path" lib/arm64-v8a/libveinapp.so > "$tmp_root/libveinapp.so"
+    unzip -p "$apk_path" lib/arm64-v8a/libtandem_mobile.so > "$tmp_root/libtandem_mobile.so"
     deps=$("$llvm/llvm-readelf" -d "$tmp_root/libveinapp.so")
     if printf '%s\n' "$deps" | grep -qi libsodium; then fail 'libveinapp.so uses dynamic libsodium'; fi
+    mob_deps=$("$llvm/llvm-readelf" -d "$tmp_root/libtandem_mobile.so")
+    if printf '%s\n' "$mob_deps" | grep -qi libsodium; then fail 'libtandem_mobile.so uses dynamic libsodium'; fi
     "$llvm/llvm-nm" -D --defined-only "$tmp_root/libveinapp.so" > "$tmp_root/exports"
     for method in refresh screen create configure input output count destroy; do
         grep -q " Java_dev_yee94_tandem_TandemAndroidBridge_${method}$" "$tmp_root/exports" || fail "missing JNI export $method"
     done
-    for symbol in td_connect td_tun_new sodium_init; do
-        grep -Eq "[[:space:]]${symbol}$" "$src/build/td-android/link.map" || fail "libveinapp.so missing $symbol"
+    "$llvm/llvm-nm" -D --defined-only "$tmp_root/libtandem_mobile.so" > "$tmp_root/mob_exports"
+    for symbol in td_connect td_connect_target td_refresh td_lease td_tun_new; do
+        grep -q " ${symbol}$" "$tmp_root/mob_exports" || fail "libtandem_mobile.so missing export $symbol"
+    done
+    for symbol in td_connect td_tun_new td_core_connect_target sodium_init; do
+        grep -Eq "[[:space:]]${symbol}$" "$src/build/td-android/link.map" || fail "libtandem_mobile.so missing $symbol"
     done
     manifest_tree=$("$tools/aapt2" dump xmltree "$apk_path" --file AndroidManifest.xml)
     printf '%s' "$manifest_tree" | grep -q 'dev.yee94.tandem.TandemVpnService' || fail "APK manifest missing TandemVpnService"

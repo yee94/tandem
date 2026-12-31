@@ -1,0 +1,36 @@
+namespace tandem_mobile_core
+
+// Minimal POSIX / pthread OS boundary provided by mobile/native/td_abi.c.
+// All protocol, crypto, lease, framing, and IPv4/TCP state machines live in Blood.
+pub shareable extern service Sys {
+    fn lock() = "td_sys_lock"
+    fn unlock() = "td_sys_unlock"
+    fn monotonic_ms() -> i64 = "td_sys_monotonic_ms"
+    fn unix_sec() -> i64 = "td_sys_unix_sec"
+    fn socketpair(mut a: i32, mut b: i32) -> i32 = "td_sys_socketpair"
+    fn set_nonblock(fd: i32) -> i32 = "td_sys_set_nonblock"
+    fn close(fd: i32) = "td_sys_close"
+    fn shutdown(fd: i32, how: i32) -> i32 = "td_sys_shutdown"
+    // Returns >= 0 bytes sent, -1 on EAGAIN/EWOULDBLOCK/EINTR, -2 on fatal error.
+    fn send(fd: i32, data: [u8]) -> i64 = "td_sys_send"
+    // Returns > 0 bytes received, 0 on EOF, -1 on EAGAIN/EWOULDBLOCK/EINTR, -2 on fatal error.
+    fn recv(fd: i32, mut buf: [u8]) -> i64 = "td_sys_recv"
+    // Poll up to 3 fds. events/revents bits: 1 = POLLIN, 2 = POLLOUT, 4 = POLLERR|POLLHUP|POLLNVAL.
+    // Returns >= 0 ready count, -1 on EINTR, -2 on error.
+    fn poll(fds: [i32], events: [i32], mut revents: [i32], timeout_ms: i32) -> i32 = "td_sys_poll"
+    // Async cancellable getaddrinfo. Writes packed 19-byte records: [is_v6(1), ip(16), port_be(2)].
+    fn resolve_wait(host: [u8], service: [u8], app_fd: i32, timeout_ms: i32, mut out: [u8]) -> i32 = "td_sys_resolve_wait"
+    // Non-blocking TCP connect watching app_fd for cancellation, enabling TCP_NODELAY + FD_CLOEXEC.
+    fn dial_addr(is_v6: i32, ip: [u8], port: i32, app_fd: i32, timeout_ms: i32) -> i32 = "td_sys_dial_addr"
+    // Spawns a detached OS worker thread that enters the Blood runtime and calls td_core_worker.
+    fn spawn_worker(registry: u64, link_handle: u64) -> i32 = "td_sys_spawn_worker"
+    // Opens a stream fd for a TUN flow (calls td_connect / td_connect_target so tests can mock it).
+    fn dial_peer(config: [u8], card: [u8], host: [u8], port: i32, expires: i64) -> i32 = "td_sys_dial_peer"
+}
+
+pub const POLL_IN: i32 = 1
+pub const POLL_OUT: i32 = 2
+pub const POLL_ERR: i32 = 4
+
+pub const SHUT_WR: i32 = 1
+pub const SHUT_RDWR: i32 = 2

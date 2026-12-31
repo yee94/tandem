@@ -1,0 +1,784 @@
+namespace tandem_mobile_core
+
+priv const WIRE: u64 = 65536
+priv const BODY: u64 = WIRE - 65
+priv const WINDOW: u64 = 8
+
+pub struct LinkEntry {
+    pub id: u64
+    pub app_fd: i32
+    pub fingerprint: Vec<u8>
+    pub peer: str
+    pub expires: i64
+}
+
+pub struct Registry {
+    pub next_id: u64 = 1
+    pub links: Vec<LinkEntry> = []
+}
+
+pub struct Flight {
+    pub bytes: Vec<u8>
+}
+
+pub struct WorkerState {
+    pub id: u64
+    pub app_fd: i32
+    pub relay_fd: i32 = -1
+    pub direct_fd: i32 = -1
+    pub port: i32
+    pub coord_host: str
+    pub coord_port: str
+    pub pin_hex: str
+    pub account: str
+    pub issuer: str
+    pub anchor: str
+    pub my_card: str
+    pub mode: str
+    pub peer: str
+    pub target_host: str
+    pub signing: Vec<u8>
+    pub remote: Vec<u8>
+    pub rx: Vec<u8>
+    pub tx: Vec<u8>
+    pub sent: u64 = 0
+    pub expected: u64 = 0
+    pub opened: bool = false
+    pub local_fin: bool = false
+    pub remote_fin: bool = false
+    pub cursor_supported: bool = false
+    pub cursor_pending: bool = false
+    pub extended: bool = false
+    pub cursor_mode: u8 = 0
+    pub pending: Vec<Flight> = []
+    pub progress: i64 = 0
+    pub screen: Vec<u8> = []
+    pub screen_size: u64 = 0
+    pub screen_used: u64 = 0
+    pub output: Vec<u8> = []
+    pub output_offset: u64 = 0
+    pub drained: i64 = 0
+}
+
+pub fn new_registry() -> u64 {
+    let .Ok(h) = std.hot.try_box_new_shared(Registry {}) else { return 0 }
+    h
+}
+
+pub fn valid_target_host(host: str) -> bool {
+    let n = host.len()
+    if n == 0 || n > 255 { return false }
+    let has_colon = host.contains(":")
+    if !has_colon && (host.byte(0) == 46 || host.byte(n - 1) == 46 || host.byte(0) == 45 || host.byte(n - 1) == 45) {
+        return false
+    }
+    let prev: u8 = 0
+    for i in 0..n {
+        let c = host.byte(i)
+        let ok = (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c == 45 || c == 46 || (has_colon && c == 58)
+        if !ok || (!has_colon && prev == 46 && c == 46) { return false }
+        prev = c
+    }
+    true
+}
+
+priv fn parse_port_str(s: str) -> bool {
+    if s.is_empty() || s.len() > 5 { return false }
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b < 48 || b > 57 { return false }
+    }
+    let v = std.num.parse_u64(s) ?? 0
+    v >= 1 && v <= 65535
+}
+
+pub fn parse_endpoint(raw: str) -> Option<(str, str)> {
+    if raw.is_empty() || raw.len() > 255 { return .None }
+    let host = raw.clone()
+    let port = "8082"
+    if raw.starts_with("[") {
+        let .Ok(end) = try raw.find("]") else { return .None }
+        host = raw[1..end].clone()
+        if end + 1 < raw.len() {
+            if raw.byte(end + 1) != 58 { return .None }
+            port = raw[(end + 2)..raw.len()].clone()
+        }
+        if (try std.sys.Ipv6Addr.parse(host)).is_err() { return .None }
+    } else {
+        let colon_count: u64 = 0
+        let first_colon: u64 = 0
+        for i in 0..raw.len() {
+            if raw.byte(i) == 58 {
+                if colon_count == 0 { first_colon = i }
+                colon_count += 1
+            }
+        }
+        if colon_count >= 2 {
+            if (try std.sys.Ipv6Addr.parse(host)).is_err() { return .None }
+        } else {
+            if colon_count == 1 {
+                host = raw[0..first_colon].clone()
+                port = raw[(first_colon + 1)..raw.len()].clone()
+            }
+            if host.is_empty() { return .None }
+            for part in host.split(".") {
+                if !valid_name(part, false) { return .None }
+            }
+        }
+    }
+    if !parse_port_str(port) { return .None }
+    .Some((move host, move port))
+}
+
+priv fn has_member(rows: [u8], peer: [u8]) -> bool {
+    let i: u64 = 0
+    while i < rows.len {
+        if rows[i] == 10 { i += 1; continue }
+        let start = i
+        while i < rows.len && rows[i] != 10 { i += 1 }
+        if i - start == peer.len && std.bytes.eq(rows[start..i], peer) { return true }
+    }
+    false
+}
+
+priv fn first_line_len(data: [u8]) -> u64 {
+    let n: u64 = 0
+    while n < data.len && data[n] != 10 { n += 1 }
+    n
+}
+
+priv fn is_live(registry: u64, id: u64) -> bool needs { Sys } {
+    Sys.lock()
+    defer Sys.unlock()
+    let now = Sys.unix_sec()
+    std.hot.try_with_box(registry, |reg: Registry| {
+        for item in reg.links {
+            if item.id == id { return item.expires > now }
+        }
+        false
+    }) ?? false
+}
+
+pub fn refresh_links(registry: u64, config: Option<[u8]>, expires: i64) needs { Sodium, Sys } {
+    let has_hash = false
+    let hash = Vec.new<u8>()
+    let rest_start: u64 = 0
+    let cfg_bytes: Vec<u8> = []
+    if config is .Some(raw) {
+        let n = first_line_len(raw)
+        if n > 0 && Sodium.init() >= 0 {
+            if blake2b_32(raw[0..n]) is .Some(h) {
+                hash = move h
+                has_hash = true
+                rest_start = n
+                cfg_bytes = raw.to_vec()
+            }
+        }
+    }
+    Sys.lock()
+    defer Sys.unlock()
+    let now = Sys.unix_sec()
+    let _ = std.hot.try_with_box_mut(registry, |mut reg: Registry| {
+        for i in 0..reg.links.len() {
+            let keep = has_hash
+                && reg.links[i].expires > now
+                && expires > now
+                && reg.links[i].fingerprint.len() == 32
+                && Sodium.memcmp(hash, reg.links[i].fingerprint, 32) == 0
+                && has_member(cfg_bytes[rest_start..cfg_bytes.len()], std.bytes.of_str(reg.links[i].peer))
+            if keep {
+                reg.links[i].expires = expires
+            } else {
+                reg.links[i].expires = 0
+                let _ = Sys.shutdown(reg.links[i].app_fd, SHUT_RDWR)
+            }
+        }
+    })
+}
+
+pub fn connect_target(registry: u64, config: [u8], peer_bytes: [u8], host_bytes: [u8], port: i32, expires: i64) -> i32 needs { Sodium, Sys } {
+    if registry == 0 || config.len == 0 || peer_bytes.len == 0 || port < 0 || port > 65535 || expires <= Sys.unix_sec() || Sodium.init() < 0 {
+        return -1
+    }
+    let .Ok(peer) = try std.text.from_utf8_slice(peer_bytes) else { return -1 }
+    let .Ok(target_host) = try std.text.from_utf8_slice(host_bytes) else { return -1 }
+    if !target_host.is_empty() && (port == 0 || !valid_target_host(target_host)) { return -1 }
+
+    let head_len = first_line_len(config)
+    if head_len == 0 || head_len >= 1024 { return -1 }
+    let .Some(remote) = parse_card_key(peer) else { return -1 }
+    if !has_member(config[head_len..config.len], peer_bytes) { return -1 }
+    let .Some(fingerprint) = blake2b_32(config[0..head_len]) else { return -1 }
+    let .Ok(head_str) = try std.text.from_utf8_slice(config[0..head_len]) else { return -1 }
+    let f = head_str.split("\t")
+    if f.len() != 8 { return -1 }
+    for item in f { if item.is_empty() { return -1 } }
+
+    let .Some((coord_host, coord_port)) = parse_endpoint(f[0]) else { return -1 }
+    if !valid_name(f[2], true) { return -1 }
+    let .Some(mine_pk) = parse_card_key(f[5]) else { return -1 }
+    if std.bytes.eq(mine_pk, remote) { return -1 }
+    if f[7] != "relay" && f[7] != "split" && f[7] != "direct" { return -1 }
+    if !valid_ed_hex(f[1]) || !valid_ed_hex(f[3]) || !valid_ed_hex(f[4]) { return -1 }
+    let .Some(seed) = decode_lower_hex_exact(f[6], 32) else { return -1 }
+    defer Sodium.clear(mut seed)
+    let derived_pk = Vec.filled<u8>(32, 0)
+    let signing = Vec.filled<u8>(64, 0)
+    if Sodium.derive(mut derived_pk, mut signing, seed) != 0 || !std.bytes.eq(derived_pk, mine_pk) {
+        Sodium.clear(mut signing)
+        return -1
+    }
+
+    let fd_a: i32 = -1
+    let fd_b: i32 = -1
+    if Sys.socketpair(mut fd_a, mut fd_b) != 0 {
+        Sodium.clear(mut signing)
+        return -1
+    }
+    if Sys.set_nonblock(fd_b) != 0 {
+        Sys.close(fd_a)
+        Sys.close(fd_b)
+        Sodium.clear(mut signing)
+        return -1
+    }
+
+    Sys.lock()
+    let id: u64 = std.hot.try_with_box_mut(registry, |mut reg: Registry| {
+        let next = reg.next_id
+        reg.next_id += 1
+        reg.links.push(LinkEntry {
+            id: next
+            app_fd: fd_b
+            fingerprint: fingerprint.clone()
+            peer: peer.clone()
+            expires
+        })
+        next
+    }) ?? 0
+    if id == 0 {
+        Sys.unlock()
+        Sys.close(fd_a)
+        Sys.close(fd_b)
+        Sodium.clear(mut signing)
+        return -1
+    }
+
+    let state = WorkerState {
+        id
+        app_fd: fd_b
+        port
+        coord_host
+        coord_port
+        pin_hex: f[1].clone()
+        account: f[2].clone()
+        issuer: f[3].clone()
+        anchor: f[4].clone()
+        my_card: f[5].clone()
+        mode: f[7].clone()
+        peer
+        target_host
+        signing: move signing
+        remote: move remote
+        rx: Vec.filled<u8>(32, 0)
+        tx: Vec.filled<u8>(32, 0)
+    }
+    let .Ok(worker_handle) = std.hot.try_box_new_shared(move state) else {
+        let _ = std.hot.try_with_box_mut(registry, |mut reg: Registry| { remove_entry(mut reg, id) })
+        Sys.unlock()
+        Sys.close(fd_a)
+        Sys.close(fd_b)
+        return -1
+    }
+    let spawned = Sys.spawn_worker(registry, worker_handle)
+    if spawned != 0 {
+        let _ = std.hot.try_with_box_mut(registry, |mut reg: Registry| { remove_entry(mut reg, id) })
+        if std.hot.try_box_into_inner<WorkerState>(worker_handle) is .Some(st) {
+            Sodium.clear(mut st.signing)
+        }
+        Sys.unlock()
+        Sys.close(fd_a)
+        Sys.close(fd_b)
+        return -1
+    }
+    Sys.unlock()
+    fd_a
+}
+
+priv fn remove_entry(mut reg: Registry, id: u64) {
+    let i = reg.links.len()
+    while i > 0 {
+        i -= 1
+        if reg.links[i].id == id {
+            let _ = reg.links.swap_remove(i) catch { std.NotFound { .. } => return }
+            return
+        }
+    }
+}
+
+priv fn wait_io(registry: u64, l: WorkerState, fd: i32, ev: i32, until: i64) -> bool needs { Sys } {
+    let fds: Vec<i32> = [fd, l.app_fd]
+    let events: Vec<i32> = [ev, 0]
+    let revents: Vec<i32> = [0, 0]
+    while is_live(registry, l.id) {
+        let left = until - Sys.monotonic_ms()
+        if left <= 0 { break }
+        let slice = if left > 100 { 100i32 } else { left.to_i32() }
+        revents[0] = 0
+        revents[1] = 0
+        let n = Sys.poll(fds, events, mut revents, slice)
+        if n == -1 { continue }
+        if n < 0 || revents[1] != 0 { break }
+        if n > 0 { return (revents[0] & ev) != 0 && is_live(registry, l.id) }
+    }
+    false
+}
+
+priv fn send_exact(registry: u64, l: WorkerState, fd: i32, data: [u8], until: i64) -> bool needs { Sys } {
+    let off: u64 = 0
+    while off < data.len && is_live(registry, l.id) && Sys.monotonic_ms() < until {
+        let n = Sys.send(fd, data[off..data.len])
+        if n > 0 { off += n.to_u64(); continue }
+        if n == -1 && wait_io(registry, l, fd, POLL_OUT, until) { continue }
+        return false
+    }
+    off == data.len
+}
+
+priv fn recv_exact(registry: u64, l: WorkerState, fd: i32, mut out: [u8], until: i64) -> bool needs { Sys } {
+    let off: u64 = 0
+    let total = out.len
+    while off < total && is_live(registry, l.id) && Sys.monotonic_ms() < until {
+        let n = Sys.recv(fd, mut out[off..total])
+        if n > 0 { off += n.to_u64(); continue }
+        if n == -1 && wait_io(registry, l, fd, POLL_IN, until) { continue }
+        return false
+    }
+    off == total
+}
+
+priv fn connect_coordinator(registry: u64, mut l: WorkerState) -> bool needs { Sys } {
+    let addrs = Vec.filled<u8>(16 * 19, 0)
+    let count = Sys.resolve_wait(std.bytes.of_str(l.coord_host), std.bytes.of_str(l.coord_port), l.app_fd, 5000, mut addrs)
+    if count <= 0 { return false }
+    let n = count.to_u64()
+    for i in 0..n {
+        if !is_live(registry, l.id) { return false }
+        let base = i * 19
+        let is_v6 = addrs[base].to_i32()
+        let port = (addrs[base + 17].to_i32() << 8) | addrs[base + 18].to_i32()
+        let fd = Sys.dial_addr(is_v6, addrs[(base + 1)..(base + 17)], port, l.app_fd, 4000)
+        if fd >= 0 {
+            l.relay_fd = fd
+            return true
+        }
+    }
+    false
+}
+
+priv fn seal_send(registry: u64, l: WorkerState, ed_pk: [u8], text: str) -> bool needs { Sodium, Sys } {
+    let raw = std.bytes.of_str(text)
+    if raw.len() > 976 { return false }
+    let .Some(sealed) = seal_to_ed_pk(ed_pk, raw) else { return false }
+    let frame = std.bytes.Bytes.with_capacity(4 + sealed.len())
+    frame.push_u32_le(sealed.len().to_u32())
+    frame.push_bytes(sealed)
+    send_exact(registry, l, l.relay_fd, frame.view_of(), Sys.monotonic_ms() + 5000)
+}
+
+priv fn recv_sealed_hex(registry: u64, l: WorkerState, expected_bytes: u64) -> Option<Vec<u8>> needs { Sodium, Sys } {
+    let until = Sys.monotonic_ms() + 5000
+    let len_buf = Vec.filled<u8>(4, 0)
+    if !recv_exact(registry, l, l.relay_fd, mut len_buf, until) { return .None }
+    let expected_len = expected_bytes * 2 + 48
+    if std.bytes.load_u32_le(len_buf, 0).to_u64() != expected_len { return .None }
+    let box_buf = Vec.filled<u8>(expected_len, 0)
+    if !recv_exact(registry, l, l.relay_fd, mut box_buf, until) { return .None }
+    let .Some(plain) = unseal_with_ed_sk(l.signing, box_buf) else { return .None }
+    let .Ok(text) = try std.text.from_utf8_slice(plain) else { return .None }
+    decode_lower_hex_exact(text, expected_bytes)
+}
+
+priv fn run_handshake(registry: u64, mut l: WorkerState) -> bool needs { Sodium, Sys } {
+    let nonce = Vec.filled<u8>(32, 0)
+    if !recv_exact(registry, l, l.relay_fd, mut nonce, Sys.monotonic_ms() + 5000) { return false }
+    let .Some(pin) = decode_lower_hex_exact(l.pin_hex, 32) else { return false }
+    let challenge = std.enc.hex_str(nonce)
+    let join_body = transport.bridge_body("TDP2/host-v1/tcp", l.pin_hex, l.my_card, l.peer, "connect", challenge)
+    if join_body.len() > 894 { return false }
+    let sig = Vec.filled<u8>(64, 0)
+    let sig_len: u64 = 0
+    if Sodium.sign(mut sig, mut sig_len, std.bytes.of_str(join_body), l.signing) != 0 || sig_len != 64 { return false }
+    let signed_join = "$join_body|${std.enc.hex_str(sig)}"
+    if !seal_send(registry, l, pin, signed_join) { return false }
+
+    let signal = Vec.filled<u8>(1, 0)
+    if !recv_exact(registry, l, l.relay_fd, mut signal, Sys.monotonic_ms() + 8000) || signal[0] != 50 { return false }
+
+    let eph_pk = Vec.filled<u8>(32, 0)
+    let eph_sk = Vec.filled<u8>(32, 0)
+    defer Sodium.clear(mut eph_sk)
+    if Sodium.ephemeral(mut eph_pk, mut eph_sk) != 0 { return false }
+    let local_hex = std.enc.hex_str(eph_pk)
+    let local_offer = if l.port == 0 { "$local_hex|screen-v1" } else { local_hex.clone() }
+    if !seal_send(registry, l, l.remote, local_offer) { return false }
+    let .Some(peer_eph) = recv_sealed_hex(registry, l, 32) else { return false }
+    let remote_hex = std.enc.hex_str(peer_eph)
+
+    let role = if l.port > 0 { "host-v1" } else { "screen-v1" }
+    let proof_body = "Tandem/TDP2/tcp|${l.pin_hex}|${l.account}|${l.issuer}|${l.anchor}|$role|${l.my_card}|${l.peer}|$local_hex|$remote_hex"
+    if proof_body.len() >= 1024 { return false }
+    let proof_bytes = std.bytes.of_str(proof_body)
+    if Sodium.sign(mut sig, mut sig_len, proof_bytes, l.signing) != 0 || sig_len != 64 { return false }
+    if !seal_send(registry, l, l.remote, std.enc.hex_str(sig)) { return false }
+    let .Some(peer_sig) = recv_sealed_hex(registry, l, 64) else { return false }
+    if Sodium.verify(peer_sig, proof_bytes, l.remote) != 0 { return false }
+    if Sodium.client_keys(mut l.rx, mut l.tx, eph_pk, eph_sk, peer_eph) != 0 { return false }
+    is_live(registry, l.id)
+}
+
+priv fn pack_frame(l: WorkerState, kind: u8, id: u32, seq: u64, data: [u8]) -> Option<Vec<u8>> needs { Sodium } {
+    if data.len > BODY { return .None }
+    let plain = transport.encode(kind, id, data)
+    let header = record.header(seq, data.len + 49)
+    let nonce = Vec.filled<u8>(24, 0)
+    Sodium.random(mut nonce)
+    let cipher = Vec.filled<u8>(plain.len() + 16, 0)
+    let out_len: u64 = 0
+    if Sodium.encrypt(mut cipher, mut out_len, plain.view_of(), header.view_of(), .None, nonce, l.tx) != 0 {
+        return .None
+    }
+    let wire = std.bytes.Bytes.with_capacity(16 + 24 + cipher.len())
+    wire.push_bytes(header.view_of())
+    wire.push_bytes(nonce)
+    wire.push_bytes(cipher)
+    .Some(std.bytes.Bytes.into_vec(move wire))
+}
+
+priv struct Unpacked {
+    seq: u64
+    kind: u8
+    id: u32
+    payload: Vec<u8>
+}
+
+priv fn unpack_frame(registry: u64, l: WorkerState, fd: i32, until: i64) -> Option<Unpacked> needs { Sodium, Sys } {
+    let hdr = Vec.filled<u8>(16, 0)
+    if !recv_exact(registry, l, fd, mut hdr, until) || !std.bytes.eq(hdr[0..4], "TDL1") { return .None }
+    let n = std.bytes.load_u32_le(hdr, 4).to_u64()
+    if n < 49 || n > WIRE - 16 { return .None }
+    let body = Vec.filled<u8>(n, 0)
+    if !recv_exact(registry, l, fd, mut body, until) { return .None }
+    let plain = Vec.filled<u8>(n - 40, 0)
+    let out_len: u64 = 0
+    if Sodium.decrypt(mut plain, mut out_len, .None, body[24..n], hdr, body[0..24], l.rx) != 0 { return .None }
+    if plain.len() < 9 || !std.bytes.eq(plain[0..4], "TDP2") { return .None }
+    let seq = std.bytes.load_u64_le(hdr, 8)
+    let kind = plain[4]
+    let id = std.bytes.load_u32_le(plain, 5)
+    let payload = plain[9..plain.len()].to_vec()
+    .Some(Unpacked { seq, kind, id, payload })
+}
+
+priv fn send_control(registry: u64, l: WorkerState, fd: i32, kind: u8, nonce: [u8], until: i64) -> bool needs { Sodium, Sys } {
+    let seq = if nonce.len > 0 { 0u64 } else { l.expected }
+    let .Some(wire) = pack_frame(l, kind, 0, seq, nonce) else { return false }
+    send_exact(registry, l, fd, wire, until)
+}
+
+priv fn authenticate_path(registry: u64, l: WorkerState, fd: i32) -> bool needs { Sodium, Sys } {
+    let nonce = Vec.filled<u8>(16, 0)
+    Sodium.random(mut nonce)
+    let until = Sys.monotonic_ms() + 600
+    if !send_control(registry, l, fd, transport.LAN_HELLO, nonce, until) { return false }
+    let .Some(msg) = unpack_frame(registry, l, fd, until) else { return false }
+    if msg.seq != 0 || msg.kind != transport.LAN_REPLY || msg.id != 0 || msg.payload.len() != 32 { return false }
+    if Sodium.memcmp(nonce, msg.payload[0..16], 16) != 0 { return false }
+    send_control(registry, l, fd, transport.LAN_CONFIRM, msg.payload[16..32], until)
+}
+
+priv fn dial_candidate(l: WorkerState, entry: [u8], v6: bool, until: i64) -> i32 needs { Sys } {
+    let now = Sys.monotonic_ms()
+    let left = until - now
+    if left <= 0 { return -1 }
+    let timeout = if left > 250 { 250i32 } else { left.to_i32() }
+    if !v6 {
+        let .Some(.V4 { ip, port }) = transport.candidate(entry, false) else { return -1 }
+        let ip_bytes = Vec.filled<u8>(16, 0)
+        let o = ip.octets()
+        ip_bytes[0] = o[0]
+        ip_bytes[1] = o[1]
+        ip_bytes[2] = o[2]
+        ip_bytes[3] = o[3]
+        return Sys.dial_addr(0, ip_bytes, port.to_i32(), l.app_fd, timeout)
+    }
+    let .Some(.V6 { ip, port }) = transport.candidate(entry, true) else { return -1 }
+    if !transport.routed_v6(ip) { return -1 }
+    let o = ip.octets()
+    let ip_bytes = Vec.filled<u8>(16, 0)
+    for i in 0..16u64 { ip_bytes[i] = o[i] }
+    Sys.dial_addr(1, ip_bytes, port.to_i32(), l.app_fd, timeout)
+}
+
+// Only promote before sending application data. This avoids mixing in-flight
+// relay and direct records and limits each authenticated offer to one attempt.
+priv fn prefer_direct(registry: u64, mut l: WorkerState) -> bool needs { Sodium, Sys } {
+    if l.mode == "relay" { return true }
+    if !wait_io(registry, l, l.relay_fd, POLL_IN, Sys.monotonic_ms() + 2000) { return is_live(registry, l.id) }
+    let .Some(msg) = unpack_frame(registry, l, l.relay_fd, Sys.monotonic_ms() + 5000) else { return false }
+    let n = msg.payload.len()
+    if n == 0 || n > 320 || n % 20 != 0 || msg.kind != transport.LAN || msg.id != 0 { return false }
+    for pass in 0..2u64 {
+        let v6 = pass == 1
+        let until = Sys.monotonic_ms() + 600
+        let i: u64 = 0
+        while i < n && is_live(registry, l.id) {
+            if Sys.monotonic_ms() >= until { break }
+            let fd = dial_candidate(l, msg.payload[i..(i + 20)], v6, until)
+            if fd >= 0 {
+                if authenticate_path(registry, l, fd) {
+                    l.direct_fd = fd
+                    return true
+                }
+                Sys.close(fd)
+            }
+            i += 20
+        }
+    }
+    is_live(registry, l.id)
+}
+
+priv fn retire_flights(mut l: WorkerState, count: u64) needs { Sys } {
+    if count >= l.pending.len() {
+        l.pending.clear()
+    } else if count > 0 {
+        let kept = Vec.with_capacity<Flight>(l.pending.len() - count)
+        for i in count..l.pending.len() { kept.push(l.pending[i].clone()) }
+        l.pending = move kept
+    }
+    l.progress = Sys.monotonic_ms()
+}
+
+priv fn fallback_to_relay(registry: u64, mut l: WorkerState) -> bool needs { Sys } {
+    if l.direct_fd >= 0 {
+        Sys.close(l.direct_fd)
+        l.direct_fd = -1
+    }
+    let until = Sys.monotonic_ms() + 5000
+    for item in l.pending {
+        if !send_exact(registry, l, l.relay_fd, item.bytes, until) { return false }
+    }
+    let count = l.pending.len()
+    retire_flights(mut l, count)
+    true
+}
+
+priv fn emit_frame(registry: u64, mut l: WorkerState, kind: u8, id: u32, data: [u8]) -> bool needs { Sodium, Sys } {
+    let seq = l.sent
+    l.sent += 1
+    let .Some(wire) = pack_frame(l, kind, id, seq, data) else { return false }
+    if l.direct_fd < 0 {
+        return send_exact(registry, l, l.relay_fd, wire, Sys.monotonic_ms() + 5000)
+    }
+    if l.pending.len() >= WINDOW { return false }
+    if l.pending.is_empty() { l.progress = Sys.monotonic_ms() }
+    l.pending.push(Flight { bytes: wire.clone() })
+    send_exact(registry, l, l.direct_fd, wire, Sys.monotonic_ms() + 2000) || fallback_to_relay(registry, mut l)
+}
+
+priv fn flush_app(registry: u64, mut l: WorkerState) -> bool needs { Sys } {
+    while l.output_offset < l.output.len() && is_live(registry, l.id) {
+        let n = Sys.send(l.app_fd, l.output[l.output_offset..l.output.len()])
+        if n == -1 { return true }
+        if n <= 0 { return false }
+        l.output_offset += n.to_u64()
+        l.drained = Sys.monotonic_ms()
+    }
+    if l.output_offset == l.output.len() {
+        l.output.clear()
+        l.output_offset = 0
+        if l.remote_fin { let _ = Sys.shutdown(l.app_fd, SHUT_WR) }
+    }
+    true
+}
+
+priv fn queue_app(registry: u64, mut l: WorkerState, data: [u8]) -> bool needs { Sys } {
+    let queued = l.output.len() - l.output_offset
+    if queued == 0 {
+        l.output.clear()
+        l.output_offset = 0
+        l.drained = Sys.monotonic_ms()
+    } else if l.output_offset > 0 && l.output_offset >= WIRE {
+        let tail = l.output[l.output_offset..l.output.len()].to_vec()
+        l.output = move tail
+        l.output_offset = 0
+    }
+    for b in data { l.output.push(b) }
+    flush_app(registry, mut l)
+}
+
+priv fn deliver_frame(registry: u64, mut l: WorkerState, kind: u8, id: u32, data: [u8]) -> bool needs { Sys } {
+    if l.port > 0 {
+        if id != 1 || l.remote_fin { return false }
+        if !l.opened {
+            l.opened = kind == transport.OPEN && data.len == 0
+            return l.opened
+        }
+        if kind == transport.FIN && data.len == 0 {
+            l.remote_fin = true
+            if l.output_offset == l.output.len() { let _ = Sys.shutdown(l.app_fd, SHUT_WR) }
+            return true
+        }
+        return kind == transport.DATA && data.len > 0 && queue_app(registry, mut l, data)
+    }
+    let total = id.to_u64()
+    if kind != transport.DATA || data.len == 0 || total > transport.SCREEN_MAX || l.screen_used + data.len > total || (l.screen_used > 0 && total != l.screen_size) {
+        return false
+    }
+    if l.screen_used == 0 {
+        l.screen = Vec.with_capacity<u8>(total + 4)
+        l.screen.push((id & 255).to_u8())
+        l.screen.push(((id >> 8) & 255).to_u8())
+        l.screen.push(((id >> 16) & 255).to_u8())
+        l.screen.push(((id >> 24) & 255).to_u8())
+        l.screen_size = total
+    }
+    for b in data { l.screen.push(b) }
+    l.screen_used += data.len
+    if l.screen_used < total { return true }
+    l.screen_used = 0
+    let frame = l.screen[4..(4 + total)]
+    if !transport.screen_valid(true, frame) { return false }
+    // Older hosts terminate the entire session on unknown input types.
+    if frame[0] == 2 {
+        l.extended = frame[6] == 1
+        l.cursor_supported = frame[15] == 1
+    } else if frame[0] == 1 {
+        let tdr: [u8] = [255, 239, 0, 6, 84, 68, 82, 1]
+        let tdc: [u8] = [255, 239, 0, 6, 84, 68, 67, 1]
+        l.extended = total >= 11 && std.bytes.eq(frame[3..11], tdr)
+        l.cursor_supported = l.extended && total >= 19 && std.bytes.eq(frame[11..19], tdc)
+    }
+    let framed = l.screen.clone()
+    queue_app(registry, mut l, framed)
+}
+
+priv fn receive_net(registry: u64, mut l: WorkerState, fd: i32) -> bool needs { Sodium, Sys } {
+    let direct = fd == l.direct_fd
+    let .Some(msg) = unpack_frame(registry, l, fd, Sys.monotonic_ms() + if direct { 2000 } else { 5000 }) else {
+        return direct && fallback_to_relay(registry, mut l)
+    }
+    let n = msg.payload.len()
+    if msg.kind == transport.LAN { return !direct && msg.id == 0 && n > 0 && n <= 320 && n % 20 == 0 }
+    if msg.kind == transport.BEAT { return !direct && msg.id == 0 && n == 0 }
+    if msg.kind == transport.ACK {
+        if !direct || n != 0 || msg.id != 0 || msg.seq > l.sent { return false }
+        let first = l.sent - l.pending.len()
+        if msg.seq > first { retire_flights(mut l, msg.seq - first) }
+        return true
+    }
+    if msg.kind < transport.OPEN || msg.kind > transport.RESET || msg.seq > l.expected { return false }
+    if msg.seq == l.expected {
+        if !deliver_frame(registry, mut l, msg.kind, msg.id, msg.payload) { return false }
+        l.expected += 1
+    }
+    !direct || send_control(registry, l, fd, transport.ACK, [], Sys.monotonic_ms() + 2000) || fallback_to_relay(registry, mut l)
+}
+
+priv fn read_from_app(registry: u64, mut l: WorkerState, mut input: [u8]) -> bool needs { Sodium, Sys } {
+    if l.port == 0 {
+        let until = Sys.monotonic_ms() + 5000
+        if !recv_exact(registry, l, l.app_fd, mut input[0..4], until) { return false }
+        let n = std.bytes.load_u32_le(input, 0).to_u64()
+        if n == 0 || n > 49167 || !recv_exact(registry, l, l.app_fd, mut input[0..n], until) { return false }
+        if input[0] == 23 && n == 2 {
+            l.cursor_mode = input[1]
+            l.cursor_pending = true
+            return true
+        }
+        if input[0] >= 19 && !l.extended { return true }
+        return emit_frame(registry, mut l, transport.DATA, n.to_u32(), input[0..n])
+    }
+    let n = Sys.recv(l.app_fd, mut input[0..BODY])
+    if n == -1 { return true }
+    if n < 0 { return false }
+    if n == 0 {
+        l.local_fin = true
+        return emit_frame(registry, mut l, transport.FIN, 1, [])
+    }
+    emit_frame(registry, mut l, transport.DATA, 1, input[0..n.to_u64()])
+}
+
+priv fn pump_worker(registry: u64, mut l: WorkerState) needs { Sodium, Sys } {
+    if l.port > 0 {
+        let open_payload = std.bytes.Bytes.with_capacity(2 + l.target_host.len())
+        open_payload.push_byte((l.port & 255).to_u8())
+        open_payload.push_byte(((l.port >> 8) & 255).to_u8())
+        if !l.target_host.is_empty() {
+            if l.target_host.len() > 255 { return }
+            open_payload.push_str(l.target_host)
+        }
+        if !emit_frame(registry, mut l, transport.OPEN, 1, open_payload.view_of()) { return }
+    }
+    let input_buf = Vec.filled<u8>(BODY, 0)
+    let beat = Sys.monotonic_ms()
+    let last = beat
+    let fds: Vec<i32> = [-1, -1, l.app_fd]
+    let events: Vec<i32> = [POLL_IN, POLL_IN, 0]
+    let revents: Vec<i32> = [0, 0, 0]
+    while is_live(registry, l.id) && !(l.local_fin && l.remote_fin && l.pending.is_empty() && l.output_offset == l.output.len()) {
+        let now = Sys.monotonic_ms()
+        let queued = l.output.len() - l.output_offset
+        if now - last > 30000 || (l.port > 0 && !l.opened && now - beat > 8000) { return }
+        if queued > 0 && now - l.drained > 5000 { return }
+        if now - beat >= 10000 {
+            if !send_control(registry, l, l.relay_fd, transport.BEAT, [], now + 5000) { return }
+            beat = now
+        }
+        if !l.pending.is_empty() && now - l.progress >= 2000 && !fallback_to_relay(registry, mut l) { return }
+        if l.cursor_supported && l.cursor_pending && l.pending.len() < WINDOW {
+            let mode_msg: [u8] = [23, l.cursor_mode]
+            if !emit_frame(registry, mut l, transport.DATA, 2, mode_msg) { return }
+            l.cursor_pending = false
+        }
+        let want_in = (l.port == 0 || l.opened) && !l.local_fin && l.pending.len() < WINDOW
+        let read_net = queued < 8 * WIRE
+        fds[0] = if read_net { l.relay_fd } else { -1 }
+        fds[1] = if read_net { l.direct_fd } else { -1 }
+        fds[2] = l.app_fd
+        events[2] = (if want_in { POLL_IN } else { 0 }) | (if queued > 0 { POLL_OUT } else { 0 })
+        revents[0] = 0
+        revents[1] = 0
+        revents[2] = 0
+        let n = Sys.poll(fds, events, mut revents, 100)
+        if n == -1 { continue }
+        if n < 0 || !is_live(registry, l.id) { return }
+        if revents[0] != 0 {
+            if !receive_net(registry, mut l, l.relay_fd) { return }
+            last = Sys.monotonic_ms()
+        }
+        if revents[1] != 0 && l.direct_fd >= 0 {
+            if !receive_net(registry, mut l, l.direct_fd) { return }
+            last = Sys.monotonic_ms()
+        }
+        if (revents[2] & POLL_OUT) != 0 && !flush_app(registry, mut l) { return }
+        if (revents[2] & (POLL_IN | POLL_ERR)) != 0 && (!want_in || !read_from_app(registry, mut l, mut input_buf)) { return }
+    }
+}
+
+pub fn run_worker(registry: u64, worker_handle: u64) needs { Sodium, Sys } {
+    let .Some(l) = std.hot.try_box_into_inner<WorkerState>(worker_handle) else { return }
+    let ready = is_live(registry, l.id) && connect_coordinator(registry, mut l) && run_handshake(registry, mut l)
+    Sodium.clear(mut l.signing)
+    if ready && prefer_direct(registry, mut l) {
+        pump_worker(registry, mut l)
+    }
+    Sys.lock()
+    let _ = std.hot.try_with_box_mut(registry, |mut reg: Registry| { remove_entry(mut reg, l.id) })
+    Sys.unlock()
+    Sys.close(l.app_fd)
+    if l.direct_fd >= 0 { Sys.close(l.direct_fd) }
+    if l.relay_fd >= 0 { Sys.close(l.relay_fd) }
+    Sodium.clear(mut l.rx)
+    Sodium.clear(mut l.tx)
+    Sodium.clear(mut l.remote)
+}

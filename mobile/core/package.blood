@@ -1,0 +1,33 @@
+/// Tandem Mobile Core: TDP2 connector, background lease renewal, and split-tunnel IPv4/TCP adapter in Blood.
+Package {
+    name: "tandem_mobile_core"
+    version: "0.8.1"
+    deps: [
+        Dep { name: "transport", caps: [] }
+        Dep { name: "record", caps: [] }
+    ]
+    ffi: Ffi {
+        symbols: [
+            "td_core_*",
+            "td_sys_*",
+            "sodium_init",
+            "randombytes_buf",
+            "sodium_memzero",
+            "sodium_memcmp",
+            "crypto_sign_seed_keypair",
+            "crypto_sign_detached",
+            "crypto_sign_verify_detached",
+            "crypto_core_ed25519_is_valid_point",
+            "crypto_generichash",
+            "crypto_sign_ed25519_pk_to_curve25519",
+            "crypto_sign_ed25519_sk_to_curve25519",
+            "crypto_scalarmult_base",
+            "crypto_box_seal",
+            "crypto_box_seal_open",
+            "crypto_kx_keypair",
+            "crypto_kx_client_session_keys",
+            "crypto_aead_xchacha20poly1305_ietf_encrypt",
+            "crypto_aead_xchacha20poly1305_ietf_decrypt"
+        ]
+    }
+}

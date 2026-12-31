@@ -163,6 +163,8 @@ do_sync() {
         --exclude='/CONTRACT.md' \
         --exclude='/android' \
         --exclude='/android/**' \
+        --exclude='/core' \
+        --exclude='/core/**' \
         --exclude='/tests' \
         --exclude='/tests/**' \
         mobile/ "$src/apps/$app/"
@@ -190,17 +192,20 @@ do_sync() {
 
     # Vein links the app and extension separately. Keep both link maps for tests
     # since release binaries have their local symbols stripped.
-    if ! grep -q TANDEM_NATIVE "$src/bin/vein"; then
+    if ! grep -q 'TANDEM_NATIVE"\/\*\.a' "$src/bin/vein"; then
         perl -pi -e '
-            s/fresh "\$exe" /fresh "\$exe" "\$TANDEM_NATIVE" / if /\$\{swift%/;
-            s/\$swift -lobjc/\$swift "\$TANDEM_NATIVE"\/*.o "\$TANDEM_NATIVE"\/libsodium.a -lobjc/;
-            s/ -o "\$exe.new"/ -Wl,-map,"\$out\/link.map" -o "\$exe.new"/ if /-fapplication-extension /;
+            s/fresh "\$exe" /fresh "\$exe" "\$TANDEM_NATIVE" / if /\$\{swift%/ && !/TANDEM_NATIVE/;
+            s/\$swift "\$TANDEM_NATIVE"\/\*\.o "\$TANDEM_NATIVE"\/libsodium\.a -lobjc/\$swift "\$TANDEM_NATIVE"\/*.o "\$TANDEM_NATIVE"\/*.a -lobjc/;
+            s/\$swift -lobjc/\$swift "\$TANDEM_NATIVE"\/*.o "\$TANDEM_NATIVE"\/*.a -lobjc/;
+            s/ -o "\$exe.new"/ -Wl,-map,"\$out\/link.map" -o "\$exe.new"/ if /-fapplication-extension / && !/link\.map/;
         ' "$src/bin/vein"
     fi
-    if ! grep -q 'clang-jni' "$src/tools/android/vein.sh"; then
+    if ! grep -q 'libtandem_mobile.so' "$src/tools/android/vein.sh"; then
         perl -pi -e '
-            s/fresh "\$out\/blood" /fresh "\$out\/blood" "\$TANDEM_NATIVE" / if /libveinapp.so/;
+            s/fresh "\$out\/blood" /fresh "\$out\/blood" "\$TANDEM_NATIVE" / if /libveinapp.so/ && !/TANDEM_NATIVE/;
             s#"\$llvm/clang"#"\$ROOT/\$TANDEM_NATIVE/clang-jni"# if /clang_with .* -lveinhost/;
+            s|cp "\$kept/libveinhost\.so" "\$lib/libveinhost\.so"|cp "\$kept/libveinhost.so" "\$lib/libveinhost.so"; cp "\$ROOT/\$TANDEM_NATIVE/libtandem_mobile.so" "\$lib/libtandem_mobile.so"|;
+            s|lib/arm64-v8a/libveinapp\.so lib/arm64-v8a/libveinhost\.so|lib/arm64-v8a/libveinapp.so lib/arm64-v8a/libveinhost.so lib/arm64-v8a/libtandem_mobile.so|;
         ' "$src/tools/android/vein.sh"
     fi
 
