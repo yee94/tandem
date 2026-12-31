@@ -272,6 +272,6 @@ ACCOUNT='studio'
 
 ## 嵌入式 SDK 账号与服务目录（`tandem.network/1`）
 
-- 嵌入式宿主（如 Yuri）通过 `sdk/server.ts`（底层由 Blood `libtandem_sdk` 的 `tandem_directory_*` 驱动）提供自托管账号注册/审批/撤销、应用隔离服务目录与加密 `service-v1` WebSocket 中继，与原有 `authority.cgi` / `tandem link serve` 共享 `service-v1` 安全契约且互不破坏。
+- 使用嵌入式 SDK 的应用可按[账号目录与加密中继部署说明](directory-host/README.md)运行 `sdk/server.ts`，提供账号注册、设备审批与撤销、应用隔离服务目录和加密 `service-v1` WebSocket 中继。已有 `authority.cgi` 或 `tandem link serve` 部署需单独核对签发身份与设备授权。
 - 自托管目录通过 `dataDir` 持久化发行方种子（`0600`）与目录状态，客户端只需普通应用出站 HTTP(S)/WebSocket/TCP 权限，无需系统 VPN、虚拟网卡或全局代理。
 - 与旧客户端兼容：`tandem link serve` 同时接纳 `host-v1`、数值端口与 `service-v1`，不同范围严格隔离不交叉匹配；未升级旧客户端无法加入 `service-v1` 命名服务。

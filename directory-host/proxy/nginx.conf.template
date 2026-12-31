@@ -1,0 +1,158 @@
+worker_processes auto;
+pid /tmp/nginx.pid;
+error_log /dev/stderr notice;
+
+events {
+    worker_connections 1024;
+}
+
+http {
+    include       /etc/nginx/mime.types;
+    default_type  application/octet-stream;
+    server_tokens off;
+
+    access_log /dev/stdout;
+
+    # Non-root read-only rootfs temp paths (backed by tmpfs)
+    client_body_temp_path /tmp/nginx-client-body;
+    proxy_temp_path       /tmp/nginx-proxy;
+    fastcgi_temp_path     /tmp/nginx-fastcgi;
+    uwsgi_temp_path       /tmp/nginx-uwsgi;
+    scgi_temp_path        /tmp/nginx-scgi;
+
+    sendfile on;
+    tcp_nopush on;
+    tcp_nodelay on;
+    keepalive_timeout 65s;
+
+    # Trusted upstream proxy real-IP extraction
+    set_real_ip_from ${TANDEM_TRUSTED_PROXY_CIDR};
+    real_ip_header ${TANDEM_REAL_IP_HEADER};
+    real_ip_recursive on;
+
+    # Basic rate limiting and per-IP connection caps
+    limit_req_zone $binary_remote_addr zone=tandem_api:10m rate=${TANDEM_API_RATE_LIMIT};
+    limit_req_zone $binary_remote_addr zone=tandem_ws:10m rate=${TANDEM_WS_RATE_LIMIT};
+    limit_conn_zone $binary_remote_addr zone=tandem_conn:10m;
+    limit_req_status 429;
+    limit_conn_status 429;
+
+    map $http_upgrade $connection_upgrade {
+        default upgrade;
+        ''      close;
+    }
+
+    upstream tandem_directory {
+        server ${TANDEM_UPSTREAM_HOST}:${TANDEM_UPSTREAM_PORT};
+        keepalive 32;
+    }
+
+    # HTTPS/WSS + HTTP/2 ONLY. Plaintext HTTP port 80 is intentionally disabled.
+    server {
+        listen 8443 ssl;
+        http2 on;
+        server_name _;
+
+        ssl_certificate     /certs/tls.crt;
+        ssl_certificate_key /certs/tls.key;
+        ssl_protocols       TLSv1.2 TLSv1.3;
+        ssl_prefer_server_ciphers off;
+        ssl_session_cache   shared:TandemTLS:10m;
+        ssl_session_timeout 10m;
+        ssl_session_tickets off;
+
+        client_max_body_size ${TANDEM_MAX_BODY_SIZE};
+
+        add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
+        add_header X-Content-Type-Options "nosniff" always;
+        add_header X-Frame-Options "DENY" always;
+
+        # Reject plaintext HTTP sent to the TLS listener cleanly
+        error_page 497 =400 @reject_plaintext;
+        location @reject_plaintext {
+            default_type application/json;
+            return 400 '{"ok":false,"error":"https_required"}\n';
+        }
+
+        # Public client profile.json (directoryUrl, issuerId, relayUrl only; mounted read-only)
+        location = /profile.json {
+            limit_except GET HEAD { deny all; }
+            limit_req zone=tandem_api burst=${TANDEM_API_BURST} nodelay;
+            limit_conn tandem_conn ${TANDEM_CONN_PER_IP};
+            alias /public/profile.json;
+            default_type application/json;
+            add_header Cache-Control "no-store" always;
+            add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
+            add_header X-Content-Type-Options "nosniff" always;
+        }
+
+        # Public issuer/health probe
+        location = /v1/issuer {
+            limit_except GET HEAD { deny all; }
+            limit_req zone=tandem_api burst=${TANDEM_API_BURST} nodelay;
+            limit_conn tandem_conn ${TANDEM_CONN_PER_IP};
+            proxy_pass http://tandem_directory;
+            proxy_http_version 1.1;
+            proxy_set_header Connection "";
+            proxy_set_header Host $host;
+            proxy_set_header X-Real-IP $remote_addr;
+            proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+            proxy_set_header X-Forwarded-Proto https;
+            proxy_read_timeout 30s;
+        }
+
+        # Signed directory HTTP RPC
+        location = /v1/directory/op {
+            limit_except POST { deny all; }
+            limit_req zone=tandem_api burst=${TANDEM_API_BURST} nodelay;
+            limit_conn tandem_conn ${TANDEM_CONN_PER_IP};
+            proxy_pass http://tandem_directory;
+            proxy_http_version 1.1;
+            proxy_set_header Connection "";
+            proxy_set_header Host $host;
+            proxy_set_header X-Real-IP $remote_addr;
+            proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+            proxy_set_header X-Forwarded-Proto https;
+            proxy_read_timeout 30s;
+        }
+
+        # Authenticated WebSocket live events
+        location = /v1/events {
+            limit_req zone=tandem_ws burst=${TANDEM_WS_BURST} nodelay;
+            limit_conn tandem_conn ${TANDEM_CONN_PER_IP};
+            proxy_pass http://tandem_directory;
+            proxy_http_version 1.1;
+            proxy_set_header Upgrade $http_upgrade;
+            proxy_set_header Connection $connection_upgrade;
+            proxy_set_header Host $host;
+            proxy_set_header X-Real-IP $remote_addr;
+            proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+            proxy_set_header X-Forwarded-Proto https;
+            proxy_buffering off;
+            proxy_read_timeout 3600s;
+            proxy_send_timeout 3600s;
+        }
+
+        # Authenticated encrypted service-v1 WebSocket relay
+        location = /v1/relay/service-v1 {
+            limit_req zone=tandem_ws burst=${TANDEM_WS_BURST} nodelay;
+            limit_conn tandem_conn ${TANDEM_CONN_PER_IP};
+            proxy_pass http://tandem_directory;
+            proxy_http_version 1.1;
+            proxy_set_header Upgrade $http_upgrade;
+            proxy_set_header Connection $connection_upgrade;
+            proxy_set_header Host $host;
+            proxy_set_header X-Real-IP $remote_addr;
+            proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+            proxy_set_header X-Forwarded-Proto https;
+            proxy_buffering off;
+            proxy_read_timeout 3600s;
+            proxy_send_timeout 3600s;
+        }
+
+        # Deny all other paths
+        location / {
+            return 404;
+        }
+    }
+}

@@ -1,0 +1,85 @@
+name: tandem-directory-host
+
+services:
+  directory:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        SDK_ARCHIVE: ${TANDEM_SDK_ARCHIVE:-Tandem-SDK-linux-x86_64.tar.gz}
+    user: "1000:1000"
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=64m
+    environment:
+      TANDEM_PUBLIC_DIRECTORY_URL: ${TANDEM_PUBLIC_DIRECTORY_URL:?TANDEM_PUBLIC_DIRECTORY_URL must be set to https://...}
+      TANDEM_PUBLIC_RELAY_URL: ${TANDEM_PUBLIC_RELAY_URL:-}
+      TANDEM_INTERNAL_HOST: ${TANDEM_INTERNAL_HOST:-0.0.0.0}
+      TANDEM_INTERNAL_PORT: ${TANDEM_INTERNAL_PORT:-8780}
+      TANDEM_DATA_DIR: /data
+      TANDEM_PUBLIC_DIR: /public
+    volumes:
+      # Private issuer.seed, directory-state.json, and .directory.lock (exclusive to directory container)
+      - directory_state:/data
+      # Public client profile.json only (read-only mounted by reverse proxy)
+      - directory_public:/public
+    networks:
+      - backend
+    healthcheck:
+      test: ["CMD", "bun", "-e", "const r = await fetch('http://127.0.0.1:${TANDEM_INTERNAL_PORT:-8780}/v1/issuer'); if (!r.ok) process.exit(1);"]
+      interval: 15s
+      timeout: 3s
+      retries: 3
+      start_period: 5s
+    restart: unless-stopped
+
+  proxy:
+    image: nginx:alpine
+    depends_on:
+      directory:
+        condition: service_healthy
+    user: "101:101"
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=32m
+    environment:
+      TANDEM_UPSTREAM_HOST: directory
+      TANDEM_UPSTREAM_PORT: ${TANDEM_INTERNAL_PORT:-8780}
+      TANDEM_TRUSTED_PROXY_CIDR: ${TANDEM_TRUSTED_PROXY_CIDR:-127.0.0.1/32}
+      TANDEM_REAL_IP_HEADER: ${TANDEM_REAL_IP_HEADER:-X-Forwarded-For}
+      TANDEM_API_RATE_LIMIT: ${TANDEM_API_RATE_LIMIT:-20r/s}
+      TANDEM_API_BURST: ${TANDEM_API_BURST:-40}
+      TANDEM_WS_RATE_LIMIT: ${TANDEM_WS_RATE_LIMIT:-10r/s}
+      TANDEM_WS_BURST: ${TANDEM_WS_BURST:-20}
+      TANDEM_CONN_PER_IP: ${TANDEM_CONN_PER_IP:-32}
+      TANDEM_MAX_BODY_SIZE: ${TANDEM_MAX_BODY_SIZE:-1m}
+    volumes:
+      - ./proxy/nginx.conf.template:/etc/tandem/nginx.conf.template:ro
+      - ./proxy/start-proxy.sh:/etc/tandem/start-proxy.sh:ro
+      - ${TANDEM_TLS_DIR:-./certs}:/certs:ro
+      - directory_public:/public:ro
+    entrypoint: ["/bin/sh", "/etc/tandem/start-proxy.sh"]
+    # HTTPS/WSS only (port 80 is intentionally never exposed). Loopback by default.
+    ports:
+      - "${TANDEM_PROXY_BIND_ADDR:-127.0.0.1}:${TANDEM_PROXY_HTTPS_PORT:-8443}:8443"
+    networks:
+      - backend
+      - ingress
+    restart: unless-stopped
+
+networks:
+  backend:
+    internal: true
+  ingress:
+
+volumes:
+  directory_state:
+  directory_public:
