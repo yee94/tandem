@@ -87,7 +87,7 @@ write_manifest() {
   cat > "$dest" <<EOF
 {
   "contract": "tandem.network/1",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "platform": "${platform}",
   "arch": "${arch}",
   "abiMajor": 1,

@@ -902,4 +902,322 @@ describe("Tandem Pre-Release Security, Isolation, Persistence & Reliability", ()
       rmSync(ksB1Dir, { recursive: true, force: true });
     }
   });
+
+  test("Login ticket security: single-use, concurrency, server-clock expiry, no account override, non-persistence, revocation/signOut/epoch invalidation, and cross-directory isolation", async () => {
+    const dataDir = makeTempDir("tandem-ticket-persist-");
+    const ksOwnerDir = makeTempDir("tandem-ticket-ks-owner-");
+    const ksJoinerDir = makeTempDir("tandem-ticket-ks-joiner-");
+    let clockMs = Date.now();
+    let server1: TandemDirectoryServer | null = null;
+    let server2: TandemDirectoryServer | null = null;
+    let otherDirServer: TandemDirectoryServer | null = null;
+    const nets: TandemNetwork[] = [];
+
+    try {
+      server1 = await TandemDirectoryServer.start({
+        host: "127.0.0.1",
+        port: 0,
+        dataDir,
+        now: () => clockMs,
+      });
+      otherDirServer = await TandemDirectoryServer.start({
+        host: "127.0.0.1",
+        port: 0,
+      });
+
+      const mkProfile = (srv: TandemDirectoryServer, instanceId: string) => ({
+        directoryUrl: srv.directoryUrl,
+        relayUrl: srv.relayUrl,
+        issuerId: srv.issuerId,
+        instanceId,
+        displayName: instanceId,
+        enableDirectListen: false,
+      });
+
+      const owner = await Tandem.open("yuri", mkProfile(server1, "inst-owner"), createFileKeyStore(ksOwnerDir), {});
+      const helper = await Tandem.open("yuri", mkProfile(server1, "inst-helper"), createMemoryKeyStore(), {});
+      const acctB = await Tandem.open("yuri", mkProfile(server1, "inst-b"), createMemoryKeyStore(), {});
+      nets.push(owner, helper, acctB);
+
+      const regA = await owner.account.register({ requestId: "lt-reg-a", accountId: "lt-alpha" });
+      await acctB.account.register({ requestId: "lt-reg-b", accountId: "lt-beta" });
+
+      // Add helper as second approver on lt-alpha
+      await helper.account.signIn({ requestId: "lt-join-h", accountId: "lt-alpha", networkId: regA.networkId });
+      await owner.account.approve({ requestId: "lt-app-h", joinRequestId: "lt-join-h", expectedEpoch: 1 });
+      await helper.account.claimDecision("lt-join-h");
+
+      // Helper for raw signed HTTP POST to server1 using server1's clock
+      const postRawSigned = async (
+        deviceId: string,
+        signFn: (msg: string) => string,
+        bodyObj: Record<string, unknown>,
+      ) => {
+        const bodyText = JSON.stringify(bodyObj);
+        const nonce = `lt-${clockMs}-${Math.random().toString(16).slice(2, 10)}`;
+        const bodyHash = sha256Hex(new TextEncoder().encode(bodyText));
+        const canonical = `Tandem/http-auth/v1|POST|/v1/directory/op|${server1!.issuerId}|${deviceId}|${clockMs}|${nonce}|${bodyHash}`;
+        return await fetch(`${server1!.directoryUrl}/v1/directory/op`, {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            "x-tandem-auth-version": "1",
+            "x-tandem-device-id": deviceId,
+            "x-tandem-timestamp": String(clockMs),
+            "x-tandem-nonce": nonce,
+            "x-tandem-signature": signFn(canonical),
+          },
+          body: bodyText,
+        });
+      };
+
+      // 1. Cross-account / unauthenticated create_login_ticket MUST be denied
+      const crossCreateResp = await postRawSigned(acctB.self.deviceId, (m) => acctB.signAuthMessage(m), {
+        op: "create_login_ticket",
+        accountId: "lt-alpha",
+        networkId: regA.networkId,
+        appId: "yuri",
+        deviceId: acctB.self.deviceId,
+        instanceId: acctB.self.instanceId,
+        appGrant: acctB.currentAppGrant,
+      });
+      const crossCreateJson = (await crossCreateResp.json()) as { ok: boolean; error?: string };
+      expect(crossCreateJson.ok).toBe(false);
+      expect(crossCreateJson.error).toBe("denied");
+
+      // 2. Server ignores client-supplied nowMs when issuing tickets, and issuing does NOT write disk!
+      const statePath = join(dataDir, "directory-state.json");
+      await Bun.sleep(20);
+      const statBeforeIssue = statSync(statePath);
+
+      const rawIssueResp = await postRawSigned(owner.self.deviceId, (m) => owner.signAuthMessage(m), {
+        op: "create_login_ticket",
+        accountId: "lt-alpha",
+        networkId: regA.networkId,
+        appId: "yuri",
+        deviceId: owner.self.deviceId,
+        instanceId: owner.self.instanceId,
+        appGrant: owner.currentAppGrant,
+        nowMs: 1, // Attempt to manipulate expiry via client clock!
+      });
+      const rawIssueJson = (await rawIssueResp.json()) as { ok: boolean; ticket?: string; expiresAt?: number };
+      expect(rawIssueJson.ok).toBe(true);
+      expect(rawIssueJson.ticket).toMatch(/^[0-9a-f]{64}$/);
+      expect(rawIssueJson.expiresAt).toBeGreaterThan(clockMs);
+      expect(rawIssueJson.expiresAt!).toBeLessThanOrEqual(clockMs + 5 * 60_000);
+
+      const statAfterIssue = statSync(statePath);
+      expect(statAfterIssue.mtimeMs).toBe(statBeforeIssue.mtimeMs);
+      expect(statAfterIssue.ino).toBe(statBeforeIssue.ino);
+      expect(readFileSync(statePath, "utf8")).not.toContain(rawIssueJson.ticket!);
+
+      // create_login_ticket accepts same input as list_pending (including omitted networkId)
+      const omittedNetResp = await postRawSigned(owner.self.deviceId, (m) => owner.signAuthMessage(m), {
+        op: "create_login_ticket",
+        accountId: "lt-alpha",
+        appId: "yuri",
+        deviceId: owner.self.deviceId,
+        instanceId: owner.self.instanceId,
+        appGrant: owner.currentAppGrant,
+      });
+      const omittedNetJson = (await omittedNetResp.json()) as { ok: boolean; ticket?: string; expiresAt?: number };
+      expect(omittedNetJson.ok).toBe(true);
+      expect(omittedNetJson.ticket).toMatch(/^[0-9a-f]{64}$/);
+      expect(omittedNetJson.expiresAt).toBeGreaterThan(clockMs);
+
+      // 3. Client MUST NOT specify accountId or networkId in redeem_login_ticket
+      const joiner1 = await Tandem.open("yuri", mkProfile(server1, "inst-j1"), createFileKeyStore(ksJoinerDir), {});
+      const joiner2 = await Tandem.open("yuri", mkProfile(server1, "inst-j2"), createMemoryKeyStore(), {});
+      nets.push(joiner1, joiner2);
+
+      const overrideAcctResp = await postRawSigned(joiner1.self.deviceId, (m) => joiner1.signAuthMessage(m), {
+        op: "redeem_login_ticket",
+        ticket: rawIssueJson.ticket,
+        requestId: "lt-override-acct",
+        accountId: "lt-beta",
+        appId: "yuri",
+        deviceId: joiner1.self.deviceId,
+        instanceId: joiner1.self.instanceId,
+        displayName: "Joiner-1",
+      });
+      const overrideAcctJson = (await overrideAcctResp.json()) as { ok: boolean; error?: string };
+      expect(overrideAcctJson.ok).toBe(false);
+
+      const overrideNetResp = await postRawSigned(joiner1.self.deviceId, (m) => joiner1.signAuthMessage(m), {
+        op: "redeem_login_ticket",
+        ticket: rawIssueJson.ticket,
+        requestId: "lt-override-net",
+        networkId: "net-forged",
+        appId: "yuri",
+        deviceId: joiner1.self.deviceId,
+        instanceId: joiner1.self.instanceId,
+        displayName: "Joiner-1",
+      });
+      const overrideNetJson = (await overrideNetResp.json()) as { ok: boolean; error?: string };
+      expect(overrideNetJson.ok).toBe(false);
+
+      // Malformed ticket (uppercase / wrong length) MUST be rejected
+      await expect(
+        joiner1.account.redeemLoginTicket({
+          ticket: "A".repeat(64),
+          requestId: "lt-bad-hex",
+        }),
+      ).rejects.toThrow(/invalid_arg|denied/);
+
+      // 4. Concurrent redeem race on the same ticket: strictly ONE succeeds, the other fails!
+      const [rA, rB] = await Promise.allSettled([
+        joiner1.account.redeemLoginTicket({ ticket: rawIssueJson.ticket!, requestId: "lt-race-1", displayName: "J1" }),
+        joiner2.account.redeemLoginTicket({ ticket: rawIssueJson.ticket!, requestId: "lt-race-2", displayName: "J2" }),
+      ]);
+      const fulfilled = [rA, rB].filter((r) => r.status === "fulfilled");
+      const rejected = [rA, rB].filter((r) => r.status === "rejected");
+      expect(fulfilled.length).toBe(1);
+      expect(rejected.length).toBe(1);
+
+      // Replaying the consumed ticket MUST fail
+      await expect(
+        joiner2.account.redeemLoginTicket({ ticket: rawIssueJson.ticket!, requestId: "lt-replay" }),
+      ).rejects.toThrow(/denied/);
+
+      // Neither server disk nor joiner FileKeyStore persists the ticket or an unapproved session
+      expect(readFileSync(statePath, "utf8")).not.toContain(rawIssueJson.ticket!);
+      const pendingJoiner = rA.status === "fulfilled" ? joiner1 : joiner2;
+      const pendingReqId = rA.status === "fulfilled" ? "lt-race-1" : "lt-race-2";
+      expect(pendingJoiner.currentAppGrant).toBe("");
+
+      // 5. Already-logged-in client MUST refuse implicit account switch on redeemLoginTicket,
+      //    and server MUST refuse active same-account device trying to bypass approval via redeem_login_ticket
+      const ticketForSwitchCheck = await owner.account.createLoginTicket();
+      await expect(
+        acctB.account.redeemLoginTicket({ ticket: ticketForSwitchCheck.ticket, requestId: "lt-switch-b" }),
+      ).rejects.toThrow(/denied/);
+      expect(acctB.self.accountId).toBe("lt-beta");
+
+      const activeBypassResp = await postRawSigned(helper.self.deviceId, (m) => helper.signAuthMessage(m), {
+        op: "redeem_login_ticket",
+        ticket: ticketForSwitchCheck.ticket,
+        requestId: "lt-active-bypass",
+        appId: "yuri",
+        deviceId: helper.self.deviceId,
+        instanceId: helper.self.instanceId,
+        displayName: "Helper",
+      });
+      const activeBypassJson = (await activeBypassResp.json()) as { ok: boolean; state?: string; app_grant?: string };
+      expect(activeBypassJson.ok).toBe(false);
+      expect(activeBypassJson.state).not.toBe("active");
+      expect(activeBypassJson.app_grant ?? "").toBe("");
+
+      // 6. Cross-directory isolation: ticket from server1 MUST fail on otherDirServer
+      const ticketCrossDir = await owner.account.createLoginTicket();
+      const otherClient = await Tandem.open("yuri", mkProfile(otherDirServer, "inst-other-dir"), createMemoryKeyStore(), {});
+      nets.push(otherClient);
+      await expect(
+        otherClient.account.redeemLoginTicket({ ticket: ticketCrossDir.ticket, requestId: "lt-cross-dir" }),
+      ).rejects.toThrow(/denied/);
+
+      // 7. Ticket invalidated on issuer sign_out (even though membershipEpoch does NOT change!)
+      const ticketFromHelperSignOut = await helper.account.createLoginTicket();
+      await helper.account.signOut();
+      const joinerAfterSignOut = await Tandem.open("yuri", mkProfile(server1, "inst-j-so"), createMemoryKeyStore(), {});
+      nets.push(joinerAfterSignOut);
+      await expect(
+        joinerAfterSignOut.account.redeemLoginTicket({ ticket: ticketFromHelperSignOut.ticket, requestId: "lt-after-so" }),
+      ).rejects.toThrow(/denied/);
+
+      // Re-add a third approver helper2 so we can test issuer revocation & epoch change
+      const helper2 = await Tandem.open("yuri", mkProfile(server1, "inst-helper2"), createMemoryKeyStore(), {});
+      nets.push(helper2);
+      await helper2.account.signIn({ requestId: "lt-join-h2", accountId: "lt-alpha", networkId: regA.networkId });
+      const stBeforeH2 = await owner.account.status();
+
+      // 8. Ticket invalidated on membershipEpoch change (approve increments epoch!)
+      const ticketBeforeEpoch = await owner.account.createLoginTicket();
+      await owner.account.approve({
+        requestId: "lt-app-h2",
+        joinRequestId: "lt-join-h2",
+        expectedEpoch: stBeforeH2.membershipEpoch,
+      });
+      await helper2.account.claimDecision("lt-join-h2");
+      await expect(
+        joinerAfterSignOut.account.redeemLoginTicket({ ticket: ticketBeforeEpoch.ticket, requestId: "lt-after-epoch" }),
+      ).rejects.toThrow(/denied/);
+
+      // 9. Ticket invalidated when issuer device is revoked, AND revoked device cannot redeem a fresh ticket!
+      const ticketFromHelper2 = await helper2.account.createLoginTicket();
+      const stBeforeRev = await owner.account.status();
+      await owner.account.revoke({
+        requestId: "lt-rev-h2",
+        targetDeviceId: helper2.self.deviceId,
+        expectedEpoch: stBeforeRev.membershipEpoch,
+      });
+      await expect(
+        joinerAfterSignOut.account.redeemLoginTicket({ ticket: ticketFromHelper2.ticket, requestId: "lt-after-rev" }),
+      ).rejects.toThrow(/denied/);
+
+      const freshTicketForRevoked = await owner.account.createLoginTicket();
+      const revokedRedeemResp = await postRawSigned(helper2.self.deviceId, (m) => helper2.signAuthMessage(m), {
+        op: "redeem_login_ticket",
+        ticket: freshTicketForRevoked.ticket,
+        requestId: "lt-revoked-self-redeem",
+        appId: "yuri",
+        deviceId: helper2.self.deviceId,
+        instanceId: helper2.self.instanceId,
+        displayName: "Revoked-H2",
+      });
+      const revokedRedeemJson = (await revokedRedeemResp.json()) as { ok: boolean; error?: string };
+      expect(revokedRedeemJson.ok).toBe(false);
+      expect(revokedRedeemJson.error).toBe("revoked");
+
+      // 10. Ticket expiry enforced by authoritative server clock (expiresAt <= serverNow)
+      const ticketForExpiry = await owner.account.createLoginTicket();
+      clockMs = ticketForExpiry.expiresAt; // Advance server clock to exact expiry boundary
+      const expiredResp = await postRawSigned(joinerAfterSignOut.self.deviceId, (m) => joinerAfterSignOut.signAuthMessage(m), {
+        op: "redeem_login_ticket",
+        ticket: ticketForExpiry.ticket,
+        requestId: "lt-expired",
+        appId: "yuri",
+        deviceId: joinerAfterSignOut.self.deviceId,
+        instanceId: joinerAfterSignOut.self.instanceId,
+        displayName: "Late-Joiner",
+      });
+      const expiredJson = (await expiredResp.json()) as { ok: boolean; error?: string };
+      expect(expiredJson.ok).toBe(false);
+      expect(expiredJson.error).toBe("expired");
+
+      // 11. Restart clears unredeemed in-memory tickets, while already-redeemed pending JoinRequest survives!
+      clockMs = Date.now();
+      const ticketBeforeRestart = await owner.account.createLoginTicket();
+      expect(readFileSync(statePath, "utf8")).not.toContain(ticketBeforeRestart.ticket);
+
+      await server1.close();
+      server1 = null;
+
+      server2 = await TandemDirectoryServer.start({
+        host: "127.0.0.1",
+        port: 0,
+        dataDir,
+      });
+
+      const ownerRestarted = await Tandem.open("yuri", mkProfile(server2, "inst-owner"), createFileKeyStore(ksOwnerDir), {});
+      const postRestartJoiner = await Tandem.open("yuri", mkProfile(server2, "inst-post-r"), createMemoryKeyStore(), {});
+      nets.push(ownerRestarted, postRestartJoiner);
+
+      // Unredeemed ticket from before restart MUST fail
+      await expect(
+        postRestartJoiner.account.redeemLoginTicket({ ticket: ticketBeforeRestart.ticket, requestId: "lt-post-restart" }),
+      ).rejects.toThrow(/denied/);
+
+      // Already-redeemed pending join request from step 4 MUST still be pending after restart
+      const pendingAfterRestart = await ownerRestarted.account.listPending();
+      expect(pendingAfterRestart.some((p) => p.requestId === pendingReqId)).toBe(true);
+    } finally {
+      for (const n of nets) await n.close();
+      if (server1) await server1.close();
+      if (server2) await server2.close();
+      if (otherDirServer) await otherDirServer.close();
+      rmSync(dataDir, { recursive: true, force: true });
+      rmSync(ksOwnerDir, { recursive: true, force: true });
+      rmSync(ksJoinerDir, { recursive: true, force: true });
+    }
+  });
 });

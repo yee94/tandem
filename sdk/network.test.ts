@@ -446,4 +446,115 @@ describe("Tandem 001 Embedded Network SDK (Real Native Blood + Real Sockets)", (
       await server.close();
     }
   });
+
+  test("Login ticket end-to-end: createLoginTicket -> redeemLoginTicket -> pending (zero resources) -> approve/reject -> claimDecision", async () => {
+    const server = await TandemDirectoryServer.start({ host: "127.0.0.1", port: 0 });
+    const nets: TandemNetwork[] = [];
+    try {
+      const mkProfile = (instanceId: string, displayName: string) => ({
+        directoryUrl: server.directoryUrl,
+        relayUrl: server.relayUrl,
+        issuerId: server.issuerId,
+        instanceId,
+        displayName,
+      });
+
+      const d1 = await Tandem.open("yuri", mkProfile("inst-t1", "Owner-1"), createMemoryKeyStore(), {});
+      nets.push(d1);
+      const reg = await d1.account.register({ requestId: "reg-ticket-e2e", accountId: "acct-ticket" });
+
+      // 1. Authorized owner creates short-lived random 64-hex login tickets
+      const ticket1 = await d1.account.createLoginTicket();
+      const ticket2 = await d1.account.createLoginTicket();
+      expect(ticket1.ticket).toMatch(/^[0-9a-f]{64}$/);
+      expect(ticket2.ticket).toMatch(/^[0-9a-f]{64}$/);
+      expect(ticket1.ticket).not.toBe(ticket2.ticket);
+      expect(ticket1.expiresAt).toBeGreaterThan(Date.now());
+      expect(ticket1.expiresAt).toBeLessThanOrEqual(Date.now() + 10 * 60_000);
+
+      // 2. New device redeems ticket1 without knowing accountId or networkId
+      const d2 = await Tandem.open("yuri", mkProfile("inst-t2", "Joiner-2"), createMemoryKeyStore(), {});
+      nets.push(d2);
+      const redeemed = await d2.account.redeemLoginTicket({
+        ticket: ticket1.ticket,
+        requestId: "join-ticket-2",
+        displayName: "Joiner-2",
+      });
+      expect(redeemed.accountId).toBe("acct-ticket");
+      expect(redeemed.networkId).toBe(reg.networkId);
+      expect(redeemed.state).toBe("pending");
+      expect(redeemed.membership).toBeUndefined();
+      expect(redeemed.appInstanceGrant).toBeUndefined();
+      expect(redeemed.joinRequest?.requestId).toBe("join-ticket-2");
+      expect(redeemed.joinRequest?.deviceIdentity).toBe(d2.self.deviceId);
+      expect(redeemed.joinRequest?.accountId).toBe("acct-ticket");
+      expect(redeemed.joinRequest?.networkId).toBe(reg.networkId);
+
+      // 3. Before approval, d2 holds zero grant and zero listening/service resources
+      expect(d2.currentAppGrant).toBe("");
+      expect(d2.getDirectEndpoints().length).toBe(0);
+      await expect(
+        d2.publish("blocked-svc", 1, {}, async (s) => {
+          await s.close();
+        }),
+      ).rejects.toThrow(/denied/);
+      await expect(d2.refreshOffers("any-svc", 1)).rejects.toThrow(/denied/);
+      await expect(d2.account.createLoginTicket()).rejects.toThrow(/denied/);
+
+      // 4. Existing approve/claimDecision flow completes onboarding
+      const pending = await d1.account.listPending();
+      expect(pending.some((p) => p.requestId === "join-ticket-2" && p.deviceIdentity === d2.self.deviceId)).toBe(true);
+      await d1.account.approve({
+        requestId: "app-ticket-2",
+        joinRequestId: "join-ticket-2",
+        expectedEpoch: 1,
+      });
+      const claimed = await d2.account.claimDecision("join-ticket-2");
+      expect(claimed.state).toBe("active");
+      expect(claimed.membership?.principal.accountId).toBe("acct-ticket");
+      expect(claimed.membership?.principal.networkId).toBe(reg.networkId);
+      expect(claimed.appInstanceGrant).toBeTruthy();
+
+      // Active d2 can now discover and call a service published by d1
+      const lease = await d1.publish("greet", 1, {}, async (stream) => {
+        const req = await stream.read();
+        await stream.write(new TextEncoder().encode(`hi:${new TextDecoder().decode(req ?? new Uint8Array())}`));
+        await stream.shutdownWrite();
+      });
+      const offers = await d2.listOffers("greet", 1);
+      expect(offers.length).toBe(1);
+      const routes = d2.select(offers, { preferLocal: false, preferDirect: true });
+      const stream = await d2.open(routes[0]!, "greet.call", d2.currentAppGrant);
+      await stream.write(new TextEncoder().encode("via-ticket"));
+      await stream.shutdownWrite();
+      expect(new TextDecoder().decode((await stream.read()) ?? new Uint8Array())).toBe("hi:via-ticket");
+      await stream.close();
+      await lease.withdraw();
+
+      // 5. Reject path: ticket issued at new epoch, redeemed by d3, rejected by d2 (approver)
+      const ticket3 = await d2.account.createLoginTicket();
+      const d3 = await Tandem.open("yuri", mkProfile("inst-t3", "Rejected-3"), createMemoryKeyStore(), {});
+      nets.push(d3);
+      const redeemed3 = await d3.account.redeemLoginTicket({
+        ticket: ticket3.ticket,
+        requestId: "join-ticket-3",
+        displayName: "Rejected-3",
+      });
+      expect(redeemed3.state).toBe("pending");
+      expect(redeemed3.accountId).toBe("acct-ticket");
+      const st2 = await d2.account.status();
+      await d2.account.reject({
+        requestId: "rej-ticket-3",
+        joinRequestId: "join-ticket-3",
+        expectedEpoch: st2.membershipEpoch,
+      });
+      const claimed3 = await d3.account.claimDecision("join-ticket-3");
+      expect(claimed3.state).toBe("rejected");
+      expect(d3.currentAppGrant).toBe("");
+      expect(d3.getDirectEndpoints().length).toBe(0);
+    } finally {
+      for (const n of nets) await n.close();
+      await server.close();
+    }
+  });
 });

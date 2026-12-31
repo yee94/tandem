@@ -46,6 +46,7 @@ JoinDecision = { requestId, decision, approver, membershipEpoch, sealedGrant? }
 - `issuerId` 绑定已核验的服务身份。设备名、IP 和别名可改，不可充当主键。实例 ID 由宿主持久化，同机多实例互不抢占。重新安装或恢复克隆件需重新登记写入身份。
 - 账号服务对 `register(requestId)` 幂等开通账号与个人网络，创建者取得首个有效成员资格。重复注册不能产生第二个网络。不同部署的同名账号互不可见。
 - 新设备 `signIn → pending → active | rejected | expired`。已有审批权的任一设备核验申请后批准一次。双方不同时在线时，服务只保留限时申请和交给申请设备的密封授权包。申请只能领取一次，重试按请求 ID 取同一决议。最后一个管理员退出前需转移审批权或确认恢复能力。
+- 已审批设备可通过目录 `POST /v1/directory/op` 的 `create_login_ticket`（输入与 `list_pending` 相同）签发短期一次性登录票据 `{ ok: true, ticket, expiresAt }`（`ticket` 为 32 随机字节的 64 位小写 hex，`expiresAt` 为服务端毫秒时间戳，仅存内存不落盘）。新设备通过 `redeem_login_ticket`（输入 `{ ticket, requestId, appId, deviceId, instanceId, displayName }`，禁止客户端指定 `accountId`/`networkId`）兑换票据，返回与 `sign_in` 相同并附加顶层 `accountId`、`networkId`；兑换仅发起待审批申请，走原有 `approve`/`claimDecision` 流程，授权前不分配任何凭证或监听资源。签发者撤权、退出或账号 `membershipEpoch` 变化时，已有票据立即失效。自托管目录必须先通过已有受信配置确立 `directoryUrl` 与 `issuerId`，链接不可覆盖目录或签发方。
 - 同账号登录多个应用时复用登录体验。应用加入需要绑定到已批准的应用实例凭证，不能只凭传入的 `appId`。默认跨应用不枚举服务、不读数据、不借用密钥。宿主仅获得当前应用的授权上下文。
 - 签出关闭本实例的公告、流与订阅，清理敏感缓存。撤销改变成员代次，推送到所有在线实例并立即中断相关流。授权过期后不可凭缓存继续访问。遗失全部设备时，账号恢复只能重建网络资格，应用数据恢复由宿主负责。
 - 多个账号服务实例共享有序的成员变更记录。审批、撤销、恢复携带预期代次和请求 ID，冲突返回 `stale_membership` 及最新代次。不能确认最新授权时拒绝扩权。
@@ -56,7 +57,7 @@ JoinDecision = { requestId, decision, approver, membershipEpoch, sealedGrant? }
 
 ```text
 Tandem.open(appId, profile, keyStore, policy) → Network
-Network.account.register | signIn | approve | reject | revoke | recover | signOut
+Network.account.register | signIn | createLoginTicket | redeemLoginTicket | approve | reject | revoke | recover | signOut
 Network.join(networkId) → Membership
 Network.publish(service, version, opaqueMetadata, handler) → Lease
 Lease.update(metadata) | renew() | withdraw()

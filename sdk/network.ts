@@ -204,6 +204,11 @@ export interface AccountStatus {
   reason?: string;
 }
 
+export interface LoginTicket {
+  ticket: string;
+  expiresAt: number;
+}
+
 export interface StreamCaller {
   principal: Principal;
   purpose: string;
@@ -1838,6 +1843,86 @@ export class TandemNetwork {
         joinRequest: state === "pending" || state === "expired" ? (out.join_request as JoinRequest) : undefined,
         decision: out.decision ? (out.decision as JoinDecision) : undefined,
         appInstanceGrant: typeof out.app_grant === "string" && out.app_grant ? out.app_grant : undefined,
+      };
+    },
+
+    createLoginTicket: async (): Promise<LoginTicket> => {
+      if (this.closed) {
+        throw new TandemError("cancelled", "Network is closed");
+      }
+      if (!this.isAuthenticatedActive()) {
+        throw new TandemError(
+          this.selfRevoked ? "revoked" : "denied",
+          "Must hold active membership before creating a login ticket",
+        );
+      }
+      const out = await this.postDir({
+        op: "create_login_ticket",
+        accountId: this.accountId,
+        networkId: this.networkId,
+        appId: this.appId,
+        deviceId: this.devicePkHex,
+        instanceId: this.profile.instanceId,
+        appGrant: this.appGrant,
+      });
+      if (!out.ok) {
+        if (out.error === "revoked") {
+          this.handleSelfRevokedLocal();
+        }
+        throw new TandemError((out.error as OpenErrorCode) ?? "denied", `createLoginTicket failed: ${String(out.error)}`);
+      }
+      const ticket = typeof out.ticket === "string" ? out.ticket : "";
+      const expiresAt = Number(out.expiresAt ?? 0);
+      if (!/^[0-9a-f]{64}$/.test(ticket) || !Number.isSafeInteger(expiresAt) || expiresAt <= 0) {
+        throw new TandemError("internal", "Directory returned invalid login ticket response");
+      }
+      return { ticket, expiresAt };
+    },
+
+    redeemLoginTicket: async (params: { ticket: string; requestId: string; displayName?: string }) => {
+      if (this.closed) {
+        throw new TandemError("cancelled", "Network is closed");
+      }
+      if (this.accountId && this.appGrant && !this.selfRevoked) {
+        throw new TandemError("denied", "Already signed in; sign out before redeeming a login ticket");
+      }
+      if (!params || typeof params.ticket !== "string" || !/^[0-9a-f]{64}$/.test(params.ticket)) {
+        throw new TandemError("invalid_arg", "Login ticket must be a 64-character lowercase hex string");
+      }
+      if (typeof params.requestId !== "string" || !params.requestId) {
+        throw new TandemError("invalid_arg", "requestId is required");
+      }
+      const out = await this.postDir({
+        op: "redeem_login_ticket",
+        ticket: params.ticket,
+        requestId: params.requestId,
+        appId: this.appId,
+        deviceId: this.devicePkHex,
+        instanceId: this.profile.instanceId,
+        displayName: params.displayName ?? this.profile.displayName ?? this.profile.instanceId,
+      });
+      if (!out.ok) {
+        throw new TandemError((out.error as OpenErrorCode) ?? "denied", `redeemLoginTicket failed: ${String(out.error)}`);
+      }
+      const accountId = typeof out.accountId === "string" ? out.accountId : "";
+      const networkId = typeof out.networkId === "string" ? out.networkId : "";
+      const state = String(out.state ?? "pending") as "active" | "pending" | "rejected" | "expired";
+      if (!accountId || !networkId) {
+        throw new TandemError("internal", "Directory returned missing accountId or networkId");
+      }
+      if (state === "active" || (typeof out.app_grant === "string" && out.app_grant.length > 0)) {
+        throw new TandemError("denied", "Login ticket redemption must remain pending approval");
+      }
+      this.accountId = accountId;
+      this.networkId = networkId;
+      return {
+        accountId,
+        networkId,
+        state,
+        membership: undefined as Membership | undefined,
+        joinRequest: state === "pending" || state === "expired" ? (out.join_request as JoinRequest) : undefined,
+        decision: out.decision ? (out.decision as JoinDecision) : undefined,
+        appInstanceGrant: undefined as string | undefined,
       };
     },
 

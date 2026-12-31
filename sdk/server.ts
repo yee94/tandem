@@ -16,6 +16,8 @@ export interface DirectoryServerOptions {
 const PUBLIC_DIRECTORY_OPS = new Set([
   "register",
   "sign_in",
+  "create_login_ticket",
+  "redeem_login_ticket",
   "approve",
   "reject",
   "claim_decision",
@@ -36,6 +38,7 @@ const PUBLIC_DIRECTORY_OPS = new Set([
 const ALWAYS_MUTATING_OPS = new Set([
   "register",
   "sign_in",
+  "redeem_login_ticket",
   "approve",
   "reject",
   "revoke",
@@ -55,6 +58,9 @@ const MAX_PENDING_DIALERS = 256;
 const MAX_PENDING_FRAMES_PER_DIALER = 16;
 const MAX_PENDING_BYTES_PER_DIALER = 256 * 1024;
 const MAX_REPLAY_NONCES = 8192;
+const DEFAULT_LOGIN_TICKET_TTL_MS = 5 * 60_000;
+const MAX_LOGIN_TICKETS = 4096;
+const MAX_LOGIN_TICKETS_PER_ACCOUNT = 64;
 const AUTH_CLOCK_SKEW_MS = 60_000;
 const WS_AUTH_TIMEOUT_MS = 5_000;
 const RELAY_MATCH_TIMEOUT_MS = 15_000;
@@ -64,6 +70,17 @@ const HEX128_RE = /^[0-9a-f]{128}$/;
 
 const te = new TextEncoder();
 const td = new TextDecoder("utf-8", { fatal: false });
+
+interface LoginTicketRecord {
+  accountId: string;
+  networkId: string;
+  issuerDeviceId: string;
+  issuerAppId: string;
+  issuerInstanceId: string;
+  issuedEpoch: number;
+  createdAt: number;
+  expiresAt: number;
+}
 
 interface WsData {
   endpoint: "events" | "relay";
@@ -175,6 +192,9 @@ export class TandemDirectoryServer {
 
   // Bounded replay cache: key = `${deviceId}|${nonce}` -> expiresAtMs
   private readonly seenNonces = new Map<string, number>();
+
+  // In-memory short-lived one-time login tickets (NEVER persisted to disk): key = sha256Hex(ticket)
+  private readonly loginTickets = new Map<string, LoginTicketRecord>();
 
   // Authenticated live event push subscribers (strictly scoped by accountId/networkId/appId)
   private readonly eventClients = new Set<ServerWebSocket<WsData>>();
@@ -443,13 +463,246 @@ export class TandemDirectoryServer {
     return false;
   }
 
+  private pruneExpiredLoginTickets(nowMs: number): void {
+    for (const [k, rec] of this.loginTickets.entries()) {
+      if (rec.expiresAt <= nowMs) {
+        this.loginTickets.delete(k);
+      }
+    }
+  }
+
+  private invalidateAccountLoginTickets(accountId: string): void {
+    if (!accountId) return;
+    for (const [k, rec] of this.loginTickets.entries()) {
+      if (rec.accountId === accountId) {
+        this.loginTickets.delete(k);
+      }
+    }
+  }
+
+  private invalidateIssuerLoginTickets(accountId: string, issuerDeviceId: string): void {
+    if (!accountId || !issuerDeviceId) return;
+    for (const [k, rec] of this.loginTickets.entries()) {
+      if (rec.accountId === accountId && rec.issuerDeviceId === issuerDeviceId) {
+        this.loginTickets.delete(k);
+      }
+    }
+  }
+
+  private executeCreateLoginTicket(req: Record<string, unknown>, serverNow: number): Record<string, unknown> {
+    const accountId = typeof req.accountId === "string" ? req.accountId : "";
+    if (req.networkId !== undefined && typeof req.networkId !== "string") {
+      return { ok: false, error: "invalid_arg" };
+    }
+    const networkId = typeof req.networkId === "string" ? req.networkId : "";
+    const appId = typeof req.appId === "string" ? req.appId : "";
+    const deviceId = typeof req.deviceId === "string" ? req.deviceId : "";
+    const instanceId = typeof req.instanceId === "string" ? req.instanceId : "";
+    const appGrant = typeof req.appGrant === "string" ? req.appGrant : "";
+
+    if (!accountId || !appId || !HEX64_RE.test(deviceId) || !instanceId || !appGrant) {
+      return { ok: false, error: "denied" };
+    }
+
+    // Reuse authoritative native list_pending check (verifies active non-revoked admin/approver + valid appGrant + account binding)
+    const authCheck = this.lib.directoryOp(this.dirHandle, {
+      op: "list_pending",
+      accountId,
+      networkId,
+      appId,
+      deviceId,
+      instanceId,
+      appGrant,
+      nowMs: serverNow,
+    });
+    if (!authCheck.ok) {
+      return { ok: false, error: String(authCheck.error ?? "denied") };
+    }
+
+    const statusCheck = this.lib.directoryOp(this.dirHandle, {
+      op: "account_status",
+      accountId,
+      networkId,
+      appId,
+      deviceId,
+      instanceId,
+      appGrant,
+      nowMs: serverNow,
+    });
+    if (!statusCheck.ok) {
+      return { ok: false, error: String(statusCheck.error ?? "denied") };
+    }
+
+    const resolvedNetworkId = String(statusCheck.networkId ?? "");
+    const issuedEpoch = Number(statusCheck.membershipEpoch ?? 0);
+    if (!resolvedNetworkId || !Number.isSafeInteger(issuedEpoch) || issuedEpoch <= 0) {
+      return { ok: false, error: "denied" };
+    }
+
+    this.pruneExpiredLoginTickets(serverNow);
+    let accountTicketCount = 0;
+    let oldestAccountTicketKey: string | undefined;
+    for (const [k, rec] of this.loginTickets.entries()) {
+      if (rec.accountId === accountId) {
+        if (oldestAccountTicketKey === undefined) oldestAccountTicketKey = k;
+        accountTicketCount += 1;
+      }
+    }
+    if (accountTicketCount >= MAX_LOGIN_TICKETS_PER_ACCOUNT && oldestAccountTicketKey !== undefined) {
+      this.loginTickets.delete(oldestAccountTicketKey);
+    }
+    if (this.loginTickets.size >= MAX_LOGIN_TICKETS) {
+      return { ok: false, error: "would_block" };
+    }
+
+    const rawBytes = new Uint8Array(32);
+    crypto.getRandomValues(rawBytes);
+    let ticket = "";
+    for (let i = 0; i < rawBytes.length; i++) {
+      ticket += rawBytes[i]!.toString(16).padStart(2, "0");
+    }
+    const ticketHash = sha256Hex(te.encode(ticket));
+    const grantParts = appGrant.split("|");
+    const grantExpiresAt = grantParts.length === 10 ? Number(grantParts[8]) : Number.NaN;
+    const maxExpiresAt = serverNow + DEFAULT_LOGIN_TICKET_TTL_MS;
+    const expiresAt =
+      Number.isSafeInteger(grantExpiresAt) && grantExpiresAt > serverNow
+        ? Math.min(maxExpiresAt, grantExpiresAt)
+        : maxExpiresAt;
+    this.loginTickets.set(ticketHash, {
+      accountId,
+      networkId: resolvedNetworkId,
+      issuerDeviceId: deviceId,
+      issuerAppId: appId,
+      issuerInstanceId: instanceId,
+      issuedEpoch,
+      createdAt: serverNow,
+      expiresAt,
+    });
+    return { ok: true, ticket, expiresAt };
+  }
+
+  private executeRedeemLoginTicket(req: Record<string, unknown>, serverNow: number): Record<string, unknown> {
+    // Clients are strictly forbidden from specifying target accountId or networkId.
+    if (req.accountId !== undefined || req.networkId !== undefined) {
+      return { ok: false, error: "denied" };
+    }
+
+    const ticket = typeof req.ticket === "string" ? req.ticket : "";
+    const requestId = typeof req.requestId === "string" ? req.requestId : "";
+    const appId = typeof req.appId === "string" ? req.appId : "";
+    const deviceId = typeof req.deviceId === "string" ? req.deviceId : "";
+    const instanceId = typeof req.instanceId === "string" ? req.instanceId : "";
+    if (req.displayName !== undefined && typeof req.displayName !== "string") {
+      return { ok: false, error: "invalid_arg" };
+    }
+    const displayName = typeof req.displayName === "string" ? req.displayName : "";
+
+    if (!HEX64_RE.test(ticket) || !requestId || !appId || !HEX64_RE.test(deviceId) || !instanceId) {
+      return { ok: false, error: "invalid_arg" };
+    }
+
+    const ticketHash = sha256Hex(te.encode(ticket));
+    const record = this.loginTickets.get(ticketHash);
+    if (!record) {
+      return { ok: false, error: "denied" };
+    }
+    // Single-use: consume immediately before any further check to prevent replay or concurrent reuse.
+    this.loginTickets.delete(ticketHash);
+
+    if (record.expiresAt <= serverNow) {
+      return { ok: false, error: "expired" };
+    }
+
+    // Re-verify authoritative issuer state, membership epoch, and applicant eligibility inside native engine.
+    const issuerStatus = this.lib.directoryOp(this.dirHandle, {
+      op: "account_status",
+      accountId: record.accountId,
+      networkId: record.networkId,
+      deviceId: record.issuerDeviceId,
+      nowMs: serverNow,
+    });
+    if (!issuerStatus.ok) {
+      this.invalidateIssuerLoginTickets(record.accountId, record.issuerDeviceId);
+      return { ok: false, error: "denied" };
+    }
+    const currentEpoch = Number(issuerStatus.membershipEpoch ?? 0);
+    const resolvedNetworkId = String(issuerStatus.networkId ?? "");
+    if (currentEpoch !== record.issuedEpoch || resolvedNetworkId !== record.networkId) {
+      this.invalidateAccountLoginTickets(record.accountId);
+      return { ok: false, error: "denied" };
+    }
+
+    const devices =
+      (issuerStatus.devices as Array<{
+        deviceId?: string;
+        active?: boolean;
+        revoked?: boolean;
+        role?: string;
+        allowedApps?: string[];
+      }>) ?? [];
+    const issuerDev = devices.find((d) => d.deviceId === record.issuerDeviceId);
+    if (
+      !issuerDev ||
+      issuerDev.revoked ||
+      !issuerDev.active ||
+      (issuerDev.role !== "admin" && issuerDev.role !== "approver") ||
+      !Array.isArray(issuerDev.allowedApps) ||
+      !issuerDev.allowedApps.includes(record.issuerAppId)
+    ) {
+      this.invalidateIssuerLoginTickets(record.accountId, record.issuerDeviceId);
+      return { ok: false, error: "denied" };
+    }
+
+    const applicantDev = devices.find((d) => d.deviceId === deviceId);
+    if (applicantDev) {
+      if (applicantDev.revoked) {
+        return { ok: false, error: "revoked", state: "rejected" };
+      }
+      if (applicantDev.active && Array.isArray(applicantDev.allowedApps) && applicantDev.allowedApps.includes(appId)) {
+        return { ok: false, error: "denied" };
+      }
+    }
+
+    const signInRes = this.lib.directoryOp(this.dirHandle, {
+      op: "sign_in",
+      requestId,
+      accountId: record.accountId,
+      networkId: record.networkId,
+      appId,
+      deviceId,
+      instanceId,
+      displayName,
+      nowMs: serverNow,
+    });
+    if (!signInRes.ok) {
+      return signInRes;
+    }
+    // Hard invariant: login ticket redemption only creates a pending approval request, never grants active/app_grant directly.
+    if (signInRes.state !== "pending" || (typeof signInRes.app_grant === "string" && signInRes.app_grant.length > 0)) {
+      return { ok: false, error: "denied" };
+    }
+
+    return {
+      ...signInRes,
+      accountId: record.accountId,
+      networkId: record.networkId,
+    };
+  }
+
   private executeDirectoryOp(req: Record<string, unknown>, serverNow: number): Record<string, unknown> {
     if (this.closed) {
       return { ok: false, error: "unavailable" };
     }
     const op = String(req.op ?? "");
-    const payload = { ...req, nowMs: serverNow };
-    const result = this.lib.directoryOp(this.dirHandle, payload);
+    if (op === "create_login_ticket") {
+      return this.executeCreateLoginTicket(req, serverNow);
+    }
+
+    const result =
+      op === "redeem_login_ticket"
+        ? this.executeRedeemLoginTicket(req, serverNow)
+        : this.lib.directoryOp(this.dirHandle, { ...req, nowMs: serverNow });
 
     if (result.ok && this.shouldPersistAfterOp(op, result)) {
       const persistOk = this.persistAtomicallyOrRollback();
@@ -490,10 +743,17 @@ export class TandemDirectoryServer {
     req: Record<string, unknown>,
     result: Record<string, unknown>,
   ): void {
+    if (op === "approve" || op === "reject" || op === "recover") {
+      const accountId = String(req.accountId ?? "");
+      this.invalidateAccountLoginTickets(accountId);
+      return;
+    }
+
     if (op === "revoke") {
       const accountId = String(req.accountId ?? "");
       const networkId = String(result.network_id ?? req.networkId ?? "");
       const targetDeviceId = String(req.targetDeviceId ?? "");
+      this.invalidateAccountLoginTickets(accountId);
       this.broadcastAccountEvent(accountId, networkId, {
         type: "revoked",
         accountId,
@@ -508,6 +768,7 @@ export class TandemDirectoryServer {
     if (op === "sign_out") {
       const accountId = String(req.accountId ?? "");
       const deviceId = String(req.deviceId ?? "");
+      this.invalidateIssuerLoginTickets(accountId, deviceId);
       this.disconnectDeviceSockets(accountId, deviceId, 4001, "signed_out");
       this.broadcastAccountEvent(accountId, "", {
         type: "directory_changed",
@@ -921,6 +1182,7 @@ export class TandemDirectoryServer {
   async close(): Promise<void> {
     if (this.closed) return;
     this.closed = true;
+    this.loginTickets.clear();
     for (const pending of this.pendingDialers.values()) {
       clearTimeout(pending.timer);
       try { pending.ws.close(); } catch {}
