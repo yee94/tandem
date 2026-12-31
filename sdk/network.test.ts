@@ -12,7 +12,7 @@ import { TandemBrowserClient } from "./browser.ts";
 
 describe("Tandem 001 Embedded Network SDK (Real Native Blood + Real Sockets)", () => {
   test("TN01: 5 devices join same account, founder shuts down, two apps publish same service name with strict isolation and spoofed appId rejection", async () => {
-    const server = await TandemDirectoryServer.start({ host: "127.0.0.1", port: 0 });
+    const server = await TandemDirectoryServer.start({ allowSelfRegistration: true, host: "127.0.0.1", port: 0 });
     const nets: TandemNetwork[] = [];
     try {
       const mkProfile = (instanceId: string, displayName: string) => ({
@@ -116,7 +116,7 @@ describe("Tandem 001 Embedded Network SDK (Real Native Blood + Real Sockets)", (
   });
 
   test("TN03 & TN05 & Yuri Adapter: local -> direct -> relay fallback, open reject stops reselection, zero payload before ready, route_changed, delivery_unknown", async () => {
-    const server = await TandemDirectoryServer.start({ host: "127.0.0.1", port: 0 });
+    const server = await TandemDirectoryServer.start({ allowSelfRegistration: true, host: "127.0.0.1", port: 0 });
     const nets: TandemNetwork[] = [];
     try {
       const mkProfile = (instanceId: string, enableDirectListen = true) => ({
@@ -245,7 +245,7 @@ describe("Tandem 001 Embedded Network SDK (Real Native Blood + Real Sockets)", (
   });
 
   test("TN04 & TN07 & TN10: offlineDirect survives coordinator outage, revocation immediately cuts access, LAN-denied falls back to relay, restricted browser WS interop", async () => {
-    const server = await TandemDirectoryServer.start({ host: "127.0.0.1", port: 0 });
+    const server = await TandemDirectoryServer.start({ allowSelfRegistration: true, host: "127.0.0.1", port: 0 });
     const nets: TandemNetwork[] = [];
     try {
       const mkProfile = (instanceId: string) => ({
@@ -344,7 +344,7 @@ describe("Tandem 001 Embedded Network SDK (Real Native Blood + Real Sockets)", (
   });
 
   test("TN02, TN05, TN06, TN07: same-machine multi-instance isolation, concurrent cancel/close safety, media FEC + input over encrypted stream, ABI mismatch unsupported", async () => {
-    const server = await TandemDirectoryServer.start({ host: "127.0.0.1", port: 0 });
+    const server = await TandemDirectoryServer.start({ allowSelfRegistration: true, host: "127.0.0.1", port: 0 });
     const nets: TandemNetwork[] = [];
     try {
       const { verifyAbiHandshake, TANDEM_ABI_MAJOR, TANDEM_CAP_ALL } = await import("./native.ts");
@@ -448,7 +448,7 @@ describe("Tandem 001 Embedded Network SDK (Real Native Blood + Real Sockets)", (
   });
 
   test("Login ticket end-to-end: createLoginTicket -> redeemLoginTicket -> pending (zero resources) -> approve/reject -> claimDecision", async () => {
-    const server = await TandemDirectoryServer.start({ host: "127.0.0.1", port: 0 });
+    const server = await TandemDirectoryServer.start({ allowSelfRegistration: true, host: "127.0.0.1", port: 0 });
     const nets: TandemNetwork[] = [];
     try {
       const mkProfile = (instanceId: string, displayName: string) => ({

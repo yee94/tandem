@@ -1,0 +1,5 @@
+*
+!directory-host/runtime/entrypoint.ts
+!directory-host/runtime/start.sh
+!directory-host/Tandem-SDK-linux-*.tar.gz
+!sdk/server.ts

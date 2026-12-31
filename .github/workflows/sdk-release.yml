@@ -149,6 +149,8 @@ jobs:
           import sys
           repo, tag, sha = sys.argv[1], sys.argv[2], sys.argv[3]
           base = f"https://github.com/{repo}/releases/download/{tag}"
+          if tag == "sdk/v0.6.1":
+              print("Remote account creation is now **off by default** in TandemDirectoryServer. Existing accounts can still approve new devices. Upgrade the directory server or rebuild the self-hosted container to apply this change. To offer public signup, explicitly set `allowSelfRegistration: true` or `TANDEM_ALLOW_SELF_REGISTRATION=true` on the server.\n")
           print(f"""# Tandem Embedded SDK `{tag}`
 
           Standalone stable release of the VPN-free embedded Tandem SDK (`tandem.network/1`, ABI `1.0`, `--rt-prefix tandem_rt`, capabilities `0x3f`) built from verified commit `{sha}`.
@@ -172,7 +174,7 @@ jobs:
           ## Verification
 
           - Full cross-platform CI passed (Windows x64, macOS ARM64 & x86_64, Linux x86_64 & ARM64, iOS, Android).
-          - Every desktop archive was unpacked in isolation and verified with `bun test sdk/network.test.ts sdk/security.test.ts` and a live `TandemDirectoryServer` smoke check.
+          - All desktop archives were unpacked and checked. The SDK tests and directory smoke check ran on matching native runners.
           - Zero VPN/TUN symbols (`td_tun_*`, `PacketTunnel`, `VpnService`, `BIND_VPN_SERVICE`) verified across all binaries and manifests.
           """.replace("\n          ", "\n"))
           PY

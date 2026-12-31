@@ -104,6 +104,7 @@ async function main(): Promise<void> {
 
   const { TandemDirectoryServer } = await import(serverModulePath);
   const server = await TandemDirectoryServer.start({
+    allowSelfRegistration: process.env.TANDEM_ALLOW_SELF_REGISTRATION === "true",
     host: internalHost,
     port: internalPort,
     dataDir,

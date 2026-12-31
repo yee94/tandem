@@ -3,8 +3,8 @@ name: tandem-directory-host
 services:
   directory:
     build:
-      context: .
-      dockerfile: Dockerfile
+      context: ..
+      dockerfile: directory-host/Dockerfile
       args:
         SDK_ARCHIVE: ${TANDEM_SDK_ARCHIVE:-Tandem-SDK-linux-x86_64.tar.gz}
     user: "1000:1000"
@@ -16,6 +16,7 @@ services:
     tmpfs:
       - /tmp:rw,noexec,nosuid,size=64m
     environment:
+      TANDEM_ALLOW_SELF_REGISTRATION: ${TANDEM_ALLOW_SELF_REGISTRATION:-false}
       TANDEM_PUBLIC_DIRECTORY_URL: ${TANDEM_PUBLIC_DIRECTORY_URL:?TANDEM_PUBLIC_DIRECTORY_URL must be set to https://...}
       TANDEM_PUBLIC_RELAY_URL: ${TANDEM_PUBLIC_RELAY_URL:-}
       TANDEM_INTERNAL_HOST: ${TANDEM_INTERNAL_HOST:-0.0.0.0}

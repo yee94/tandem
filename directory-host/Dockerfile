@@ -3,7 +3,7 @@ FROM oven/bun:1.5.0-slim
 ARG SDK_ARCHIVE=Tandem-SDK-linux-arm64.tar.gz
 
 # Unpack and verify the exact official Tandem-SDK-linux-* tarball layout
-COPY ${SDK_ARCHIVE} /tmp/tandem-sdk.tar.gz
+COPY directory-host/${SDK_ARCHIVE} /tmp/tandem-sdk.tar.gz
 RUN set -eu; \
     case "$SDK_ARCHIVE" in \
       Tandem-SDK-linux-x86_64.tar.gz) sha=7feda5934863b8c6445e000bcb41308343abd6fec98cdf8bc2336a662c904ec4 ;; \
@@ -30,8 +30,10 @@ RUN set -eu; \
     rm -rf "$top_dir"; \
     chmod -R a+rX /opt/tandem-sdk
 
-COPY runtime/entrypoint.ts /app/entrypoint.ts
-COPY runtime/start.sh /app/start.sh
+# Use the repository's registration policy with the verified 0.6.0 native runtime.
+COPY sdk/server.ts /opt/tandem-sdk/sdk/server.ts
+COPY directory-host/runtime/entrypoint.ts /app/entrypoint.ts
+COPY directory-host/runtime/start.sh /app/start.sh
 RUN chmod 0555 /app/start.sh && chmod 0444 /app/entrypoint.ts
 
 ENV TANDEM_SDK_ROOT=/opt/tandem-sdk \

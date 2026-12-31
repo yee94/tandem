@@ -44,6 +44,10 @@
 
 ## 生产部署步骤（自托管）
 
+自助开户默认关闭。仅当 `TANDEM_ALLOW_SELF_REGISTRATION=true` 时，远程客户端才能创建账号。关闭后，已有账号仍可申请加入新设备并审批。嵌入式宿主可通过受信任的进程内 `handleOp` 开户，请勿将它直接暴露给远程调用方。
+
+请保留完整仓库目录并在 `directory-host/` 下执行以下命令。镜像使用仓库的 `sdk/server.ts` 和校验过的 0.6.0 原生库。已有部署需要重新构建并重建目录容器，单独重启旧镜像不会启用新策略。
+
 1. 从 GitHub Release `sdk/v0.6.0` 下载目标架构正式包与 `.sha256` 到本目录并校验：
    ```bash
    curl -fsSLO https://github.com/yee94/tandem/releases/download/sdk/v0.6.0/Tandem-SDK-linux-x86_64.tar.gz

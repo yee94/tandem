@@ -4,6 +4,8 @@ import type { Server, ServerWebSocket } from "bun";
 import { TandemError, getNativeLibrary, type TandemNativeLibrary } from "./native.ts";
 
 export interface DirectoryServerOptions {
+  /** Allow remote clients to create accounts. Trusted in-process provisioning uses handleOp. */
+  allowSelfRegistration?: boolean;
   host?: string;
   port?: number;
   seedHex?: string;
@@ -216,6 +218,7 @@ export class TandemDirectoryServer {
     host: string,
     now: () => number,
     initialStateJson: string,
+    private readonly allowSelfRegistration: boolean,
     dataDir?: string,
   ) {
     this.lib = lib;
@@ -331,7 +334,7 @@ export class TandemDirectoryServer {
       },
     });
 
-    instance = new TandemDirectoryServer(lib, dirHandle, issuerId, server, host, now, initialStateJson, options.dataDir);
+    instance = new TandemDirectoryServer(lib, dirHandle, issuerId, server, host, now, initialStateJson, options.allowSelfRegistration === true, options.dataDir);
     return instance;
   }
 
@@ -388,6 +391,9 @@ export class TandemDirectoryServer {
     }
 
     const op = typeof body.op === "string" ? body.op : "";
+    if (op === "register" && !this.allowSelfRegistration) {
+      return Response.json({ ok: false, error: "denied", reason: "self_registration_disabled" }, { status: 403 });
+    }
     if (!PUBLIC_DIRECTORY_OPS.has(op)) {
       return Response.json({ ok: false, error: "denied" }, { status: 403 });
     }
