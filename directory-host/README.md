@@ -1,6 +1,6 @@
 # 自托管 Tandem 账号目录与加密中继
 
-本服务为使用 `tandem.network/1` 的应用提供账号注册、设备审批、服务发现与加密中继。Docker 构建会在解压前检查 [SDK 0.6.0](https://github.com/yee94/tandem/releases/tag/sdk/v0.6.0) 的归档摘要。每个实例使用独立的签发身份，升级时应保留 `directory_state` 卷。部署前请确认服务的开放注册范围和流量预算。
+本服务为使用 `tandem.network/1` 的应用提供账号注册、设备审批、服务发现与加密中继。Docker 构建会在解压前检查 [SDK 0.7.0](https://github.com/yee94/tandem/releases/tag/sdk/v0.7.0) 的归档摘要。每个实例使用独立的签发身份，升级时应保留 `directory_state` 卷。部署前请确认服务的开放注册范围和流量预算。
 
 ## 目录结构
 
@@ -46,12 +46,12 @@
 
 自助开户默认关闭。仅当 `TANDEM_ALLOW_SELF_REGISTRATION=true` 时，远程客户端才能创建账号。关闭后，已有账号仍可申请加入新设备并审批。嵌入式宿主可通过受信任的进程内 `handleOp` 开户，请勿将它直接暴露给远程调用方。
 
-请保留完整仓库目录并在 `directory-host/` 下执行以下命令。镜像使用仓库的 `sdk/server.ts` 和校验过的 0.6.0 原生库。已有部署需要重新构建并重建目录容器，单独重启旧镜像不会启用新策略。
+请保留完整仓库目录并在 `directory-host/` 下执行以下命令。镜像使用校验过的 0.7.0 SDK 内的 `sdk/server.ts` 和原生库。已有部署需要重新构建并重建目录容器，单独重启旧镜像不会启用新策略。
 
-1. 从 GitHub Release `sdk/v0.6.0` 下载目标架构正式包与 `.sha256` 到本目录并校验：
+1. 从 GitHub Release `sdk/v0.7.0` 下载目标架构正式包与 `.sha256` 到本目录并校验：
    ```bash
-   curl -fsSLO https://github.com/yee94/tandem/releases/download/sdk/v0.6.0/Tandem-SDK-linux-x86_64.tar.gz
-   curl -fsSLO https://github.com/yee94/tandem/releases/download/sdk/v0.6.0/Tandem-SDK-linux-x86_64.tar.gz.sha256
+   curl -fsSLO https://github.com/yee94/tandem/releases/download/sdk/v0.7.0/Tandem-SDK-linux-x86_64.tar.gz
+   curl -fsSLO https://github.com/yee94/tandem/releases/download/sdk/v0.7.0/Tandem-SDK-linux-x86_64.tar.gz.sha256
    sha256sum -c Tandem-SDK-linux-x86_64.tar.gz.sha256
    ```
 2. 准备配置文件与 TLS 证书：

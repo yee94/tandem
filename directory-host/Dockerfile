@@ -6,8 +6,8 @@ ARG SDK_ARCHIVE=Tandem-SDK-linux-arm64.tar.gz
 COPY directory-host/${SDK_ARCHIVE} /tmp/tandem-sdk.tar.gz
 RUN set -eu; \
     case "$SDK_ARCHIVE" in \
-      Tandem-SDK-linux-x86_64.tar.gz) sha=7feda5934863b8c6445e000bcb41308343abd6fec98cdf8bc2336a662c904ec4 ;; \
-      Tandem-SDK-linux-arm64.tar.gz) sha=7d803a69024aeaae748bc18a44f958098e9c6520636ff50611166a7af1f02359 ;; \
+      Tandem-SDK-linux-x86_64.tar.gz) sha=64f76e719ebb7d34bf720c53c6824706b2853bd2e83f7354d5e10f2431992b1f ;; \
+      Tandem-SDK-linux-arm64.tar.gz) sha=2611ee91ec28445c7e84ea2df155e9f9bcd0554b7d51b92334d691cbee91639d ;; \
       *) exit 1 ;; \
     esac; \
     echo "$sha  /tmp/tandem-sdk.tar.gz" | sha256sum -c -; \
@@ -30,8 +30,6 @@ RUN set -eu; \
     rm -rf "$top_dir"; \
     chmod -R a+rX /opt/tandem-sdk
 
-# Use the repository's registration policy with the verified 0.6.0 native runtime.
-COPY sdk/server.ts /opt/tandem-sdk/sdk/server.ts
 COPY directory-host/runtime/entrypoint.ts /app/entrypoint.ts
 COPY directory-host/runtime/start.sh /app/start.sh
 RUN chmod 0555 /app/start.sh && chmod 0444 /app/entrypoint.ts
