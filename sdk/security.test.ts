@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { chmodSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -856,10 +856,12 @@ describe("Tandem Pre-Release Security, Isolation, Persistence & Reliability", ()
       expect(new TextDecoder().decode((await stream.read()) ?? new Uint8Array())).toBe("restarted:inst-a2:after-restart");
       await stream.close();
 
-      // Persistence failure on read-only dataDir MUST fail explicitly AND roll back in-memory state!
+      // A directory at the rename destination forces an atomic write failure even on Windows and as root.
       const extraNet = await Tandem.open("yuri", mkProfile(server2, "inst-ro"), createMemoryKeyStore(), {});
       nets.push(extraNet);
-      chmodSync(dataDir, 0o500);
+      const backup = `${statePath}.backup`;
+      renameSync(statePath, backup);
+      mkdirSync(statePath);
       try {
         let persistErr: unknown = null;
         try {
@@ -869,9 +871,10 @@ describe("Tandem Pre-Release Security, Isolation, Persistence & Reliability", ()
         }
         expect(persistErr).toBeInstanceOf(TandemError);
       } finally {
-        chmodSync(dataDir, 0o700);
+        rmdirSync(statePath);
+        renameSync(backup, statePath);
       }
-      // After restoring permissions, "should-rollback" MUST NOT exist (in-memory state rolled back cleanly)!
+      // A new request must be able to register the rolled-back account.
       const regAfterRollback = await extraNet.account.register({ requestId: "reg-ro-2", accountId: "should-rollback" });
       expect(regAfterRollback.membership.membershipEpoch).toBe(1);
 
@@ -889,7 +892,6 @@ describe("Tandem Pre-Release Security, Isolation, Persistence & Reliability", ()
       }
       expect(corruptErr).toBeTruthy();
     } finally {
-      try { chmodSync(dataDir, 0o700); } catch {}
       for (const n of nets) await n.close();
       if (server1) await server1.close();
       if (server2) await server2.close();

@@ -160,16 +160,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libsodium-dev clang
       - name: Run Blood check, lint, and tests on Linux ARM64
-        run: |
-          sodium_a=$(cc -print-file-name=libsodium.a)
-          test -f "$sodium_a"
-          mkdir -p embedded/native
-          rm -f embedded/native/libsodium.so*
-          install -m 644 "$sodium_a" embedded/native/libsodium.a
-          blood check embedded cli i18n routes web transport
-          blood lint embedded cli i18n routes web transport
-          blood test --release embedded cli i18n routes web transport
-          python3 relay/access.py
+        run: sh scripts/test.sh
       - name: Package and unpack-verify Linux ARM64 Embedded SDK
         run: |
           bash scripts/package-sdk.sh desktop
