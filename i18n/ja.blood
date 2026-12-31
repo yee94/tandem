@@ -137,7 +137,7 @@ priv fn ja_catalog() -> Catalog {
             check_peer_ok_detail: "双方で確認コードを照合してください：{code}"
             check_peer_failed_title: "同一アカウントの確認に失敗しました（{host}）"
             desktop_connect_failed_title: "{host} のデスクトップに接続できません"
-            desktop_connect_failed_detail: "相手端末が新しい Tandem にサインインし、画面収録とアクセシビリティを許可しているか確認してください。"
+            desktop_connect_failed_detail: "もう一度お試しください。Mac に初めて接続する場合は、その Mac で画面収録とアクセシビリティを許可してください。"
             link_verifying: "アカウントを確認中…"
             link_desktop_connected: "リモートデスクトップ接続済み"
             link_connecting_desktop: "デスクトップに接続中…"

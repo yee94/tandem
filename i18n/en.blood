@@ -137,7 +137,7 @@ priv fn en_catalog() -> Catalog {
             check_peer_ok_detail: "Compare verification code on both sides: {code}"
             check_peer_failed_title: "Account verification failed ({host})"
             desktop_connect_failed_title: "Could not connect to {host}"
-            desktop_connect_failed_detail: "Make sure the remote device is signed into a recent Tandem build with Screen Recording and Accessibility allowed."
+            desktop_connect_failed_detail: "Try again. For a first connection to a Mac, allow Screen Recording and Accessibility on that Mac."
             link_verifying: "Verifying account…"
             link_desktop_connected: "Remote desktop connected"
             link_connecting_desktop: "Connecting to desktop…"

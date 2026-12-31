@@ -137,7 +137,7 @@ priv fn ko_catalog() -> Catalog {
             check_peer_ok_detail: "양쪽에서 대조 코드를 확인하세요: {code}"
             check_peer_failed_title: "동일 계정 확인 실패 ({host})"
             desktop_connect_failed_title: "{host} 데스크톱에 연결할 수 없습니다"
-            desktop_connect_failed_detail: "상대 기기가 최신 Tandem에 로그인되어 있고 화면 기록 및 손쉬운 사용 권한이 허용되었는지 확인하세요."
+            desktop_connect_failed_detail: "다시 시도하세요. Mac에 처음 연결할 때는 해당 Mac에서 화면 기록과 손쉬운 사용을 허용하세요."
             link_verifying: "계정 확인 중…"
             link_desktop_connected: "원격 데스크톱 연결됨"
             link_connecting_desktop: "데스크톱 연결 중…"

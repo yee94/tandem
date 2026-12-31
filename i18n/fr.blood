@@ -137,7 +137,7 @@ priv fn fr_catalog() -> Catalog {
             check_peer_ok_detail: "Comparez le code des deux côtés : {code}"
             check_peer_failed_title: "Échec de vérification ({host})"
             desktop_connect_failed_title: "Impossible de se connecter au bureau de {host}"
-            desktop_connect_failed_detail: "Vérifiez que l'appareil distant utilise une version récente de Tandem avec Enregistrement d'écran et Accessibilité autorisés."
+            desktop_connect_failed_detail: "Réessayez. Pour une première connexion à un Mac, autorisez l’enregistrement de l’écran et l’accessibilité sur ce Mac."
             link_verifying: "Vérification du compte…"
             link_desktop_connected: "Bureau distant connecté"
             link_connecting_desktop: "Connexion au bureau…"

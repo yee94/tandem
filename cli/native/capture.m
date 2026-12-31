@@ -1425,18 +1425,16 @@ static CGEventRef tandem_rd_local_exit_event_tap_cb(
     // Snapshot all active physical displays & their exact origins before creating the virtual display.
     CGDirectDisplayID activeDisplays[16];
     uint32_t displayCount = 0;
-    double rightmostX = 0.0;
-    TandemRdSavedDisplay saved[16];
-    uint32_t savedCount = 0;
+    TandemRdSavedDisplay previous[16];
+    uint32_t previousCount = 0;
     if (CGGetActiveDisplayList(16, activeDisplays, &displayCount) == kCGErrorSuccess) {
-        for (uint32_t i = 0; i < displayCount && savedCount < 16; i++) {
+        for (uint32_t i = 0; i < displayCount; i++) {
             CGRect b = CGDisplayBounds(activeDisplays[i]);
-            saved[savedCount].displayID = activeDisplays[i];
-            saved[savedCount].originX = (int32_t)llround(b.origin.x);
-            saved[savedCount].originY = (int32_t)llround(b.origin.y);
-            savedCount++;
-            double maxX = CGRectGetMaxX(b);
-            if (maxX > rightmostX) rightmostX = maxX;
+            previous[previousCount++] = (TandemRdSavedDisplay){
+                .displayID = activeDisplays[i],
+                .originX = (int32_t)llround(b.origin.x),
+                .originY = (int32_t)llround(b.origin.y),
+            };
         }
     }
 
@@ -1497,7 +1495,32 @@ static CGEventRef tandem_rd_local_exit_event_tap_cb(
             usleep(30000);
         }
     } while (!CGDisplayIsOnline(vid) && deadline.timeIntervalSinceNow > 0);
+    if (!CGDisplayIsOnline(vid)) return NO;
     [self activatePublishedVirtualModeOnDisplay:vid logicalW:effLogicalW logicalH:effLogicalH hiDPI:effectiveHiDPI];
+
+    // On a headless Mac, WindowServer removes its fallback display when the virtual display comes online.
+    if (CGGetActiveDisplayList(16, activeDisplays, &displayCount) != kCGErrorSuccess || displayCount == 0) return NO;
+    double rightmostX = 0.0;
+    TandemRdSavedDisplay saved[16];
+    uint32_t savedCount = 0;
+    for (uint32_t i = 0; i < displayCount; i++) {
+        CGDirectDisplayID display = activeDisplays[i];
+        if (display == vid) continue;
+        CGRect bounds = CGDisplayBounds(display);
+        TandemRdSavedDisplay original = {
+            .displayID = display,
+            .originX = (int32_t)llround(bounds.origin.x),
+            .originY = (int32_t)llround(bounds.origin.y),
+        };
+        for (uint32_t j = 0; j < previousCount; j++) {
+            if (previous[j].displayID == display) {
+                original = previous[j];
+                break;
+            }
+        }
+        saved[savedCount++] = original;
+        rightmostX = fmax(rightmostX, CGRectGetMaxX(bounds));
+    }
 
     BOOL didBlackout = NO;
     BOOL didMirror = NO;

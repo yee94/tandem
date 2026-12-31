@@ -137,7 +137,7 @@ priv fn zh_catalog() -> Catalog {
             check_peer_ok_detail: "双方可对照短码：{code}"
             check_peer_failed_title: "同账号在线核对失败（{host}）"
             desktop_connect_failed_title: "无法连接 {host} 的桌面"
-            desktop_connect_failed_detail: "请确认对方已登录新版 Tandem，并已允许录屏和辅助功能。"
+            desktop_connect_failed_detail: "请重试。首次连接 Mac 时，需在被控设备上允许屏幕录制和辅助功能。"
             link_verifying: "正在核验账号…"
             link_desktop_connected: "远程桌面已连接"
             link_connecting_desktop: "正在连接桌面…"
