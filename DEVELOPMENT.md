@@ -1,5 +1,7 @@
 # Tandem
 
+嵌入式网络 SDK 的目标接口、改动范围和验收见 [Tandem 001](specs/001-embedded-network.md)。该规格尚未实现。
+
 产品源码使用 Blood 0.0.26。根 workspace 中的 `cli/` 和 `desktop/` 共用 `routes/` 的服务地址校验和路径重写。`lab/` 有独立的 workspace。Linux 只构建命令行、账号服务与实验程序。macOS 和 Linux 执行 `sh scripts/test.sh`，Windows x64 执行 `pwsh -File scripts/windows.ps1 -VcpkgRoot C:\vcpkg`。构建产物位于 `build/`。
 
 ## 组件接口
