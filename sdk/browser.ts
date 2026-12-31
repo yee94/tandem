@@ -6,6 +6,18 @@ import {
 } from "./native.ts";
 import type { Offer } from "./network.ts";
 
+export async function answerLinkChallenge(raw: string, deviceId: string, peerPkHex: string,
+  sign: (message: string) => Promise<string> | string, nativeLibPath?: string) {
+  const {pkHex, rendezvous, challengeHex} = JSON.parse(raw);
+  const lib = getNativeLibrary(nativeLibPath);
+  const body = lib.cryptoOp({op:'service_join_body',client:true,pkHex,deviceId,peerPkHex,rendezvous,challengeHex});
+  if (!body.ok || typeof body.plaintext !== 'string') throw new TandemError('denied','Invalid link challenge');
+  const signature = await sign(body.plaintext);
+  const sealed = lib.cryptoOp({op:'seal',pkHex,message:`${body.plaintext}|${signature}`});
+  if (!sealed.ok || typeof sealed.cipherHex !== 'string') throw new TandemError('denied','Invalid link response');
+  return hexToBytes(sealed.cipherHex);
+}
+
 export interface BrowserClientConfig {
   directoryUrl: string;
   relayUrl: string;
@@ -141,6 +153,7 @@ export class TandemBrowserClient {
       ws.binaryType = "arraybuffer";
       let settled = false;
       let matched = false;
+      let challenged = false;
       let ready = false;
       let rxKey: Uint8Array | null = null;
       let txKey: Uint8Array | null = null;
@@ -197,6 +210,12 @@ export class TandemBrowserClient {
 
       ws.addEventListener("message", (ev) => {
         if (settled) return;
+        if (!challenged && typeof ev.data === 'string') {
+          challenged = true;
+          void answerLinkChallenge(ev.data, this.cfg.deviceId, offer.key.deviceId, message => this.signMessage(message), this.cfg.nativeLibPath)
+            .then(box => ws.send(box)).catch(fail);
+          return;
+        }
         const raw =
           ev.data instanceof ArrayBuffer
             ? new Uint8Array(ev.data)
@@ -204,7 +223,7 @@ export class TandemBrowserClient {
               ? te.encode(ev.data)
               : new Uint8Array(ev.data as ArrayBufferLike);
         if (!matched) {
-          if (raw.byteLength === 1 && raw[0] === 49) {
+          if (challenged && raw.byteLength === 1 && raw[0] === 50) {
             matched = true;
             // Send signed service-v1 open with ZERO business payload
             ws.send(

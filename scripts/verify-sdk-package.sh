@@ -138,7 +138,7 @@ verify_one_archive() {
       ;;
     Tandem-SDK-macos-*|Tandem-SDK-linux-*|Tandem-SDK-windows-*)
       verify_manifest_json "$root/build/tandem-sdk-manifest.json"
-      for f in sdk/network.ts sdk/native.ts sdk/server.ts sdk/browser.ts sdk/network.test.ts sdk/security.test.ts embedded/tandem.h build/tandem.h; do
+      for f in sdk/network.ts sdk/native.ts sdk/server.ts sdk/link-server.ts sdk/browser.ts sdk/network.test.ts sdk/security.test.ts embedded/tandem.h build/tandem.h; do
         [ -f "$root/$f" ] || die "$base missing $f"
       done
 

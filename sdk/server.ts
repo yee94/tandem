@@ -2,8 +2,10 @@ import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, re
 import { join } from "node:path";
 import type { Server, ServerWebSocket } from "bun";
 import { TandemError, getNativeLibrary, type TandemNativeLibrary } from "./native.ts";
+import { startServiceLink, type LinkOptions } from './link-server.ts';
 
 export interface DirectoryServerOptions {
+  link?: LinkOptions;
   /** Allow remote clients to create accounts. Trusted in-process provisioning uses handleOp. */
   allowSelfRegistration?: boolean;
   host?: string;
@@ -55,10 +57,7 @@ const MAX_HTTP_BODY_BYTES = 256 * 1024;
 const MAX_WS_AUTH_FRAME_BYTES = 16 * 1024;
 const MAX_WS_RELAY_FRAME_BYTES = 128 * 1024;
 const MAX_EVENT_CLIENTS = 4096;
-const MAX_RELAY_HOSTS = 4096;
-const MAX_PENDING_DIALERS = 256;
-const MAX_PENDING_FRAMES_PER_DIALER = 16;
-const MAX_PENDING_BYTES_PER_DIALER = 256 * 1024;
+const MAX_BROWSER_LINKS = 256;
 const MAX_REPLAY_NONCES = 8192;
 const DEFAULT_LOGIN_TICKET_TTL_MS = 5 * 60_000;
 const MAX_LOGIN_TICKETS = 4096;
@@ -87,7 +86,8 @@ interface LoginTicketRecord {
 interface WsData {
   endpoint: "events" | "relay";
   authenticated: boolean;
-  kind?: "events" | "relay-host" | "relay-dial" | "relay-accept";
+  browser?: { send: (bytes: Uint8Array) => void; close: () => void };
+  grant?: string;
   accountId?: string;
   networkId?: string;
   appId?: string;
@@ -97,20 +97,6 @@ interface WsData {
   targetDeviceId?: string;
   targetInstanceId?: string;
   authTimer?: ReturnType<typeof setTimeout>;
-}
-
-interface PendingDialer {
-  ws: ServerWebSocket<WsData>;
-  queue: Uint8Array[];
-  queuedBytes: number;
-  accountId: string;
-  networkId: string;
-  appId: string;
-  dialerDeviceId: string;
-  dialerInstanceId: string;
-  targetDeviceId: string;
-  targetInstanceId: string;
-  timer: ReturnType<typeof setTimeout>;
 }
 
 let atomicSeq = 0;
@@ -144,16 +130,6 @@ function sha256Hex(bytes: Uint8Array): string {
   return new Bun.CryptoHasher("sha256").update(bytes).digest("hex");
 }
 
-function scopedRelayHostKey(
-  accountId: string,
-  networkId: string,
-  appId: string,
-  deviceId: string,
-  instanceId: string,
-): string {
-  return `${accountId}|${networkId}|${appId}|${deviceId}|${instanceId}`;
-}
-
 function extractCallerDeviceIds(op: string, body: Record<string, unknown>): string[] | null {
   if (op === "publish") {
     const offer = body.offer as { key?: { deviceId?: unknown } } | undefined;
@@ -179,6 +155,7 @@ function extractCallerDeviceIds(op: string, body: Record<string, unknown>): stri
  * server-authoritative time, strict account/app/target isolation, and atomic persistence.
  */
 export class TandemDirectoryServer {
+  private link?: Awaited<ReturnType<typeof startServiceLink>>;
   readonly directoryUrl: string;
   readonly relayUrl: string;
   readonly issuerId: string;
@@ -201,12 +178,7 @@ export class TandemDirectoryServer {
   // Authenticated live event push subscribers (strictly scoped by accountId/networkId/appId)
   private readonly eventClients = new Set<ServerWebSocket<WsData>>();
 
-  // Authenticated relay hosts: key = `${accountId}|${networkId}|${appId}|${deviceId}|${instanceId}`
-  private readonly relayHosts = new Map<string, ServerWebSocket<WsData>>();
-  // Bounded pending dialers waiting for matching authenticated accept WS: key = sessionId
-  private readonly pendingDialers = new Map<string, PendingDialer>();
-  // Paired relay sockets: ws -> peerWs
-  private readonly pairedRelay = new Map<ServerWebSocket<WsData>, ServerWebSocket<WsData>>();
+  private readonly browsers = new Set<ServerWebSocket<WsData>>();
 
   private closed = false;
 
@@ -335,6 +307,12 @@ export class TandemDirectoryServer {
     });
 
     instance = new TandemDirectoryServer(lib, dirHandle, issuerId, server, host, now, initialStateJson, options.allowSelfRegistration === true, options.dataDir);
+    const binary = options.link?.binary ?? process.env.TANDEM_LINK_BIN ?? join(import.meta.dir, '..', 'build', process.platform === 'win32' ? 'tandem-link.exe' : 'tandem-link');
+    if (options.link || process.env.TANDEM_LINK_BIN || existsSync(binary)) {
+      try {
+        instance.link = await startServiceLink(options.link ?? {binary,bind:'127.0.0.1',port:0});
+      } catch (error) { await instance.close(); throw error; }
+    }
     return instance;
   }
 
@@ -394,7 +372,7 @@ export class TandemDirectoryServer {
     if (op === "register" && !this.allowSelfRegistration) {
       return Response.json({ ok: false, error: "denied", reason: "self_registration_disabled" }, { status: 403 });
     }
-    if (!PUBLIC_DIRECTORY_OPS.has(op)) {
+    if (op !== 'open_link' && !PUBLIC_DIRECTORY_OPS.has(op)) {
       return Response.json({ ok: false, error: "denied" }, { status: 403 });
     }
 
@@ -437,9 +415,30 @@ export class TandemDirectoryServer {
 
     // Server ALWAYS enforces its own clock; ignore any client-supplied nowMs!
     const { nowMs: _ignoredClientNow, ...sanitized } = body;
-    const out = this.executeDirectoryOp(sanitized, serverNow);
+    const out = op === 'open_link' ? this.openServiceLink(sanitized, serverNow) : this.executeDirectoryOp(sanitized, serverNow);
     const status = out.error === "internal" && out.reason === "persist_failed" ? 500 : 200;
     return Response.json(out, { status });
+  }
+
+  private openServiceLink(body: Record<string, unknown>, nowMs: number): Record<string, unknown> {
+    if (!this.link || this.closed) return {ok:false,error:'unavailable'};
+    const {accountId, networkId, appId, deviceId, instanceId, appGrant, targetDeviceId, targetInstanceId} = body;
+    if (typeof deviceId !== 'string' || typeof targetDeviceId !== 'string' || !HEX64_RE.test(targetDeviceId) ||
+        typeof targetInstanceId !== 'string' || !targetInstanceId || !appGrant || deviceId === targetDeviceId) return {ok:false,error:'denied'};
+    const check = this.lib.directoryOp(this.dirHandle, {op:'join_app',networkId,appId,deviceId,instanceId,appGrant,nowMs});
+    const membership = check.membership as {principal?: {accountId?: string}} | undefined;
+    if (!check.ok || !accountId || membership?.principal?.accountId !== accountId) return {ok:false,error:'denied'};
+    const target = [...this.eventClients].find(({data:d}) => d.authenticated && d.accountId === accountId &&
+      d.appId === appId && d.networkId === networkId && d.deviceId === targetDeviceId && d.instanceId === targetInstanceId);
+    if (!target || !target.data.grant) return {ok:false,error:'unavailable'};
+    const peer = this.lib.directoryOp(this.dirHandle, {op:'join_app',networkId,appId,deviceId:targetDeviceId,
+      instanceId:targetInstanceId,appGrant:target.data.grant,nowMs});
+    if (!peer.ok) return {ok:false,error:'denied'};
+    try {
+      const match = this.link.pair(deviceId,targetDeviceId);
+      if (target.send(JSON.stringify({type:'incoming_link',peerPkHex:deviceId,peerInstanceId:instanceId,...match})) === 0) { this.link.cancel(match.rendezvous); return {ok:false,error:'unavailable'}; }
+      return {ok:true,...match};
+    } catch { return {ok:false,error:'unavailable'}; }
   }
 
   /** Internal/programmatic op entrypoint (always uses server clock by default). */
@@ -807,28 +806,11 @@ export class TandemDirectoryServer {
         try { ws.close(code, reason); } catch {}
       }
     }
-    for (const [k, ws] of [...this.relayHosts.entries()]) {
-      if (ws.data.accountId === accountId && ws.data.deviceId === deviceId) {
-        this.relayHosts.delete(k);
-        try { ws.close(code, reason); } catch {}
-      }
-    }
-    for (const [sid, pending] of [...this.pendingDialers.entries()]) {
-      if (
-        pending.accountId === accountId &&
-        (pending.dialerDeviceId === deviceId || pending.targetDeviceId === deviceId)
-      ) {
-        clearTimeout(pending.timer);
-        this.pendingDialers.delete(sid);
-        try { pending.ws.close(code, reason); } catch {}
-      }
-    }
-    for (const [ws, peer] of [...this.pairedRelay.entries()]) {
-      if (ws.data.accountId === accountId && ws.data.deviceId === deviceId) {
-        this.pairedRelay.delete(ws);
-        this.pairedRelay.delete(peer);
-        try { ws.close(code, reason); } catch {}
-        try { peer.close(code, reason); } catch {}
+    this.link?.revoke(deviceId);
+    for (const ws of this.browsers) {
+      if (ws.data.accountId === accountId && (ws.data.deviceId === deviceId || ws.data.targetDeviceId === deviceId)) {
+        ws.data.browser?.close();
+        ws.close(code, reason);
       }
     }
   }
@@ -929,7 +911,7 @@ export class TandemDirectoryServer {
     const validRole =
       ws.data.endpoint === "events"
         ? role === "events"
-        : role === "host" || role === "dial" || role === "accept";
+        : role === "dial";
 
     if (
       frame.type !== "auth" ||
@@ -1006,153 +988,79 @@ export class TandemDirectoryServer {
         ws.close(4013, "capacity_exceeded");
         return;
       }
-      ws.data.kind = "events";
+      ws.data.grant = appGrant;
       this.eventClients.add(ws);
       ws.send(JSON.stringify({ type: "auth_ok", role: "events" }));
       return;
     }
 
-    if (role === "host") {
-      const hostKey = scopedRelayHostKey(accountId, networkId, appId, deviceId, instanceId);
-      const prev = this.relayHosts.get(hostKey);
-      if (!prev && this.relayHosts.size >= MAX_RELAY_HOSTS) {
-        ws.close(4013, "capacity_exceeded");
-        return;
-      }
-      ws.data.kind = "relay-host";
-      this.relayHosts.set(hostKey, ws);
-      if (prev && prev !== ws) {
-        try { prev.close(4001, "superseded"); } catch {}
-      }
-      ws.send(JSON.stringify({ type: "auth_ok", role: "host" }));
+    if (!sessionId || !this.link || this.browsers.size >= MAX_BROWSER_LINKS) {
+      ws.close(4001, "link_unavailable");
       return;
     }
-
-    if (role === "dial") {
-      if (!sessionId || !HEX64_RE.test(targetDeviceId) || !targetInstanceId) {
-        ws.close(4001, "invalid_auth");
-        return;
-      }
-      if (this.pendingDialers.has(sessionId)) {
-        ws.close(4009, "session_exists");
-        return;
-      }
-      if (this.pendingDialers.size >= MAX_PENDING_DIALERS) {
-        ws.close(4013, "capacity_exceeded");
-        return;
-      }
-      // Strictly look up target ONLY within the SAME authenticated (accountId, networkId, appId)!
-      const targetKey = scopedRelayHostKey(accountId, networkId, appId, targetDeviceId, targetInstanceId);
-      const hostWs = this.relayHosts.get(targetKey);
-      if (!hostWs) {
-        ws.close(4004, "host_unavailable");
-        return;
-      }
-      ws.data.kind = "relay-dial";
-      const timer = setTimeout(() => {
-        const p = this.pendingDialers.get(sessionId);
-        if (p && p.ws === ws) {
-          this.pendingDialers.delete(sessionId);
-          try { ws.close(4008, "match_timeout"); } catch {}
+    const match = this.openServiceLink({accountId,networkId,appId,deviceId,instanceId,appGrant,targetDeviceId,targetInstanceId}, serverNow);
+    if (!match.ok) { ws.close(4001, "link_denied"); return; }
+    // The browser adapter translates message boundaries only. The native broker
+    // owns challenge verification, peer matching and all forwarding decisions.
+    const socket = this.link.browserSocket();
+    const decoder = this.lib.recordDecoder('tcp');
+    const challenge = Buffer.alloc(32);
+    let received = 0;
+    let phase: 'nonce' | 'box' | 'ack' | 'data' = 'nonce';
+    this.browsers.add(ws);
+    socket.setTimeout(RELAY_MATCH_TIMEOUT_MS, () => socket.destroy());
+    socket.on('error', () => socket.destroy());
+    socket.once('close', () => {
+      this.link?.cancel(String(match.rendezvous));
+      this.browsers.delete(ws);
+      ws.close();
+    });
+    socket.on('data', chunk => {
+      if (phase === 'nonce') {
+        if (received + chunk.length > challenge.length) return socket.destroy();
+        challenge.set(chunk, received);
+        received += chunk.length;
+        if (received === challenge.length) {
+          phase = 'box';
+          ws.send(JSON.stringify({...match, challengeHex:challenge.toString('hex')}));
         }
-      }, RELAY_MATCH_TIMEOUT_MS);
-      this.pendingDialers.set(sessionId, {
-        ws,
-        queue: [],
-        queuedBytes: 0,
-        accountId,
-        networkId,
-        appId,
-        dialerDeviceId: deviceId,
-        dialerInstanceId: instanceId,
-        targetDeviceId,
-        targetInstanceId,
-        timer,
-      });
+        return;
+      }
+      if (phase === 'ack') {
+        if (chunk[0] !== 50) return socket.destroy();
+        socket.setTimeout(0);
+        phase = 'data';
+        ws.send(chunk.subarray(0,1));
+        chunk = chunk.subarray(1);
+      }
+      if (phase !== 'data') return socket.destroy();
       try {
-        hostWs.send(
-          JSON.stringify({
-            type: "incoming_relay",
-            sessionId,
-            dialerDeviceId: deviceId,
-            dialerInstanceId: instanceId,
-          }),
-        );
-      } catch {
-        clearTimeout(timer);
-        this.pendingDialers.delete(sessionId);
-        ws.close(4004, "host_unavailable");
-      }
-      return;
-    }
-
-    if (role === "accept") {
-      if (!sessionId) {
-        ws.close(4001, "invalid_auth");
-        return;
-      }
-      const pending = this.pendingDialers.get(sessionId);
-      if (!pending) {
-        ws.close(4004, "session_not_found");
-        return;
-      }
-      // Strict target binding: ONLY the exact intended target (accountId, networkId, appId, deviceId, instanceId) may accept!
-      if (
-        pending.accountId !== accountId ||
-        pending.networkId !== networkId ||
-        pending.appId !== appId ||
-        pending.targetDeviceId !== deviceId ||
-        pending.targetInstanceId !== instanceId
-      ) {
-        ws.close(4001, "target_mismatch");
-        return;
-      }
-      clearTimeout(pending.timer);
-      this.pendingDialers.delete(sessionId);
-      ws.data.kind = "relay-accept";
-      this.pairedRelay.set(pending.ws, ws);
-      this.pairedRelay.set(ws, pending.ws);
-      // Signal matched ('1') to both ends and flush any buffered opaque ciphertext frames
-      pending.ws.send(new Uint8Array([49]));
-      ws.send(new Uint8Array([49]));
-      for (const frameBuf of pending.queue) {
-        ws.send(frameBuf);
-      }
-    }
+        while (chunk.length) {
+          const record = decoder.next(chunk);
+          if (!record) break;
+          if (ws.send(record.payload) === 0 || ws.getBufferedAmount() > 1024 * 1024) return socket.destroy();
+          chunk = chunk.subarray(record.consumed);
+        }
+      } catch { socket.destroy(); }
+    });
+    const lib = this.lib;
+    ws.data.browser = {
+      close() { socket.destroy(); },
+      send(bytes) {
+        if (phase === 'box') phase = 'ack';
+        else if (phase !== 'data') { socket.destroy(); return; }
+        if (!bytes.length || bytes.length > MAX_WS_RELAY_FRAME_BYTES || socket.writableLength > 1024 * 1024) {
+          socket.destroy(); return;
+        }
+        socket.write(lib.encodeRecord('tcp',bytes));
+      },
+    };
   }
 
   private onWsMessage(ws: ServerWebSocket<WsData>, message: string | Buffer | Uint8Array): void {
-    const d = ws.data;
-    if (!d.authenticated) {
-      this.authenticateWsFirstFrame(ws, message);
-      return;
-    }
-    if (d.kind === "relay-dial" || d.kind === "relay-accept") {
-      const bytes =
-        typeof message === "string"
-          ? te.encode(message)
-          : new Uint8Array(message.buffer, message.byteOffset, message.byteLength);
-      if (bytes.byteLength > MAX_WS_RELAY_FRAME_BYTES) {
-        ws.close(1009, "frame_too_large");
-        return;
-      }
-      const peer = this.pairedRelay.get(ws);
-      if (peer) {
-        peer.send(bytes);
-        return;
-      }
-      if (d.kind === "relay-dial" && d.sessionId) {
-        const pending = this.pendingDialers.get(d.sessionId);
-        if (
-          pending &&
-          pending.queue.length < MAX_PENDING_FRAMES_PER_DIALER &&
-          pending.queuedBytes + bytes.byteLength <= MAX_PENDING_BYTES_PER_DIALER
-        ) {
-          pending.queue.push(bytes.slice());
-          pending.queuedBytes += bytes.byteLength;
-        }
-      }
-    }
+    if (!ws.data.authenticated) return this.authenticateWsFirstFrame(ws, message);
+    if (ws.data.browser && typeof message !== 'string') ws.data.browser.send(message);
+    else if (ws.data.browser) ws.close(4001, 'binary_required');
   }
 
   private onWsClose(ws: ServerWebSocket<WsData>): void {
@@ -1162,51 +1070,22 @@ export class TandemDirectoryServer {
       d.authTimer = undefined;
     }
     this.eventClients.delete(ws);
-    if (d.kind === "relay-host" && d.accountId && d.networkId && d.appId && d.deviceId && d.instanceId) {
-      const key = scopedRelayHostKey(d.accountId, d.networkId, d.appId, d.deviceId, d.instanceId);
-      if (this.relayHosts.get(key) === ws) this.relayHosts.delete(key);
-    }
-    if (d.kind === "relay-dial" && d.sessionId) {
-      const pending = this.pendingDialers.get(d.sessionId);
-      if (pending && pending.ws === ws) {
-        clearTimeout(pending.timer);
-        this.pendingDialers.delete(d.sessionId);
-      }
-    }
-    const peer = this.pairedRelay.get(ws);
-    if (peer) {
-      this.pairedRelay.delete(ws);
-      this.pairedRelay.delete(peer);
-      try {
-        peer.close();
-      } catch {
-        // ignore
-      }
-    }
+    this.browsers.delete(ws);
+    d.browser?.close();
   }
 
   async close(): Promise<void> {
     if (this.closed) return;
     this.closed = true;
     this.loginTickets.clear();
-    for (const pending of this.pendingDialers.values()) {
-      clearTimeout(pending.timer);
-      try { pending.ws.close(); } catch {}
-    }
-    this.pendingDialers.clear();
     for (const ws of this.eventClients) {
       try { ws.close(); } catch {}
     }
     this.eventClients.clear();
-    for (const ws of this.relayHosts.values()) {
-      try { ws.close(); } catch {}
-    }
-    this.relayHosts.clear();
-    for (const ws of this.pairedRelay.keys()) {
-      try { ws.close(); } catch {}
-    }
-    this.pairedRelay.clear();
+    for (const ws of this.browsers) ws.data.browser?.close();
+    this.browsers.clear();
     this.server.stop(true);
+    await this.link?.close();
     this.lib.directoryClose(this.dirHandle);
   }
 }

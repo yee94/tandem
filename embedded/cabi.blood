@@ -37,6 +37,8 @@ priv struct CryptoReq {
     skHex: str = ""
     pkHex: str = ""
     peerPkHex: str = ""
+    rendezvous: str = ""
+    challengeHex: str = ""
     message: str = ""
     sigHex: str = ""
     cipherHex: str = ""
@@ -88,6 +90,22 @@ pub fn tandem_crypto_op(req_bytes: [u8], mut out: [u8], mut out_needed: u64) -> 
             if keypair_from_seed_hex(req.seedHex) is .Some(kp) {
                 CryptoResp { ok: true, seedHex: kp.seed_hex, pkHex: kp.pk_hex, skHex: kp.sk_hex }
             } else { CryptoResp { ok: false, error: "invalid_seed" } }
+        } else if req.op == "service_join" || req.op == "service_join_body" {
+            let role = if req.client { "connect" } else { "share" }
+            let nonce = std.enc.hex_decode_vec(req.challengeHex) ?? []
+            let session = std.enc.hex_decode_vec(req.rendezvous) ?? []
+            if !valid_hex_key(req.pkHex) || !valid_hex_key(req.peerPkHex) || !valid_hex_key(req.deviceId) || nonce.len() != 32 || session.len() != 16 {
+                CryptoResp { ok: false, error: "invalid_join" }
+            } else {
+                let body = transport.bridge_body("TDP2/service-v1/tcp", req.pkHex, "td1.${req.deviceId}.${req.rendezvous}", "td1.${req.peerPkHex}.${req.rendezvous}", role, req.challengeHex)
+                if req.op == "service_join_body" { CryptoResp { ok: true, plaintext: body } }
+                else if req.skHex.len() != 128 || req.skHex[64..128] != req.deviceId { CryptoResp { ok: false, error: "invalid_join" } }
+                else if sign_hex(req.skHex, body) is .Some(sig) {
+                    if seal_hex(req.pkHex, "$body|$sig") is .Some(box) {
+                        CryptoResp { ok: true, cipherHex: box }
+                    } else { CryptoResp { ok: false, error: "seal_failed" } }
+                } else { CryptoResp { ok: false, error: "sign_failed" } }
+            }
         } else if req.op == "sign" {
             if sign_hex(req.skHex, req.message) is .Some(sig) {
                 CryptoResp { ok: true, sigHex: sig }

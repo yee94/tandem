@@ -11,6 +11,6 @@ Package {
             "crypto_aead_xchacha20poly1305_ietf_encrypt", "crypto_aead_xchacha20poly1305_ietf_decrypt"]
         windows: Link { c_sources: ["windows.c", "ipv6.c", "services.c", "native/win32_dxgi.c", "native/win32_h264_enc.c", "native/win32_h264_dec.c", "native/screen_win32.c"], libs: ["libsodium", "advapi32", "bcrypt", "iphlpapi", "ws2_32", "user32", "imm32", "gdi32", "d3d11", "dxgi", "winmm", "dxguid", "mfplat", "mfuuid", "ole32", "oleaut32", "strmiids", "dwmapi", "windowscodecs"], lib_dirs: ["native"] }
         macos: Link { c_sources: ["ipv6.c", "system.m"], frameworks: ["Foundation", "SystemConfiguration", "Security"], libs: ["sodium", "screen"], lib_dirs: ["native"] }
-        linux: Link { c_sources: ["ipv6.c", "linux.c"], libs: ["sodium"] }
+        linux: Link { c_sources: ["ipv6.c", "linux.c"], libs: ["sodium"], lib_dirs: ["native"] }
     }
 }

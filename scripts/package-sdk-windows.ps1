@@ -34,7 +34,7 @@ try {
     $headerText = Get-Content embedded/tandem.h -Raw
     foreach ($sym in @(
         'tandem_abi_major', 'tandem_abi_minor', 'tandem_capabilities',
-        'tandem_crypto_op', 'tandem_frame_seal', 'tandem_frame_open',
+        'tandem_crypto_op', 'tandem_frame_seal', 'tandem_frame_open', 'tandem_record_encode', 'tandem_record_feed',
         'tandem_directory_open', 'tandem_directory_op', 'tandem_directory_close',
         'tandem_network_open', 'tandem_network_op', 'tandem_network_close',
         'tandem_stream_open', 'tandem_stream_op', 'tandem_stream_close',
@@ -57,7 +57,7 @@ try {
     @"
 {
   "contract": "tandem.network/1",
-  "version": "0.7.0",
+  "version": "0.8.0",
   "platform": "windows-x64",
   "arch": "x86_64",
   "abiMajor": 1,
@@ -81,11 +81,15 @@ try {
     New-Item "$pkgDir/bindings/rust" -ItemType Directory -Force | Out-Null
 
     Copy-Item 'build/tandem_sdk.dll' "$pkgDir/build/" -Force
+    Copy-Item 'embedded/native/libsodium.lib' 'cli/native/libsodium.lib' -Force
+    blood build tandem.main --release -o build/tandem-link.exe
+    if ($LASTEXITCODE -ne 0) { throw 'Failed to build Tandem link server' }
+    Copy-Item 'build/tandem-link.exe' "$pkgDir/build/" -Force
     Copy-Item 'build/tandem.h' "$pkgDir/build/" -Force
     Copy-Item 'build/tandem-sdk-manifest.json' "$pkgDir/build/" -Force
     Copy-Item 'embedded/tandem.h' "$pkgDir/embedded/" -Force
     Copy-Item 'THIRD_PARTY_NOTICES.txt' "$pkgDir/" -Force
-    foreach ($f in @('native.ts', 'network.ts', 'server.ts', 'browser.ts', 'network.test.ts', 'security.test.ts')) {
+    foreach ($f in @('native.ts', 'network.ts', 'server.ts', 'link-server.ts', 'browser.ts', 'network.test.ts', 'security.test.ts')) {
         Copy-Item "sdk/$f" "$pkgDir/sdk/" -Force
     }
     Copy-Item 'bindings/c/*' "$pkgDir/bindings/c/" -Recurse -Force

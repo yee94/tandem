@@ -40,6 +40,7 @@ export const TANDEM_STATUS = {
 } as const;
 
 export type OpenErrorCode =
+  | "protocol_error"
   | "unavailable"
   | "transportFailedBeforeDispatch"
   | "stale_offer"
@@ -67,6 +68,14 @@ export class TandemError extends Error {
 }
 
 const SYMBOLS = {
+  tandem_record_encode: {
+    args: [FFIType.u8, FFIType.u8, FFIType.u16, FFIType.ptr, FFIType.u64, FFIType.ptr, FFIType.u64],
+    returns: FFIType.i32,
+  },
+  tandem_record_feed: {
+    args: [FFIType.u8, FFIType.ptr, FFIType.u64, FFIType.ptr, FFIType.u64, FFIType.ptr, FFIType.u64],
+    returns: FFIType.i32,
+  },
   tandem_abi_major: { args: [], returns: FFIType.u32 },
   tandem_abi_minor: { args: [], returns: FFIType.u32 },
   tandem_capabilities: { args: [], returns: FFIType.u64 },
@@ -362,6 +371,52 @@ export class TandemNativeLibrary {
       throw new TandemError("internal", `tandem_frame_seal failed: ${rc}`);
     }
     return outBuf.slice(0, Number(neededArr[0]!));
+  }
+
+  encodeRecord(format: 'tcp' | 'service', payload: Uint8Array, kind = 0, seq = 0) {
+    this.ensureOpen();
+    const service = format === 'service';
+    if (payload.length > (service ? 4194304 : 131072) || !Number.isInteger(kind) || kind < 0 || kind > 255) {
+      throw new TandemError('protocol_error','Invalid record size or type');
+    }
+    const out = new Uint8Array(payload.length + (service ? 9 : 4));
+    const rc = this.lib.symbols.tandem_record_encode(service ? 1 : 0, kind, seq, bufPtr(payload), payload.length, ptr(out), out.length);
+    this.checkTrap('tandem_record_encode');
+    if (rc !== TANDEM_STATUS.OK) throw new TandemError('protocol_error','Invalid record');
+    return out;
+  }
+
+  /** One bounded decoder per receive direction. Input may contain any fraction or number of records. */
+  recordDecoder(format: 'tcp' | 'service') {
+    const service = format === 'service';
+    const header = service ? 9 : 4;
+    const state = new Uint32Array(6);
+    let scratch = new Uint8Array(header);
+    const next = (input: Uint8Array) => {
+      this.ensureOpen();
+      const seq = state[3]!;
+      for (;;) {
+        const rc = this.lib.symbols.tandem_record_feed(service ? 1 : 0, bufPtr(input), input.length,
+          ptr(scratch), scratch.length, ptr(state), state.length);
+        this.checkTrap('tandem_record_feed');
+        const size = state[4]!;
+        if (rc === TANDEM_STATUS.ERR_BUFFER_TOO_SMALL && size > scratch.length) {
+          const grown = new Uint8Array(size);
+          grown.set(scratch.subarray(0, state[0]));
+          scratch = grown;
+          continue;
+        }
+        if (rc === TANDEM_STATUS.ERR_WOULD_BLOCK) return null;
+        if (rc !== TANDEM_STATUS.OK || !state[1]) throw new TandemError('protocol_error', 'Invalid stream record');
+        const source = state[5] ? input : scratch;
+        // Fragmented records transfer ownership of scratch to the reader.
+        if (!state[5]) scratch = new Uint8Array(header);
+        return {type:state[2]!, seq, payload:source.subarray(header, size), consumed:state[1]!, wireBytes:size};
+      }
+    };
+    return {next, finish() {
+      if (state[0]) throw new TandemError('protocol_error', 'Truncated stream record');
+    }};
   }
 
   openFrame(

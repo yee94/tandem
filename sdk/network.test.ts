@@ -9,6 +9,77 @@ import {
   type Offer,
 } from "./network.ts";
 import { TandemBrowserClient } from "./browser.ts";
+import { getNativeLibrary } from './native.ts';
+import { startServiceLink } from './link-server.ts';
+import { connect } from 'node:net';
+import { join } from 'node:path';
+
+test('Native link: role, one-use grant, concurrent pairs, revocation and stream isolation', async () => {
+  const binary = process.env.TANDEM_LINK_BIN ?? join(import.meta.dir,'../build', process.platform === 'win32' ? 'tandem-link.exe' : 'tandem-link');
+  const broker = await startServiceLink({binary,bind:'127.0.0.1',port:0});
+  const lib = getNativeLibrary();
+  const a = lib.cryptoOp({op:'keygen'}), b = lib.cryptoOp({op:'keygen'});
+  const sockets = new Set<ReturnType<typeof connect>>();
+  const pair = () => broker.pair(String(a.pkHex),String(b.pkHex));
+  async function dial(match: ReturnType<typeof pair>, sender: boolean, client = sender) {
+    const socket = connect(match.port,'127.0.0.1');
+    sockets.add(socket);
+    socket.setTimeout(2000, () => socket.destroy(new Error('link timeout')));
+    const iter = socket[Symbol.asyncIterator]();
+    const challenge = await iter.next();
+    const body = lib.cryptoOp({...match, op:'service_join',client,challengeHex:challenge.value.toString('hex'),
+      skHex: sender ? a.skHex : b.skHex,deviceId:sender ? a.pkHex : b.pkHex,peerPkHex:sender ? b.pkHex : a.pkHex});
+    socket.write(lib.encodeRecord('tcp',Buffer.from(String(body.cipherHex),'hex')));
+    return {socket,iter};
+  }
+  try {
+    const first = pair(), second = pair();
+    expect((await (await dial(first,true,false)).iter.next()).done).toBe(true);
+    const [a1,a2,b2,b1] = await Promise.all([dial(first,true),dial(second,true),dial(second,false),dial(first,false)]);
+    for (const side of [a1,a2,b2,b1]) expect((await side.iter.next()).value.toString()).toBe('2');
+    a1.socket.write('left'); a2.socket.write('right');
+    expect((await b1.iter.next()).value.toString()).toBe('left');
+    expect((await b2.iter.next()).value.toString()).toBe('right');
+    expect((await (await dial(first,true)).iter.next()).done).toBe(true);
+    const revoked = pair();
+    broker.revoke(String(b.pkHex));
+    expect((await (await dial(revoked,true)).iter.next()).done).toBe(true);
+  } finally {
+    for (const socket of sockets) socket.destroy();
+    await broker.close();
+  }
+});
+
+test('Blood decoder: arbitrary splits, coalesced packets, EOF, size and sequence guards', () => {
+  const lib = getNativeLibrary();
+  for (const format of ['tcp','service'] as const) {
+    const head = format === 'tcp' ? 4 : 9;
+    const frame = Buffer.alloc(head + 4096, 42);
+    if (format === 'tcp') frame.writeUInt32LE(4096);
+    else frame.set([1, 5, 0, 0, 0, 16, 0, 0, 0]);
+    expect(frame.equals(lib.encodeRecord(format,frame.subarray(head),5))).toBe(true);
+    for (const split of [1,2,3,4,5,6,7,8,9,10,43,4096]) {
+      const decoder = lib.recordDecoder(format);
+      expect(decoder.next(frame.subarray(0, split))).toBeNull();
+      const result = decoder.next(Buffer.concat([frame.subarray(split),frame]))!;
+      expect(result.consumed).toBe(frame.length-split);
+      expect(Buffer.from(result.payload).equals(frame.subarray(head))).toBe(true);
+      decoder.finish();
+    }
+    const decoder = lib.recordDecoder(format);
+    expect(decoder.next(frame)!.payload.buffer).toBe(frame.buffer);
+    if (format === 'service') expect(() => decoder.next(frame)).toThrow();
+    const truncated = lib.recordDecoder(format);
+    truncated.next(frame.subarray(0, head));
+    expect(() => truncated.finish()).toThrow();
+    expect(() => lib.recordDecoder(format).next(Buffer.alloc(head,255))).toThrow();
+  }
+  const service = lib.recordDecoder('service');
+  const end = lib.encodeRecord('service',new Uint8Array(),6);
+  expect(service.next(end)?.payload.length).toBe(0);
+  expect(() => lib.encodeRecord('service',new Uint8Array(),8)).toThrow();
+  expect(() => lib.encodeRecord('tcp',new Uint8Array())).toThrow();
+});
 
 describe("Tandem 001 Embedded Network SDK (Real Native Blood + Real Sockets)", () => {
   test("TN01: 5 devices join same account, founder shuts down, two apps publish same service name with strict isolation and spoofed appId rejection", async () => {

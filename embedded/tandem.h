@@ -85,6 +85,16 @@ extern int32_t tandem_frame_seal(
     uint64_t *out_needed
 );
 
+extern int32_t tandem_record_encode(uint8_t format, uint8_t kind, uint16_t seq,
+    const uint8_t *payload, size_t len, uint8_t *out, size_t capacity);
+
+/* format 0: TCP LE32, 1: service envelope v1. Zero six state words per stream:
+ * buffered, consumed, kind, next sequence, total record size, borrowed from input.
+ * WOULD_BLOCK consumes input. BUFFER_TOO_SMALL consumes nothing: grow scratch to
+ * state[4], preserve state[0] bytes and retry. Successful slices expire on reuse. */
+extern int32_t tandem_record_feed(uint8_t format, const uint8_t *input, size_t len,
+    uint8_t *scratch, size_t capacity, uint32_t *state, size_t words);
+
 extern int32_t tandem_frame_open(
     const uint8_t *rx_key_ptr,
     size_t rx_key_len,

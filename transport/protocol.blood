@@ -1,5 +1,9 @@
 namespace transport
 
+pub fn bridge_body(scope: str, pin: str, mine: str, peer: str, role: str, nonce: str) -> str {
+    "$scope|$pin|$mine|$peer|$role|$nonce"
+}
+
 // TDP2 travels inside an authenticated TDL1 record. All integers are LE.
 pub const OPEN: u8 = 1
 pub const DATA: u8 = 2

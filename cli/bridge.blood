@@ -8,7 +8,7 @@ priv fn join_bridge(fd: std.os.Fd, s: PeerSession, sk: [u8]) needs { Sodium, std
     read_exact(fd, mut challenge, 32, std.perf.now_ns() + HELLO_LIMIT)?
     let role = if s.service != "" { if s.sending { "connect" } else { "share" } } else if s.sending { "send" } else { "receive" }
     let scope = if !s.auto { "Tandem/bridge/v1" } else if s.udp_enabled { "TDP2/${s.service}" } else { "TDP2/${s.service}/tcp" }
-    let body = "$scope|${s.pin}|${s.mine}|${s.peer}|$role|${std.enc.hex_str(challenge)}"
+    let body = transport.bridge_body(scope, s.pin, s.mine, s.peer, role, std.enc.hex_str(challenge))
     send_box(fd, s.pin, signed(sk, body)?)?
 }
 
@@ -45,8 +45,18 @@ priv fn check_join(root: str, nonce: [u8], box: std.bytes.Bytes, auto: bool) -> 
     } else if parts[0] != "Tandem/bridge/v1" { fail refused() }
     let duplex = parts[4] == "connect" || parts[4] == "share"
     if !valid_card(parts[2]) || !valid_card(parts[3]) || parts[2] == parts[3] || (!duplex && parts[4] != "send" && parts[4] != "receive") { fail refused() }
-    let body = "${parts[0]}|${parts[1]}|${parts[2]}|${parts[3]}|${parts[4]}|${parts[5]}"
+    let body = transport.bridge_body(parts[0], parts[1], parts[2], parts[3], parts[4], parts[5])
     if !authentic(parts[2][4..68], body, parts[6]) { fail refused() }
+    // A directory-managed broker admits only the exact pair provisioned by join_app.
+    // The session suffix is fresh per match, including simultaneous calls between the same devices.
+    if std.sys.Fs.exists("$root/services-only")? {
+        if !auto || !duplex || parts[0] != "TDP2/service-v1/tcp" { fail refused() }
+        let path = "$root/${parts[2]}"
+        let grant = std.text.from_utf8_slice(read_private(path, 256)?) ?? ""
+        if grant != "${parts[4]}|${parts[3]}" { fail refused() }
+        std.sys.Fs.remove(path)?
+        return BridgeParty { mine: parts[2].clone(), peer: parts[3].clone(), sending: parts[4] == "connect", duplex, scope: move service, udp_enabled: false }
+    }
     let rows = registry(root)?
     let .Some(account) = owner(rows, parts[2]) else { fail refused() }
     if owner(rows, parts[3]) != .Some(account.clone()) { fail refused() }

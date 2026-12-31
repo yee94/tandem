@@ -1,3 +1,4 @@
+import { answerLinkChallenge } from "./browser.ts";
 import { describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -403,146 +404,19 @@ describe("Tandem Pre-Release Security, Isolation, Persistence & Reliability", ()
       });
       expect(hugeResp.status).toBe(413);
 
-      // Relay-accept target binding: a DIFFERENT device (aOtherApp or b1) guessing a pending sessionId MUST get 4001 target_mismatch and NOT hijack!
-      const rawHostWs = new WebSocket(server.relayUrl);
-      const rawHostReady = new Promise<void>((resolve, reject) => {
-        rawHostWs.addEventListener("open", () => {
-          const ts = Date.now();
-          const nonce = `rh-${ts}`;
-          const canon = `Tandem/ws-auth/v1|host|${server.issuerId}|acct-alpha|${regA.networkId}|yuri|${a2.self.deviceId}|${a2.self.instanceId}||||${ts}|${nonce}`;
-          rawHostWs.send(
-            JSON.stringify({
-              type: "auth",
-              v: 1,
-              role: "host",
-              issuerId: server.issuerId,
-              accountId: "acct-alpha",
-              networkId: regA.networkId,
-              appId: "yuri",
-              deviceId: a2.self.deviceId,
-              instanceId: a2.self.instanceId,
-              appGrant: a2.currentAppGrant,
-              timestamp: ts,
-              nonce,
-              sigHex: a2.signAuthMessage(canon),
-            }),
-          );
+      // No legacy WS host/accept registration can seize a native link.
+      for (const role of ['host', 'accept']) {
+        const code = await new Promise<number>(resolve => {
+          const ws = new WebSocket(server.relayUrl);
+          ws.onopen = () => {
+            const timestamp = Date.now(), nonce = `obsolete-${role}-${timestamp}`;
+            const canonical = `Tandem/ws-auth/v1|${role}|${server.issuerId}|acct-alpha|${regA.networkId}|yuri|${a2.self.deviceId}|${a2.self.instanceId}||||${timestamp}|${nonce}`;
+            ws.send(JSON.stringify({...a2.self,type:'auth',v:1,role,appGrant:a2.currentAppGrant,timestamp,nonce,sigHex:a2.signAuthMessage(canonical)}));
+          };
+          ws.onclose = ev => resolve(ev.code);
         });
-        rawHostWs.addEventListener("message", (ev) => {
-          const m = JSON.parse(String(ev.data)) as { type?: string };
-          if (m.type === "auth_ok") resolve();
-        });
-        rawHostWs.addEventListener("error", () => reject(new Error("raw host ws err")));
-      });
-      await rawHostReady;
-
-      const hijackedSid = `sid-target-bind-${Date.now()}`;
-      const dialWs = new WebSocket(server.relayUrl);
-      dialWs.binaryType = "arraybuffer";
-      const dialMatched = new Promise<boolean>((resolve) => {
-        dialWs.addEventListener("open", () => {
-          const ts = Date.now();
-          const nonce = `rd-${ts}`;
-          const canon = `Tandem/ws-auth/v1|dial|${server.issuerId}|acct-alpha|${regA.networkId}|yuri|${a1.self.deviceId}|${a1.self.instanceId}|${hijackedSid}|${a2.self.deviceId}|${a2.self.instanceId}|${ts}|${nonce}`;
-          dialWs.send(
-            JSON.stringify({
-              type: "auth",
-              v: 1,
-              role: "dial",
-              issuerId: server.issuerId,
-              accountId: "acct-alpha",
-              networkId: regA.networkId,
-              appId: "yuri",
-              deviceId: a1.self.deviceId,
-              instanceId: a1.self.instanceId,
-              appGrant: a1.currentAppGrant,
-              sessionId: hijackedSid,
-              targetDeviceId: a2.self.deviceId,
-              targetInstanceId: a2.self.instanceId,
-              timestamp: ts,
-              nonce,
-              sigHex: a1.signAuthMessage(canon),
-            }),
-          );
-        });
-        dialWs.addEventListener("message", (ev) => {
-          const b = new Uint8Array(ev.data as ArrayBuffer);
-          if (b.byteLength === 1 && b[0] === 49) resolve(true);
-        });
-        dialWs.addEventListener("close", () => resolve(false));
-      });
-
-      // Wait for rawHostWs to receive incoming_relay (note: we did NOT accept yet!)
-      await Bun.sleep(40);
-
-      // Now attacker (a1 itself trying to accept a session intended for a2!) attempts accept -> MUST get 4001 target_mismatch!
-      const wrongAcceptClose = await new Promise<{ code: number; reason: string }>((resolve) => {
-        const badAccept = new WebSocket(server.relayUrl);
-        badAccept.addEventListener("open", () => {
-          const ts = Date.now();
-          const nonce = `ba-${ts}`;
-          const canon = `Tandem/ws-auth/v1|accept|${server.issuerId}|acct-alpha|${regA.networkId}|yuri|${a1.self.deviceId}|${a1.self.instanceId}|${hijackedSid}|||${ts}|${nonce}`;
-          badAccept.send(
-            JSON.stringify({
-              type: "auth",
-              v: 1,
-              role: "accept",
-              issuerId: server.issuerId,
-              accountId: "acct-alpha",
-              networkId: regA.networkId,
-              appId: "yuri",
-              deviceId: a1.self.deviceId,
-              instanceId: a1.self.instanceId,
-              appGrant: a1.currentAppGrant,
-              sessionId: hijackedSid,
-              timestamp: ts,
-              nonce,
-              sigHex: a1.signAuthMessage(canon),
-            }),
-          );
-        });
-        badAccept.addEventListener("close", (ev) => resolve({ code: ev.code, reason: ev.reason }));
-      });
-      expect(wrongAcceptClose.code).toBe(4001);
-      expect(wrongAcceptClose.reason).toBe("target_mismatch");
-
-      // And the REAL target (a2) CAN STILL accept hijackedSid cleanly (attacker did NOT consume pending dialer)!
-      const realAccept = new WebSocket(server.relayUrl);
-      realAccept.binaryType = "arraybuffer";
-      const realAcceptMatched = new Promise<boolean>((resolve) => {
-        realAccept.addEventListener("open", () => {
-          const ts = Date.now();
-          const nonce = `ra-${ts}`;
-          const canon = `Tandem/ws-auth/v1|accept|${server.issuerId}|acct-alpha|${regA.networkId}|yuri|${a2.self.deviceId}|${a2.self.instanceId}|${hijackedSid}|||${ts}|${nonce}`;
-          realAccept.send(
-            JSON.stringify({
-              type: "auth",
-              v: 1,
-              role: "accept",
-              issuerId: server.issuerId,
-              accountId: "acct-alpha",
-              networkId: regA.networkId,
-              appId: "yuri",
-              deviceId: a2.self.deviceId,
-              instanceId: a2.self.instanceId,
-              appGrant: a2.currentAppGrant,
-              sessionId: hijackedSid,
-              timestamp: ts,
-              nonce,
-              sigHex: a2.signAuthMessage(canon),
-            }),
-          );
-        });
-        realAccept.addEventListener("message", (ev) => {
-          const b = new Uint8Array(ev.data as ArrayBuffer);
-          if (b.byteLength === 1 && b[0] === 49) resolve(true);
-        });
-        realAccept.addEventListener("close", () => resolve(false));
-      });
-      expect(await Promise.all([dialMatched, realAcceptMatched])).toEqual([true, true]);
-      dialWs.close();
-      realAccept.close();
-      rawHostWs.close();
+        expect(code).toBe(4001);
+      }
 
       // 2. Unauthenticated WS /v1/events with spoofed URL params MUST be rejected (closed with 4001/4008)
       const unauthEventsClose = await new Promise<number>((resolve) => {
@@ -649,8 +523,12 @@ describe("Tandem Pre-Release Security, Isolation, Persistence & Reliability", ()
           );
         });
         ws.addEventListener("message", (ev) => {
+          if (typeof ev.data === 'string') {
+            void answerLinkChallenge(ev.data,a2.self.deviceId,a1.self.deviceId,msg => a2.signAuthMessage(msg)).then(box => ws.send(box)).catch(reject);
+            return;
+          }
           const raw = new Uint8Array(ev.data as ArrayBuffer);
-          if (!matched && raw.byteLength === 1 && raw[0] === 49) {
+          if (!matched && raw.byteLength === 1 && raw[0] === 50) {
             matched = true;
             const eph = lib.cryptoOp({ op: "ephemeral" });
             ws.send(

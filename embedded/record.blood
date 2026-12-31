@@ -1,0 +1,77 @@
+namespace tandem_sdk
+
+@export("tandem_record_encode")
+pub fn tandem_record_encode(format: u8, kind: u8, seq: u16, payload: [u8], mut out: [u8]) -> i32 {
+    let header = if format == 0 { 4u64 } else { 9u64 }
+    if format > 1 || (format == 0 && (payload.len == 0 || payload.len > 131072)) ||
+        (format == 1 && (kind == 0 || kind > 7 || payload.len > 4194304)) { return TANDEM_ERR_INVALID_ARG }
+    if out.len < header + payload.len { return TANDEM_ERR_BUFFER_TOO_SMALL }
+    if format == 0 {
+        out[0] = (payload.len & 255).to_u8()
+        out[1] = ((payload.len >> 8) & 255).to_u8()
+        out[2] = (payload.len >> 16).to_u8()
+        out[3] = 0
+    } else {
+        out[0] = 1
+        out[1] = kind
+        out[2] = 0
+        out[3] = 0
+        out[4] = (payload.len >> 16).to_u8()
+        out[5] = ((payload.len >> 8) & 255).to_u8()
+        out[6] = (payload.len & 255).to_u8()
+        out[7] = (seq >> 8).to_u8()
+        out[8] = (seq & 255).to_u8()
+    }
+    let _ = std.slice.copy_bytes(mut out[header..header+payload.len], payload)
+    TANDEM_OK
+}
+
+// One record per step. The caller owns scratch and state, so neither a frame nor a partial
+// header requires a per-call native allocation. Complete contiguous records borrow input.
+@export("tandem_record_feed")
+pub fn tandem_record_feed(format: u8, input: [u8], mut scratch: [u8], mut state: [u32]) -> i32 {
+    if format > 1 || state.len != 6 { return TANDEM_ERR_INVALID_ARG }
+    let header = if format == 0 { 4u64 } else { 9u64 }
+    let prior = state[0].to_u64()
+    if prior > scratch.len || scratch.len < header { return TANDEM_ERR_INVALID_ARG }
+    state[1] = 0
+    state[5] = 0
+    let prefix = if prior >= header { 0u64 } else { std.num.min<u64>(header - prior, input.len) }
+    if prior != 0 || input.len < header {
+        if prefix > 0 { let _ = std.slice.copy_bytes(mut scratch[prior..prior+prefix], input[0..prefix]) }
+        if prior + prefix < header {
+            state[0] = (prior + prefix).to_u32()
+            state[1] = prefix.to_u32()
+            return TANDEM_ERR_WOULD_BLOCK
+        }
+    }
+    let h = if prior == 0 { input[0..header] } else { scratch[0..header] }
+    let size = if format == 0 { std.bytes.load_u32_le(h, 0).to_u64() } else { std.bytes.load_u32_be(h, 3).to_u64() }
+    if format == 0 {
+        if size == 0 || size > 131072 { return TANDEM_ERR_INVALID_ARG }
+    } else {
+        if h[0] != 1 || h[1] == 0 || h[1] > 7 || h[2] != 0 || size > 4194304 { return TANDEM_ERR_INVALID_ARG }
+        if std.bytes.load_u16_be(h, 7).to_u32() != state[3] { return TANDEM_ERR_INVALID_ARG }
+        state[2] = h[1].to_u32()
+    }
+    let total = header + size
+    if prior >= total { return TANDEM_ERR_INVALID_ARG }
+    state[4] = total.to_u32()
+    if prior == 0 && input.len >= total {
+        state[5] = 1
+        state[1] = total.to_u32()
+    } else {
+        if total > scratch.len { return TANDEM_ERR_BUFFER_TOO_SMALL }
+        let take = std.num.min<u64>(total - prior, input.len)
+        let start = if prior == 0 { 0u64 } else { prefix }
+        if take > start { let _ = std.slice.copy_bytes(mut scratch[prior+start..prior+take], input[start..take]) }
+        state[1] = take.to_u32()
+        if prior + take < total {
+            state[0] = (prior + take).to_u32()
+            return TANDEM_ERR_WOULD_BLOCK
+        }
+    }
+    state[0] = 0
+    if format == 1 { state[3] = (state[3] + 1) & 65535 }
+    TANDEM_OK
+}

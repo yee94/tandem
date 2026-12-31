@@ -486,13 +486,15 @@ describe("Tandem T3/T4/T5 Real LAN Direct, Interface Selection, Lifecycle, Lease
       expect(callCount).toBe(1);
       expect(handlerCalls).toBe(1);
 
-      // Verify setAllowRelay(false) disconnects relay host and blocks relay open without breaking direct LAN!
+      // Policy changes republish endpoints. Never reuse a stale offer after re-enabling relay.
       await nodeB.setAllowRelay(false);
       await expect(nodeA.open(refusedRoutes[1]!, "yuri.http", nodeA.currentAppGrant)).rejects.toThrow(
         /transportFailedBeforeDispatch|denied|unavailable/,
       );
       await nodeB.setAllowRelay(true);
-      const restoredRelayStream = await nodeA.open(refusedRoutes[1]!, "yuri.http", nodeA.currentAppGrant);
+      await expect(nodeA.open(refusedRoutes[1]!, "yuri.http", nodeA.currentAppGrant)).rejects.toThrow(/stale_offer/);
+      const restored = nodeA.select(await nodeA.refreshOffers('failover-http',1), {preferLocal:false,preferDirect:true});
+      const restoredRelayStream = await nodeA.open(restored.find(r => r.path === 'relay')!, "yuri.http", nodeA.currentAppGrant);
       expect(restoredRelayStream.route.path).toBe("relay");
       await restoredRelayStream.close();
 

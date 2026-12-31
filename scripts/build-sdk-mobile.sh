@@ -45,7 +45,7 @@ verify_header_exports() {
   local emitted_header="$1"
   for sym in \
     tandem_abi_major tandem_abi_minor tandem_capabilities \
-    tandem_crypto_op tandem_frame_seal tandem_frame_open \
+    tandem_crypto_op tandem_frame_seal tandem_frame_open tandem_record_encode tandem_record_feed \
     tandem_directory_open tandem_directory_op tandem_directory_close \
     tandem_network_open tandem_network_op tandem_network_close \
     tandem_stream_open tandem_stream_op tandem_stream_enqueue_lane tandem_stream_dequeue_lane tandem_stream_close \
@@ -87,7 +87,7 @@ write_manifest() {
   cat > "$dest" <<EOF
 {
   "contract": "tandem.network/1",
-  "version": "0.7.0",
+  "version": "0.8.0",
   "platform": "${platform}",
   "arch": "${arch}",
   "abiMajor": 1,

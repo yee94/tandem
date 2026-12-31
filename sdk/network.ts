@@ -422,7 +422,7 @@ export function createFileKeyStore(dir: string): KeyStore {
 }
 
 // ---------------------------------------------------------------------------
-// Framed Transport Abstraction (ordinary TCP socket or encrypted WS relay leg)
+// Direct and brokered connections share the same native TCP record decoder.
 // ---------------------------------------------------------------------------
 
 interface FramedLeg {
@@ -431,8 +431,6 @@ interface FramedLeg {
   setHandlers(onFrame: (frame: Uint8Array) => void, onClose: (reason: string) => void): void;
 }
 
-const MAX_WIRE_FRAME_BYTES = 128 * 1024;
-const MAX_TCP_BUFFER_BYTES = 512 * 1024;
 const MAX_STREAM_INCOMING_QUEUE = 256;
 const MAX_STREAM_MEDIA_FRAMES = 64;
 const MAX_STREAM_INPUT_EVENTS = 256;
@@ -440,7 +438,8 @@ const MAX_WATCH_QUEUE = 128;
 const MAX_SEEN_OPEN_IDS = 1024;
 
 class TcpFramedLeg implements FramedLeg {
-  private buf: Uint8Array<ArrayBufferLike> = new Uint8Array(0);
+  private readonly decoder: ReturnType<TandemNativeLibrary['recordDecoder']>;
+  constructor(private readonly lib: TandemNativeLibrary) { this.decoder = lib.recordDecoder('tcp'); }
   private onFrame?: (frame: Uint8Array) => void;
   private onClose?: (reason: string) => void;
   private queued: Uint8Array[] = [];
@@ -452,29 +451,15 @@ class TcpFramedLeg implements FramedLeg {
   }
 
   feed(chunk: Uint8Array): void {
-    if (this.closed) return;
-    if (this.buf.byteLength + chunk.byteLength > MAX_TCP_BUFFER_BYTES) {
-      this.close();
-      this.onClose?.("buffer_overflow");
-      return;
-    }
-    const merged = new Uint8Array(this.buf.byteLength + chunk.byteLength);
-    merged.set(this.buf, 0);
-    merged.set(chunk, this.buf.byteLength);
-    this.buf = merged;
-    while (this.buf.byteLength >= 4) {
-      const view = new DataView(this.buf.buffer, this.buf.byteOffset, this.buf.byteLength);
-      const len = view.getUint32(0, true);
-      if (len > MAX_WIRE_FRAME_BYTES) {
-        this.close();
-        this.onClose?.("frame_too_large");
-        return;
-      }
-      if (this.buf.byteLength < 4 + len) break;
-      const frame = this.buf.slice(4, 4 + len);
-      this.buf = this.buf.slice(4 + len);
-      if (this.onFrame) this.onFrame(frame);
-      else if (this.queued.length < MAX_STREAM_INCOMING_QUEUE) this.queued.push(frame);
+    while (!this.closed && chunk.byteLength) {
+      let record;
+      try { record = this.decoder.next(chunk); }
+      catch { this.close(); this.onClose?.('invalid_record'); return; }
+      if (!record) return;
+      chunk = chunk.subarray(record.consumed);
+      if (this.onFrame) this.onFrame(record.payload);
+      else if (this.queued.length < MAX_STREAM_INCOMING_QUEUE) this.queued.push(record.payload);
+      else { this.close(); return; }
     }
   }
 
@@ -496,14 +481,8 @@ class TcpFramedLeg implements FramedLeg {
 
   send(frame: Uint8Array): void {
     if (this.closed || !this.sock) return;
-    const out = new Uint8Array(4 + frame.byteLength);
-    new DataView(out.buffer).setUint32(0, frame.byteLength, true);
-    out.set(frame, 4);
+    const out = this.lib.encodeRecord('tcp', frame);
     this.sock.write(out);
-  }
-
-  isClosedForDial(): boolean {
-    return this.closed;
   }
 
   close(): void {
@@ -519,64 +498,6 @@ class TcpFramedLeg implements FramedLeg {
 
 interface TcpLegCtx {
   leg: TcpFramedLeg;
-}
-
-class WsFramedLeg implements FramedLeg {
-  private onFrame?: (frame: Uint8Array) => void;
-  private onClose?: (reason: string) => void;
-  private queued: Uint8Array[] = [];
-  private closed = false;
-  private readonly ws: WebSocket;
-
-  constructor(ws: WebSocket) {
-    this.ws = ws;
-    ws.binaryType = "arraybuffer";
-    ws.addEventListener("message", (ev) => {
-      if (this.closed) return;
-      const raw =
-        ev.data instanceof ArrayBuffer
-          ? new Uint8Array(ev.data)
-          : typeof ev.data === "string"
-            ? new TextEncoder().encode(ev.data)
-            : new Uint8Array(ev.data as ArrayBufferLike);
-      if (this.onFrame) this.onFrame(raw);
-      else this.queued.push(raw);
-    });
-    ws.addEventListener("close", () => {
-      if (this.closed) return;
-      this.closed = true;
-      this.onClose?.("ws_closed");
-    });
-    ws.addEventListener("error", () => {
-      if (this.closed) return;
-      this.closed = true;
-      this.onClose?.("ws_error");
-    });
-  }
-
-  setHandlers(onFrame: (frame: Uint8Array) => void, onClose: (reason: string) => void): void {
-    this.onFrame = onFrame;
-    this.onClose = onClose;
-    while (this.queued.length > 0) {
-      onFrame(this.queued.shift()!);
-    }
-    if (this.closed) onClose("ws_closed");
-  }
-
-  send(frame: Uint8Array): void {
-    if (this.closed || this.ws.readyState !== WebSocket.OPEN) return;
-    this.ws.send(frame);
-  }
-
-  close(): void {
-    if (this.closed) return;
-    this.closed = true;
-    try {
-      this.ws.close();
-    } catch {
-      // ignore
-    }
-  }
 }
 
 const TDP2_DATA = 2;
@@ -788,6 +709,31 @@ export class TandemStream {
     return this.handleTransportDrop(reason);
   }
 
+  private records?: ReturnType<TandemNativeLibrary['recordDecoder']>;
+  private unread?: Uint8Array;
+  private serviceTx = 0;
+
+  async writeServiceFrame(type: number, payload: Uint8Array, lane: 'interactive' | 'bulk' | 'control' = 'interactive') {
+    const record = this.lib.encodeRecord('service', payload, type, this.serviceTx);
+    this.serviceTx = (this.serviceTx + 1) & 65535;
+    await this.write(record, lane);
+    return record.length;
+  }
+
+  async readServiceFrame() {
+    const records = this.records ??= this.lib.recordDecoder('service');
+    for (;;) {
+      const input = this.unread ?? await this.read();
+      if (input === null) { records.finish(); return null; }
+      this.unread = undefined;
+      if (!input.length) continue;
+      const record = records.next(input);
+      if (!record) continue;
+      if (record.consumed < input.length) this.unread = input.subarray(record.consumed);
+      return record;
+    }
+  }
+
   async read(): Promise<Uint8Array | null> {
     if (this.incomingQueue.length > 0) {
       return this.incomingQueue.shift()!;
@@ -985,7 +931,7 @@ export class TandemNetwork {
   private lastDirectSignature = "";
   private membershipExpiryTimer?: ReturnType<typeof setTimeout>;
   private interfaceWatchTimer?: ReturnType<typeof setInterval>;
-  private relayHostWs?: WebSocket;
+
   private eventWs?: WebSocket;
   private connectedAuthKey = "";
 
@@ -1163,14 +1109,6 @@ export class TandemNetwork {
     });
   }
 
-  private get relayUrl(): string {
-    if (this.profile.relayUrl) return this.profile.relayUrl;
-    const u = new URL(this.profile.directoryUrl);
-    u.protocol = u.protocol === "https:" ? "wss:" : "ws:";
-    u.pathname = "/v1/relay/service-v1";
-    return u.toString();
-  }
-
   private get eventsUrl(): string {
     const u = new URL(this.profile.directoryUrl);
     u.protocol = u.protocol === "https:" ? "wss:" : "ws:";
@@ -1193,7 +1131,7 @@ export class TandemNetwork {
   private buildCurrentOfferEndpoints(): OfferEndpoint[] {
     const eps = this.getDirectEndpoints();
     if (this.policy.allowRelay) {
-      eps.push({ path: "relay", address: this.relayUrl });
+      eps.push({ path: "relay", address: this.profile.directoryUrl });
     }
     return eps;
   }
@@ -1236,20 +1174,13 @@ export class TandemNetwork {
     if (!this.isAuthenticatedActive()) return;
     const directChanged = this.syncDirectListeners();
     if (!this.policy.allowRelay && prevRelay) {
-      const rws = this.relayHostWs;
-      this.relayHostWs = undefined;
-      if (rws) {
-        try { rws.close(); } catch {}
-      }
       for (const s of this.activeStreams.values()) {
         if (s.route.path === "relay") {
           s.cancel("relay_disabled").catch(() => {});
         }
       }
-    } else if (this.policy.allowRelay && !prevRelay) {
-      await this.connectRelayHost();
     }
-    if (directChanged) {
+    if (directChanged || prevRelay !== this.policy.allowRelay) {
       await this.refreshPublishedEndpoints();
     }
   }
@@ -1374,7 +1305,7 @@ export class TandemNetwork {
           port: 0,
           socket: {
             open: (sock) => {
-              const leg = new TcpFramedLeg();
+              const leg = new TcpFramedLeg(this.lib);
               leg.attach(sock);
               sock.data = { leg };
               this.handleIncomingLeg(leg, pathKind);
@@ -1506,11 +1437,6 @@ export class TandemNetwork {
 
   private closeRealtimeConnections(): void {
     this.connectedAuthKey = "";
-    const rws = this.relayHostWs;
-    this.relayHostWs = undefined;
-    if (rws) {
-      try { rws.close(); } catch {}
-    }
     const ews = this.eventWs;
     this.eventWs = undefined;
     if (ews) {
@@ -1521,109 +1447,15 @@ export class TandemNetwork {
   private async ensureAuthenticatedRealtimeConnections(): Promise<void> {
     if (this.closed || !this.accountId || !this.networkId || !this.appGrant) return;
     const authKey = `${this.accountId}|${this.networkId}|${this.appId}|${this.appGrant}`;
-    const relayAlive =
-      !this.policy.allowRelay ||
-      (this.relayHostWs !== undefined &&
-        (this.relayHostWs.readyState === WebSocket.OPEN || this.relayHostWs.readyState === WebSocket.CONNECTING));
     const eventsAlive =
       this.eventWs !== undefined &&
       (this.eventWs.readyState === WebSocket.OPEN || this.eventWs.readyState === WebSocket.CONNECTING);
-    if (this.connectedAuthKey === authKey && relayAlive && eventsAlive) {
+    if (this.connectedAuthKey === authKey && eventsAlive) {
       return;
     }
     this.closeRealtimeConnections();
     this.connectedAuthKey = authKey;
-    const tasks: Promise<void>[] = [];
-    if (this.policy.allowRelay) {
-      tasks.push(this.connectRelayHost());
-    }
-    tasks.push(this.connectEventStream());
-    await Promise.all(tasks);
-  }
-
-  private async connectRelayHost(): Promise<void> {
-    if (this.closed || !this.accountId || !this.networkId || !this.appGrant) return;
-    await new Promise<void>((resolve) => {
-      let settled = false;
-      const done = () => {
-        if (settled) return;
-        settled = true;
-        clearTimeout(timer);
-        resolve();
-      };
-      const timer = setTimeout(done, Math.min(this.policy.connectTimeoutMs, 3_000));
-      let ws: WebSocket;
-      try {
-        ws = new WebSocket(this.relayUrl);
-      } catch {
-        done();
-        return;
-      }
-      this.relayHostWs = ws;
-      ws.addEventListener("open", () => {
-        if (this.closed || this.relayHostWs !== ws) {
-          try { ws.close(); } catch {}
-          done();
-          return;
-        }
-        try {
-          ws.send(this.buildWsAuthFrame("host"));
-        } catch {
-          done();
-        }
-      });
-      ws.addEventListener("error", done, { once: true });
-      ws.addEventListener("close", (ev) => {
-        if (ev.code === 4003) {
-          this.handleSelfRevokedLocal();
-        }
-        done();
-      }, { once: true });
-      ws.addEventListener("message", (ev) => {
-        if (this.closed || typeof ev.data !== "string") return;
-        try {
-          const msg = JSON.parse(ev.data) as { type?: string; sessionId?: string };
-          if (msg.type === "auth_ok") {
-            done();
-          } else if (msg.type === "incoming_relay" && msg.sessionId) {
-            this.acceptRelaySession(msg.sessionId);
-          }
-        } catch {
-          // ignore
-        }
-      });
-    });
-  }
-
-  private acceptRelaySession(sessionId: string): void {
-    if (this.closed || !this.accountId || !this.networkId || !this.appGrant) return;
-    const ws = new WebSocket(this.relayUrl);
-    ws.binaryType = "arraybuffer";
-    let matched = false;
-    let leg: WsFramedLeg | null = null;
-    ws.addEventListener("open", () => {
-      if (this.closed) {
-        try { ws.close(); } catch {}
-        return;
-      }
-      try {
-        ws.send(this.buildWsAuthFrame("accept", { sessionId }));
-      } catch {
-        try { ws.close(); } catch {}
-      }
-    });
-    ws.addEventListener("message", (ev) => {
-      if (matched) return;
-      const bytes =
-        ev.data instanceof ArrayBuffer
-          ? new Uint8Array(ev.data)
-          : new Uint8Array(ev.data as ArrayBufferLike);
-      if (bytes.byteLength === 1 && bytes[0] === 49) {
-        matched = true;
-        leg = new WsFramedLeg(ws);
-        this.handleIncomingLeg(leg, "relay");
-      }
-    });
+    await this.connectEventStream();
   }
 
   private handleSelfRevokedLocal(): void {
@@ -1688,6 +1520,16 @@ export class TandemNetwork {
             revokedDeviceId?: string;
             membershipEpoch?: number;
           };
+          if (msg.type === "incoming_link" && this.eventWs === ws && this.policy.allowRelay) {
+            const link = msg as Record<string,unknown>;
+            const peer = String(link.peerPkHex);
+            if (!/^[0-9a-f]{64}$/.test(peer) || this.revokedDevices.has(peer)) return;
+            void this.joinServiceLink(link, peer, false).then(leg => {
+              if (this.eventWs !== ws || !this.policy.allowRelay || this.revokedDevices.has(peer)) leg.close();
+              else this.handleIncomingLeg(leg, "relay", {deviceId:peer, instanceId:String(link.peerInstanceId)});
+            }).catch(() => {});
+            return;
+          }
           if (msg.type === "auth_ok") {
             done();
             return;
@@ -1733,7 +1575,7 @@ export class TandemNetwork {
     });
   }
 
-  private async postDir(req: Record<string, unknown>): Promise<Record<string, unknown>> {
+  private async postDir(req: Record<string, unknown>, signal?: AbortSignal): Promise<Record<string, unknown>> {
     if (this.coordinatorOfflineForTest) {
       throw new TandemError("unavailable", "Coordinator is offline");
     }
@@ -1757,6 +1599,7 @@ export class TandemNetwork {
           "x-tandem-signature": sigHex,
         },
         body: bodyText,
+        signal,
       });
     } catch (err) {
       throw new TandemError("unavailable", `Directory request failed: ${err instanceof Error ? err.message : String(err)}`);
@@ -2642,7 +2485,7 @@ export class TandemNetwork {
     return routes;
   }
 
-  private async dialLeg(route: Route, sessionId: string, signal?: AbortSignal): Promise<FramedLeg> {
+  private async dialLeg(route: Route, signal?: AbortSignal): Promise<FramedLeg> {
     if (signal?.aborted) {
       throw new TandemError("cancelled", "Dial cancelled before connect");
     }
@@ -2650,67 +2493,13 @@ export class TandemNetwork {
       if (this.coordinatorOfflineForTest) {
         throw new TandemError("transportFailedBeforeDispatch", "Relay unavailable while coordinator is offline");
       }
-      const relayEndpoint = route.endpoint || this.relayUrl;
-      const authFrame = this.buildWsAuthFrame("dial", {
-        sessionId,
-        targetDeviceId: route.offerKey.deviceId,
-        targetInstanceId: route.offerKey.instanceId,
-      });
-      return await new Promise<FramedLeg>((resolve, reject) => {
-        let settled = false;
-        const ws = new WebSocket(relayEndpoint);
-        ws.binaryType = "arraybuffer";
-        const cleanup = () => {
-          clearTimeout(timer);
-          signal?.removeEventListener("abort", onAbort);
-        };
-        const fail = (err: TandemError) => {
-          if (settled) return;
-          settled = true;
-          cleanup();
-          try { ws.close(); } catch {}
-          reject(err);
-        };
-        const onAbort = () => fail(new TandemError("cancelled", "Relay dial cancelled"));
-        signal?.addEventListener("abort", onAbort, { once: true });
-        const timer = setTimeout(() => {
-          fail(new TandemError("transportFailedBeforeDispatch", "Relay match timeout"));
-        }, this.policy.connectTimeoutMs);
-        ws.addEventListener("open", () => {
-          if (settled) return;
-          try {
-            ws.send(authFrame);
-          } catch {
-            fail(new TandemError("transportFailedBeforeDispatch", "Failed to send relay dial auth"));
-          }
-        });
-        const onMsg = (ev: MessageEvent) => {
-          if (settled) return;
-          const bytes =
-            ev.data instanceof ArrayBuffer
-              ? new Uint8Array(ev.data)
-              : new Uint8Array(ev.data as ArrayBufferLike);
-          if (bytes.byteLength === 1 && bytes[0] === 49) {
-            settled = true;
-            cleanup();
-            ws.removeEventListener("message", onMsg);
-            resolve(new WsFramedLeg(ws));
-          }
-        };
-        ws.addEventListener("message", onMsg);
-        ws.addEventListener("error", () => {
-          fail(new TandemError("transportFailedBeforeDispatch", "Relay WebSocket failed"));
-        });
-        ws.addEventListener("close", (ev) => {
-          if (ev.code === 4003) {
-            fail(new TandemError("revoked", "Relay rejected dial: revoked"));
-          } else if (ev.code === 4001) {
-            fail(new TandemError("denied", `Relay rejected dial: ${ev.reason || "denied"}`));
-          } else {
-            fail(new TandemError("transportFailedBeforeDispatch", `Relay closed before match (${ev.code})`));
-          }
-        });
-      });
+      if (!this.policy.allowRelay) throw new TandemError("denied", "Relay disabled");
+      const match = await this.postDir({
+        op: "open_link", ...this.self, appGrant: this.appGrant,
+        targetDeviceId: route.offerKey.deviceId, targetInstanceId: route.offerKey.instanceId,
+      }, signal);
+      if (!match.ok) throw new TandemError(match.error === "denied" ? "denied" : "transportFailedBeforeDispatch", "Native link unavailable");
+      return this.joinServiceLink(match, route.offerKey.deviceId, true, signal);
     }
 
     // Direct TCP (local / lan / ipv6): ordinary app socket, ZERO VPN / ZERO TUN!
@@ -2729,88 +2518,72 @@ export class TandemNetwork {
       throw new TandemError("denied", "Refusing loopback or unspecified address on non-local path");
     }
 
-    const leg = new TcpFramedLeg();
-    return await new Promise<FramedLeg>((resolve, reject) => {
+    return this.connectTcp(hp, signal);
+  }
+
+  private joinServiceLink(match: Record<string,unknown>, peerPkHex: string, client: boolean, signal?: AbortSignal) {
+    const port = Number(match.port);
+    if (!Number.isInteger(port) || port < 1 || port > 65535 || !/^[a-f0-9]{32}$/.test(String(match.rendezvous)) ||
+        !/^[a-f0-9]{64}$/.test(String(match.pkHex)) || !this.isAuthenticatedActive() || !this.policy.allowRelay) {
+      throw new TandemError("denied", "Invalid link rendezvous");
+    }
+    // Never dial a host supplied by an offer or by another device.
+    const host = new URL(this.profile.directoryUrl).hostname.replace(/^\[|\]$/g, '');
+    return this.connectTcp({host,port}, signal, challenge => {
+      const sealed = this.lib.cryptoOp({op:"service_join", skHex:this.deviceSkHex, deviceId:this.devicePkHex,
+        pkHex:match.pkHex, peerPkHex, client, challengeHex:bytesToHex(challenge), rendezvous:match.rendezvous});
+      if (!sealed.ok || typeof sealed.cipherHex !== "string") throw new TandemError("denied", "Link admission failed");
+      return hexToBytes(sealed.cipherHex);
+    });
+  }
+
+  private connectTcp(hp:{host:string;port:number}, signal?: AbortSignal, join?: (challenge:Uint8Array)=>Uint8Array): Promise<FramedLeg> {
+    if (signal?.aborted) return Promise.reject(new TandemError("cancelled", "TCP open cancelled"));
+    const leg = new TcpFramedLeg(this.lib);
+    const challenge = new Uint8Array(32);
+    let received = 0;
+    return new Promise<FramedLeg>((resolve, reject) => {
       let settled = false;
-      let connectedSock: Socket<TcpLegCtx> | null = null;
-      const cleanup = () => {
-        clearTimeout(timer);
-        signal?.removeEventListener("abort", onAbort);
-      };
-      const fail = (err: TandemError) => {
+      const finish = (error?: TandemError) => {
         if (settled) return;
         settled = true;
-        cleanup();
-        try { connectedSock?.end(); } catch {}
-        leg.close();
-        reject(err);
+        clearTimeout(timer);
+        signal?.removeEventListener("abort", onAbort);
+        if (error) { leg.close(); reject(error); } else resolve(leg);
       };
-      const onAbort = () => fail(new TandemError("cancelled", "Direct TCP connect cancelled"));
-      signal?.addEventListener("abort", onAbort, { once: true });
-      const timer = setTimeout(() => {
-        fail(new TandemError("transportFailedBeforeDispatch", "Direct TCP connect timeout"));
-      }, this.policy.connectTimeoutMs);
-
-      Bun.connect<TcpLegCtx>({
-        hostname: hp.host,
-        port: hp.port,
-        data: { leg },
-        socket: {
-          open(s) {
-            connectedSock = s;
-            if (settled) {
-              try { s.end(); } catch {}
-              return;
-            }
-            settled = true;
-            cleanup();
-            s.data.leg.attach(s);
-            resolve(leg);
-          },
-          data(s, data) {
-            s.data.leg.feed(new Uint8Array(data.buffer, data.byteOffset, data.byteLength));
-          },
-          close(s) {
-            if (!settled) {
-              fail(new TandemError("transportFailedBeforeDispatch", "Direct TCP closed before open"));
-              return;
-            }
-            s.data.leg.handleClosed("tcp_closed");
-          },
-          error(s) {
-            if (!settled) {
-              fail(new TandemError("transportFailedBeforeDispatch", "Direct TCP connect error"));
-              return;
-            }
-            s.data.leg.handleClosed("tcp_error");
-          },
-          connectError(_s, err) {
-            fail(new TandemError("transportFailedBeforeDispatch", `Direct dial failed: ${err?.message ?? "connect_error"}`));
-          },
+      const fail = () => finish(new TandemError("transportFailedBeforeDispatch", "TCP connection failed"));
+      const onAbort = () => finish(new TandemError("cancelled", "TCP open cancelled"));
+      const timer = setTimeout(fail, this.policy.connectTimeoutMs);
+      signal?.addEventListener("abort", onAbort, {once:true});
+      Bun.connect<TcpLegCtx>({ hostname:hp.host, port:hp.port, data:{leg}, socket:{
+        open(s) {
+          if (settled) { s.end(); return; }
+          leg.attach(s);
+          if (!join) finish();
         },
-      })
-        .then((sock) => {
-          connectedSock = sock;
-          if (settled) {
-            // If we already timed out or aborted, close the late socket immediately!
-            if (leg.isClosedForDial?.() ?? false) {
-              try { sock.end(); } catch {}
+        data(_s, chunk) {
+          let data = new Uint8Array(chunk.buffer, chunk.byteOffset, chunk.byteLength);
+          if (!settled && join) {
+            if (received < challenge.length) {
+              if (received + data.length > challenge.length) { fail(); return; }
+              challenge.set(data, received);
+              received += data.length;
+              if (received === challenge.length) {
+                try { leg.send(join(challenge)); } catch { fail(); }
+              }
+              return;
             }
-            return;
+            // link serve's '2' acknowledges a TCP-only TDP2 match.
+            if (data[0] !== 50) { fail(); return; }
+            finish();
+            data = data.subarray(1);
           }
-          settled = true;
-          cleanup();
-          leg.attach(sock);
-          resolve(leg);
-        })
-        .catch((err) => {
-          fail(
-            new TandemError(
-              "transportFailedBeforeDispatch",
-              `Direct dial failed: ${err instanceof Error ? err.message : String(err)}`,
-            ),
-          );
-        });
+          if (data.length) leg.feed(data);
+        },
+        close() { if (!settled) fail(); else leg.handleClosed("tcp_closed"); },
+        error() { if (!settled) fail(); else leg.handleClosed("tcp_error"); },
+        connectError:fail,
+      }}).catch(fail);
     });
   }
 
@@ -2857,7 +2630,7 @@ export class TandemNetwork {
     const streamId = `str-${openId}`;
     let leg: FramedLeg;
     try {
-      leg = await this.dialLeg(route, openId, signal);
+      leg = await this.dialLeg(route, signal);
     } catch (err) {
       if (err instanceof TandemError && err.code === "transportFailedBeforeDispatch") {
         this.recordPathObservation(route.offerKey, route.path, route.endpoint, {
@@ -2990,7 +2763,7 @@ export class TandemNetwork {
     };
 
     const resolveEndpointForPath = (targetPath: RoutePath): string => {
-      if (targetPath === "relay") return this.relayUrl;
+      if (targetPath === "relay") return this.profile.directoryUrl;
       if (targetPath === route.path && route.endpoint) return route.endpoint;
       const cached = this.cachedOffersByService
         .get(route.offerKey.service)
@@ -3012,7 +2785,7 @@ export class TandemNetwork {
         endpoint: targetEndpoint,
       };
       const newOpenId = `rebind-${Date.now()}-${Math.random().toString(16).slice(2, 8)}`;
-      const newLeg = await this.dialLeg(rebindRoute, newOpenId);
+      const newLeg = await this.dialLeg(rebindRoute);
       const rSigBody = `Tandem/service-v1/rebind|${newOpenId}|${streamId}|${canonical}`;
       const rSig = this.lib.cryptoOp({ op: "sign", skHex: this.deviceSkHex, message: rSigBody });
       const rebindMsg = te.encode(
@@ -3221,7 +2994,7 @@ export class TandemNetwork {
     });
   }
 
-  private handleIncomingLeg(leg: FramedLeg, incomingPath: RoutePath): void {
+  private handleIncomingLeg(leg: FramedLeg, incomingPath: RoutePath, expected?: {deviceId: string; instanceId: string}): void {
     leg.setHandlers(
       (firstFrame) => {
         if (this.closed) {
@@ -3261,6 +3034,10 @@ export class TandemNetwork {
         }
 
         // Strict target-side verification (runs on ALL paths including local!)
+        if (expected && (expected.deviceId !== msg.caller.deviceId || expected.instanceId !== msg.caller.instanceId)) {
+          leg.close();
+          return;
+        }
         if (this.revokedDevices.has(msg.caller.deviceId) || this.revokedDevices.has(this.devicePkHex) || this.selfRevoked) {
           return rejectOpen("revoked", "device_revoked");
         }

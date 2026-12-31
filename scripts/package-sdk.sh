@@ -75,13 +75,26 @@ stage_desktop_tree() {
   mkdir -p "$stage/build" "$stage/embedded" "$stage/sdk" "$stage/bindings/c" "$stage/bindings/swift" "$stage/bindings/rust"
 
   install -m 755 "$lib_src" "$stage/build/$lib_name"
+  # Only the directory server launches this binary. SDK clients load the library alone.
+  local target_args=()
+  install -m 644 "$ROOT_DIR/embedded/native/libsodium.a" "$ROOT_DIR/cli/native/libsodium.a"
+  if [[ "$label" == macos-* ]]; then
+    if [[ "$label" == macos-x86_64 && $(uname -m) == arm64 ]]; then
+      target_args=(--target macos-x64)
+      clang -arch x86_64 -O2 -mmacosx-version-min=15.0 -fobjc-arc -fmodules -Wno-c23-extensions -c "$ROOT_DIR/cli/native/screen.m" -o "$ROOT_DIR/build/screen-x64.o"
+      libtool -static -o "$ROOT_DIR/cli/native/libscreen.a" "$ROOT_DIR/build/screen-x64.o"
+    else
+      sh "$ROOT_DIR/scripts/screen.sh"
+    fi
+  fi
+  (cd "$ROOT_DIR/cli" && blood build tandem.main --release ${target_args[@]+"${target_args[@]}"} -o "$stage/build/tandem-link")
   install -m 644 "$ROOT_DIR/embedded/tandem.h" "$stage/build/tandem.h"
   install -m 644 "$ROOT_DIR/embedded/tandem.h" "$stage/embedded/tandem.h"
   install -m 644 "$manifest_src" "$stage/build/tandem-sdk-manifest.json"
   install -m 644 "$ROOT_DIR/THIRD_PARTY_NOTICES.txt" "$stage/THIRD_PARTY_NOTICES.txt"
 
   # Bun SDK entrypoints + directory/relay server + full test suite (network + security)
-  for f in native.ts network.ts server.ts browser.ts network.test.ts security.test.ts; do
+  for f in native.ts network.ts server.ts link-server.ts browser.ts network.test.ts security.test.ts; do
     install -m 644 "$ROOT_DIR/sdk/$f" "$stage/sdk/$f"
   done
 
@@ -152,7 +165,7 @@ package_ios() {
   cat > "$stage/tandem-sdk-manifest.json" <<EOF
 {
   "contract": "tandem.network/1",
-  "version": "0.7.0",
+  "version": "0.8.0",
   "platform": "ios",
   "slices": ["ios-arm64", "ios-arm64-simulator"],
   "abiMajor": 1,

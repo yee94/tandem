@@ -76,6 +76,19 @@ priv fn reflect(udp: std.os.Fd) needs { std.sys.Net } fails { std.sys.IoError } 
 
 priv fn serve_links(addr: std.sys.SocketAddr) -> u8 needs { Windows, std.sys.Env, std.sys.Fs, std.sys.Clock, Sodium, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
     let .Some(root) = std.sys.Env.var("TANDEM_SERVER_DIR") else { fail refused() }
+    if (std.sys.Env.var("TANDEM_SERVICES_ONLY") ?? "") == "1" {
+        // Use the same private directory and file checks as other native identities, including Windows ACLs.
+        if std.sys.Fs.exists(root)? { fail refused() }
+        let lock = lock_store(root)?
+        defer { std.sys.Fs.close(move lock) ?? () }
+        let seed = read_seed(root)?
+        defer Sodium.clear(mut seed)
+        let pk = Vec.filled<u8>(32, 0)
+        let sk = Vec.filled<u8>(64, 0)
+        defer Sodium.clear(mut sk)
+        if Sodium.derive(mut pk, mut sk, seed) != 0 { fail refused() }
+        std.sys.Fs.write("$root/services-only", pk)?
+    }
     let options = std.sys.ListenOptions { backlog: 128 }
     if addr is .V6 { .. } { options.v6_only = .Some(false) }
     let listener = std.sys.Net.listen(addr, options)?
