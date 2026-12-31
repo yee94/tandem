@@ -6,8 +6,8 @@ ARG SDK_ARCHIVE=Tandem-SDK-linux-arm64.tar.gz
 COPY directory-host/${SDK_ARCHIVE} /tmp/tandem-sdk.tar.gz
 RUN set -eu; \
     case "$SDK_ARCHIVE" in \
-      Tandem-SDK-linux-x86_64.tar.gz) sha=64f76e719ebb7d34bf720c53c6824706b2853bd2e83f7354d5e10f2431992b1f ;; \
-      Tandem-SDK-linux-arm64.tar.gz) sha=2611ee91ec28445c7e84ea2df155e9f9bcd0554b7d51b92334d691cbee91639d ;; \
+      Tandem-SDK-linux-x86_64.tar.gz) sha=2299580e6615d1e4c6a033b7367170ec7698eb60bd80822e62d9959785e60b6c ;; \
+      Tandem-SDK-linux-arm64.tar.gz) sha=ccd03ed9f45ae6a1a9b458b93e134e60adca42dadc1601a57840eb938a2955e5 ;; \
       *) exit 1 ;; \
     esac; \
     echo "$sha  /tmp/tandem-sdk.tar.gz" | sha256sum -c -; \
@@ -21,6 +21,8 @@ RUN set -eu; \
     (cd "$top_dir" && sha256sum -c SHA256SUMS.txt >/dev/null); \
     test -s "$top_dir/build/libtandem_sdk.so"; \
     test -s "$top_dir/sdk/server.ts"; \
+    test -x "$top_dir/build/tandem-link"; \
+    if ldd "$top_dir/build/tandem-link" | grep -qiE 'libsodium|not found'; then exit 1; fi; \
     if ldd "$top_dir/build/libtandem_sdk.so" | grep -qiE 'libsodium|not found'; then \
       echo "FATAL: libtandem_sdk.so must statically embed libsodium and have no missing deps" >&2; \
       ldd "$top_dir/build/libtandem_sdk.so" >&2; \
@@ -44,5 +46,5 @@ ENV TANDEM_SDK_ROOT=/opt/tandem-sdk \
 USER 1000:1000
 WORKDIR /app
 
-EXPOSE 8780
+EXPOSE 8780 8082/tcp
 ENTRYPOINT ["/app/start.sh"]

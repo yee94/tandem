@@ -8,7 +8,7 @@ set -euo pipefail
 #   1. Read-only rootfs & non-root execution (directory uid=1000, proxy uid=101)
 #   2. Plaintext HTTP/WS URL rejection at startup + plaintext HTTP rejection at TLS ingress + no port 80
 #   3. Trusted proxy HTTPS + HTTP/2 + /profile.json (directoryUrl, issuerId, relayUrl only)
-#   4. End-to-end WSS relay & signed directory RPC via official SDK client
+#   4. End-to-end TDP2 relay & signed directory RPC via official SDK client
 #   5. Concurrent instance protection (second instance on same /data rejected by flock)
 #   6. Graceful shutdown & restart preserves issuerId and registered credentials/state
 #   7. Basic rate limiting triggers HTTP 429 on burst requests
@@ -230,7 +230,7 @@ d run --rm --network "$NET_NAME" -v "$WORK_TMP/certs/ca.crt:/certs/ca.crt:ro" ng
   echo "  ok: basic rate limiting triggered HTTP 429 under burst (trusted X-Forwarded-For)"
 '
 
-echo "==> 7/8 Verifying concurrent instance guard (flock) + E2E WSS relay + graceful restart credential persistence"
+echo "==> 7/8 Verifying concurrent instance guard (flock) + E2E TDP2 relay + graceful restart credential persistence"
 # 7a. Concurrent second instance sharing /data MUST fail immediately with flock exit 75
 set +e
 CONC_OUT="$(d run --rm --name "$DIR_CTR_2" \

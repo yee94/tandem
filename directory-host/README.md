@@ -1,20 +1,22 @@
 # 自托管 Tandem 账号目录与加密中继
 
-本服务为使用 `tandem.network/1` 的应用提供账号注册、设备审批、服务发现与加密中继。Docker 构建会在解压前检查 [SDK 0.7.0](https://github.com/yee94/tandem/releases/tag/sdk/v0.7.0) 的归档摘要。每个实例使用独立的签发身份，升级时应保留 `directory_state` 卷。部署前请确认服务的开放注册范围和流量预算。
+本服务为使用 `tandem.network/1` 的应用提供账号注册、设备审批、服务发现与加密中继。Docker 构建会在解压前检查 [SDK 0.8.0](https://github.com/yee94/tandem/releases/tag/sdk/v0.8.0) 的归档摘要。每个实例使用独立的签发身份，升级时应保留 `directory_state` 卷。部署前请确认服务的开放注册范围和流量预算。
+
+原生 SDK 从受信目录获取同一主机的 TCP 端口和中继公钥。部署时须同时转发 HTTPS 和 `TANDEM_LINK_PUBLIC_PORT`（默认 `8082/tcp`），TCP 入口按字节透传。`/v1/events` 传递设备通知。受限浏览器的 `/v1/relay/service-v1` WebSocket 只转换消息边界，配对和转发由同一 `tandem-link` 进程完成。客户端无须安装守护进程。
 
 ## 目录结构
 
 | 路径 | 职责 |
 | --- | --- |
 | `Dockerfile` | 解包并校验 `Tandem-SDK-linux-*.tar.gz` 的 `SHA256SUMS.txt` 与 `ldd` 零动态 `libsodium` 依赖，配置非 root（`uid=1000`）只读兼容镜像 |
-| `compose.yaml` | 生产编排：目录服务运行在内部隔离网络 `backend`；前置 Nginx 反代仅开放 HTTPS/WSS + HTTP/2（无 80 端口），默认仅绑定 `127.0.0.1:8443` |
+| `compose.yaml` | 生产编排：目录服务运行在内部隔离网络 `backend`；Nginx 默认仅在回环地址开放 8443（HTTPS/WSS）和 8082（原生 TCP） |
 | `.env.example` | 环境变量模板（公开 HTTPS/WSS URL、受信反代网段、基础限流参数、TLS 证书路径） |
 | `runtime/start.sh` | 非 root 校验与内核级 `flock -n /data/.directory.lock` 并发实例排他锁防护 |
 | `runtime/entrypoint.ts` | 禁止 `http://`/`ws://` 公开配置、启动官方 `sdk/server.ts` `TandemDirectoryServer`、原子生成公开 `profile.json`、优雅处理 `SIGTERM`/`SIGINT` |
 | `proxy/nginx.conf.template` | HTTPS/WSS + HTTP/2、HSTS、受信反代 `real_ip` 提取、基础速率与并发连接限流（超限 429）、精确路由白名单、明文 HTTP 拒绝（400） |
 | `proxy/start-proxy.sh` | 非 root（`uid=101`）只读兼容反代启动脚本，将渲染配置写入 tmpfs `/tmp/nginx.conf` |
 | `scripts/verify-isolated.sh` | Colima 临时 `--internal` 隔离网络端到端验证脚本（不暴露宿主机/公网端口，退出自动清理全部容器、网络与临时卷） |
-| `scripts/client-verify.ts` | 使用同构官方 SDK 客户端通过 HTTPS/WSS 反代实测注册、加密中继通信及重启后凭据持久化 |
+| `scripts/client-verify.ts` | 使用同构官方 SDK 客户端通过 HTTPS/WSS 和原生 TCP 实测注册、加密中继通信及重启后凭据持久化 |
 
 ## 安全与运维设计要点
 
@@ -46,12 +48,12 @@
 
 自助开户默认关闭。仅当 `TANDEM_ALLOW_SELF_REGISTRATION=true` 时，远程客户端才能创建账号。关闭后，已有账号仍可申请加入新设备并审批。嵌入式宿主可通过受信任的进程内 `handleOp` 开户，请勿将它直接暴露给远程调用方。
 
-请保留完整仓库目录并在 `directory-host/` 下执行以下命令。镜像使用校验过的 0.7.0 SDK 内的 `sdk/server.ts` 和原生库。已有部署需要重新构建并重建目录容器，单独重启旧镜像不会启用新策略。
+请保留完整仓库目录并在 `directory-host/` 下执行以下命令。镜像使用校验过的 0.8.0 SDK 内的 `sdk/server.ts` 和原生库。已有部署需要重新构建并重建目录容器，单独重启旧镜像不会启用新策略。
 
-1. 从 GitHub Release `sdk/v0.7.0` 下载目标架构正式包与 `.sha256` 到本目录并校验：
+1. 从 GitHub Release `sdk/v0.8.0` 下载目标架构正式包与 `.sha256` 到本目录并校验：
    ```bash
-   curl -fsSLO https://github.com/yee94/tandem/releases/download/sdk/v0.7.0/Tandem-SDK-linux-x86_64.tar.gz
-   curl -fsSLO https://github.com/yee94/tandem/releases/download/sdk/v0.7.0/Tandem-SDK-linux-x86_64.tar.gz.sha256
+   curl -fsSLO https://github.com/yee94/tandem/releases/download/sdk/v0.8.0/Tandem-SDK-linux-x86_64.tar.gz
+   curl -fsSLO https://github.com/yee94/tandem/releases/download/sdk/v0.8.0/Tandem-SDK-linux-x86_64.tar.gz.sha256
    sha256sum -c Tandem-SDK-linux-x86_64.tar.gz.sha256
    ```
 2. 准备配置文件与 TLS 证书：

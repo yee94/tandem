@@ -21,6 +21,7 @@ services:
       TANDEM_PUBLIC_RELAY_URL: ${TANDEM_PUBLIC_RELAY_URL:-}
       TANDEM_INTERNAL_HOST: ${TANDEM_INTERNAL_HOST:-0.0.0.0}
       TANDEM_INTERNAL_PORT: ${TANDEM_INTERNAL_PORT:-8780}
+      TANDEM_LINK_PUBLIC_PORT: ${TANDEM_LINK_PUBLIC_PORT:-8082}
       TANDEM_DATA_DIR: /data
       TANDEM_PUBLIC_DIR: /public
     volumes:
@@ -68,9 +69,10 @@ services:
       - ${TANDEM_TLS_DIR:-./certs}:/certs:ro
       - directory_public:/public:ro
     entrypoint: ["/bin/sh", "/etc/tandem/start-proxy.sh"]
-    # HTTPS/WSS only (port 80 is intentionally never exposed). Loopback by default.
+    # HTTPS/WSS control and native TDP2 TCP, both loopback by default.
     ports:
       - "${TANDEM_PROXY_BIND_ADDR:-127.0.0.1}:${TANDEM_PROXY_HTTPS_PORT:-8443}:8443"
+      - "${TANDEM_PROXY_BIND_ADDR:-127.0.0.1}:${TANDEM_LINK_PUBLIC_PORT:-8082}:8082/tcp"
     networks:
       - backend
       - ingress

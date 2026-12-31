@@ -80,6 +80,8 @@ async function main(): Promise<void> {
   const publicDir = (process.env.TANDEM_PUBLIC_DIR || "/public").trim();
   const internalHost = (process.env.TANDEM_INTERNAL_HOST || "0.0.0.0").trim();
   const internalPort = Number(process.env.TANDEM_INTERNAL_PORT || "8780");
+  const publicPort = Number(process.env.TANDEM_LINK_PUBLIC_PORT || "8082");
+  if (!Number.isInteger(publicPort) || publicPort < 1 || publicPort > 65535) fail('Invalid TANDEM_LINK_PUBLIC_PORT');
   const nativeLibPath = (process.env.TANDEM_SDK_LIB_PATH || join(sdkRoot, "build", "libtandem_sdk.so")).trim();
 
   if (!Number.isInteger(internalPort) || internalPort < 1 || internalPort > 65535) {
@@ -107,6 +109,7 @@ async function main(): Promise<void> {
     allowSelfRegistration: process.env.TANDEM_ALLOW_SELF_REGISTRATION === "true",
     host: internalHost,
     port: internalPort,
+    link: { binary: join(sdkRoot, 'build', 'tandem-link'), bind: internalHost, port: 8082, publicPort },
     dataDir,
     nativeLibPath,
   });

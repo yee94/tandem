@@ -60,7 +60,7 @@ async function main(): Promise<void> {
     enableDirectListen: false,
   });
 
-  // Force encrypted WSS relay through the HTTPS/WSS reverse proxy
+  // Force native TDP2 through the TCP listener on the directory hostname.
   const relayOnlyPolicy = {
     allowLocal: false,
     allowLan: false,
@@ -101,10 +101,10 @@ async function main(): Promise<void> {
       const routes = clientNet.select(offers, { preferLocal: false, preferDirect: false });
       assert(routes.length >= 1 && routes[0]!.path === "relay", `expected relay route, got ${JSON.stringify(routes)}`);
       const stream = await clientNet.open(routes[0]!, "ops.ping", clientNet.currentAppGrant);
-      await stream.write(new TextEncoder().encode("hello-wss"));
+      await stream.write(new TextEncoder().encode("hello-tdp2"));
       await stream.shutdownWrite();
       const reply = new TextDecoder().decode((await stream.read()) ?? new Uint8Array());
-      assert(reply === "echo-bootstrap:hello-wss", `unexpected reply: ${reply}`);
+      assert(reply === "echo-bootstrap:hello-tdp2", `unexpected reply: ${reply}`);
       await stream.close();
       await lease.withdraw();
 
