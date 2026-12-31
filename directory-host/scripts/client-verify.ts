@@ -150,6 +150,19 @@ async function main(): Promise<void> {
       `issuerId changed across restart! before=${prev.issuerId} after=${profile.issuerId}`,
     );
 
+    const fresh = await Tandem.open("yuri", mkNetProfile("ops-new"), createFileKeyStore(join(clientStateDir, "fresh")), relayOnlyPolicy);
+    try {
+      const denial = await fresh.account.register({ requestId: "ops-new", accountId: "ops-new" }).then(
+        () => "unexpected success", (err) => String(err),
+      );
+      assert(denial.includes("HTTP 403: self_registration_disabled"), `expected registration disabled, got ${denial}`);
+      const join = await fresh.account.signIn({ requestId: "ops-join-new", accountId: "ops-acct", networkId: prev.networkId });
+      assert(join.state === "pending", `expected pending device, got ${join.state}`);
+      console.log("  ok: self-registration denied by default, existing account still accepts pending devices");
+    } finally {
+      await fresh.close();
+    }
+
     const hostNet = await Tandem.open("yuri", mkNetProfile("ops-host-1"), createFileKeyStore(hostStoreDir), relayOnlyPolicy);
     const clientNet = await Tandem.open("yuri", mkNetProfile("ops-client-1"), createFileKeyStore(clientStoreDir), relayOnlyPolicy);
     try {

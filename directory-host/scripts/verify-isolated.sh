@@ -47,12 +47,13 @@ trap cleanup EXIT
 [ -f "$SDK_TARBALL" ] || { echo "error: SDK archive not found: $SDK_TARBALL" >&2; exit 1; }
 SDK_BASENAME="$(basename -- "$SDK_TARBALL")"
 
-mkdir -p "$WORK_TMP/build-ctx/runtime" "$WORK_TMP/certs" "$WORK_TMP/data" "$WORK_TMP/public" "$WORK_TMP/client-state"
+mkdir -p "$WORK_TMP/build-ctx/directory-host/runtime" "$WORK_TMP/build-ctx/sdk" "$WORK_TMP/certs" "$WORK_TMP/data" "$WORK_TMP/public" "$WORK_TMP/client-state"
 
 echo "==> 1/8 Preparing isolated build context & self-signed test CA/TLS certs (directory.test.internal)"
-cp "$HOST_DIR/Dockerfile" "$WORK_TMP/build-ctx/Dockerfile"
-cp "$HOST_DIR/runtime/entrypoint.ts" "$HOST_DIR/runtime/start.sh" "$WORK_TMP/build-ctx/runtime/"
-cp "$SDK_TARBALL" "$WORK_TMP/build-ctx/$SDK_BASENAME"
+cp "$HOST_DIR/Dockerfile" "$HOST_DIR/Dockerfile.dockerignore" "$WORK_TMP/build-ctx/directory-host/"
+cp "$HOST_DIR/../sdk/server.ts" "$WORK_TMP/build-ctx/sdk/"
+cp "$HOST_DIR/runtime/entrypoint.ts" "$HOST_DIR/runtime/start.sh" "$WORK_TMP/build-ctx/directory-host/runtime/"
+cp "$SDK_TARBALL" "$WORK_TMP/build-ctx/directory-host/$SDK_BASENAME"
 
 # Generate test CA + server cert with SAN=DNS:directory.test.internal using openssl inside container (no host openssl quirks)
 d run --rm -v "$WORK_TMP/certs:/certs" oven/bun:1.5.0-slim sh -eu -c '
@@ -82,6 +83,7 @@ d run --rm \
 
 echo "==> 2/8 Building directory-host image from official-layout $SDK_BASENAME"
 d build \
+  -f "$WORK_TMP/build-ctx/directory-host/Dockerfile" \
   --build-arg "SDK_ARCHIVE=$SDK_BASENAME" \
   -t "$IMG_NAME" \
   "$WORK_TMP/build-ctx"
@@ -120,6 +122,7 @@ d run --rm \
 echo "==> 5/8 Starting read-only non-root directory service + HTTPS/WSS reverse proxy on $NET_NAME"
 start_directory() {
   d run -d --name "$DIR_CTR" \
+    "$@" \
     --network "$NET_NAME" --network-alias directory \
     --user 1000:1000 --read-only --cap-drop ALL --security-opt no-new-privileges:true \
     --tmpfs /tmp:rw,noexec,nosuid,size=64m \
@@ -142,7 +145,7 @@ start_directory() {
   exit 1
 }
 
-start_directory
+start_directory -e TANDEM_ALLOW_SELF_REGISTRATION=true
 echo "  ok: directory service healthy inside internal network"
 
 d run -d --name "$PROXY_CTR" \

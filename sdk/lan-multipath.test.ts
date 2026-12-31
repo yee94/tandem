@@ -119,7 +119,7 @@ describe("Tandem T3/T4/T5 Real LAN Direct, Interface Selection, Lifecycle, Lease
   });
 
   test("No TCP listener before sign-in, real non-loopback LAN direct connection between devices, loopback-as-LAN rejected, and listener reclaimed on signOut & revoke", async () => {
-    const server = await TandemDirectoryServer.start({ host: "127.0.0.1", port: 0 });
+    const server = await TandemDirectoryServer.start({ allowSelfRegistration: true, host: "127.0.0.1", port: 0 });
     const nets: TandemNetwork[] = [];
     const realCandidates = selectDirectBindCandidates();
     expect(realCandidates.lanIpv4.length).toBeGreaterThan(0);
@@ -264,7 +264,7 @@ describe("Tandem T3/T4/T5 Real LAN Direct, Interface Selection, Lifecycle, Lease
   });
 
   test("Wi-Fi interface switch updates listeners & published offers dynamically; dead LAN fails bounded and falls back to relay before dispatch; bidirectional multi-path switchRoute; 60s lease auto-renewal", async () => {
-    const server = await TandemDirectoryServer.start({ host: "127.0.0.1", port: 0 });
+    const server = await TandemDirectoryServer.start({ allowSelfRegistration: true, host: "127.0.0.1", port: 0 });
     const nets: TandemNetwork[] = [];
     const realLanIp = selectDirectBindCandidates().lanIpv4[0]!;
     let blackholeListener: ReturnType<typeof Bun.listen> | null = null;

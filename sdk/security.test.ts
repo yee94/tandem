@@ -94,8 +94,28 @@ function buildWsAuthFrame(params: {
 }
 
 describe("Tandem Pre-Release Security, Isolation, Persistence & Reliability", () => {
+  test("default directory denies signed self-registration and preserves trusted local provisioning", async () => {
+    const server = await TandemDirectoryServer.start();
+    try {
+      const kp = getNativeLibrary().cryptoOp({ op: "keygen" });
+      const deviceId = String(kp.pkHex);
+      const registration = {
+        op: "register", requestId: "remote", accountId: "private", appId: "yuri", deviceId, instanceId: "founder",
+      };
+      const signed = signHttpRequest(server.issuerId, deviceId, String(kp.skHex), registration);
+      const response = await fetch(`${server.directoryUrl}/v1/directory/op`, {
+        method: "POST", headers: signed.headers, body: signed.bodyText,
+      });
+      expect(response.status).toBe(403);
+      expect(await response.json()).toEqual({ ok: false, error: "denied", reason: "self_registration_disabled" });
+      expect(server.handleOp({ ...registration, requestId: "local" }).ok).toBe(true);
+    } finally {
+      await server.close();
+    }
+  });
+
   test("HTTP /v1/directory/op enforces op whitelist, Ed25519 signature, replay protection, clock window, and ignores client nowMs", async () => {
-    const server = await TandemDirectoryServer.start({ host: "127.0.0.1", port: 0 });
+    const server = await TandemDirectoryServer.start({ allowSelfRegistration: true, host: "127.0.0.1", port: 0 });
     try {
       const lib = getNativeLibrary();
       const kp = lib.cryptoOp({ op: "keygen" });
@@ -236,7 +256,7 @@ describe("Tandem Pre-Release Security, Isolation, Persistence & Reliability", ()
   });
 
   test("Strict cross-account & cross-app isolation across HTTP, WebSocket events, Relay host/dial/accept, and service-v1 open (no browserMode bypass)", async () => {
-    const server = await TandemDirectoryServer.start({ host: "127.0.0.1", port: 0 });
+    const server = await TandemDirectoryServer.start({ allowSelfRegistration: true, host: "127.0.0.1", port: 0 });
     const nets: TandemNetwork[] = [];
     try {
       const mkProfile = (instanceId: string, enableDirectListen = false) => ({
@@ -741,7 +761,7 @@ describe("Tandem Pre-Release Security, Isolation, Persistence & Reliability", ()
     const nets: TandemNetwork[] = [];
 
     try {
-      server1 = await TandemDirectoryServer.start({ host: "127.0.0.1", port: 0, dataDir });
+      server1 = await TandemDirectoryServer.start({ allowSelfRegistration: true, host: "127.0.0.1", port: 0, dataDir });
       const issuerId1 = server1.issuerId;
 
       const mkProfile = (srv: TandemDirectoryServer, instanceId: string) => ({
@@ -811,7 +831,7 @@ describe("Tandem Pre-Release Security, Isolation, Persistence & Reliability", ()
       server1 = null;
 
       // RESTART server2 with the exact same dataDir!
-      server2 = await TandemDirectoryServer.start({ host: "127.0.0.1", port: 0, dataDir });
+      server2 = await TandemDirectoryServer.start({ allowSelfRegistration: true, host: "127.0.0.1", port: 0, dataDir });
       expect(server2.issuerId).toBe(issuerId1);
 
       // Reopen clients from their persisted FileKeyStores!
