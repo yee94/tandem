@@ -149,7 +149,7 @@ ensure_vein() {
     if [ -n "$blood_ver" ]; then
         perl -pi -e "s/^BLOOD=.*/BLOOD=${blood_ver}/" "$src/bin/vein"
         if [ -f "$src/package.lock" ] && ! grep -q "refs/tags/v${blood_ver}" "$src/package.lock"; then
-            (cd "$src" && "$blood_bin" pkg update)
+            (cd "$src" && "$blood_bin" pkg update >&2)
         fi
     fi
 }
