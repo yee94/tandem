@@ -4,7 +4,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { ed25519 } from '@noble/curves/ed25519.js'
 import { bytesToHex as hex } from '@noble/hashes/utils.js'
 import { directory } from './directory.js'
-import { authority } from './protocol.js'
+import { authority, digest } from './protocol.js'
 
 test('registration requires proof and retries return the same account', () => {
   const db = new DatabaseSync(':memory:')
@@ -51,6 +51,15 @@ test('account isolation, automatic access, replay and revocation', () => {
   assert.throws(() => send(a, 'relay', c))
   assert.throws(() => send(a, 'pair', b))
   assert.ok(send(a, 'discover').includes(`join ${b} proof`))
+  assert.equal(digest(''), '0e5751c026e543b2e8ab2eb06099daa1d1e5df47778f7787faab45cdf12fe3a8')
+  const discBody = send(a, 'discover')
+  assert.equal(send(a, 'discover', `same:${digest(discBody)}`), 'same')
+  assert.equal(send(a, 'discover', `same:${'00'.repeat(32)}`), discBody)
+  const inboxBody = send(a, 'inbox')
+  assert.equal(send(a, 'inbox', `same:${digest(inboxBody)}`), 'same')
+  assert.throws(() => send(a, 'discover', 'same:bad'))
+  assert.throws(() => send(a, 'admission', `same:${digest(discBody)}`))
+  assert.throws(() => send(a, 'relay', `same:${digest(discBody)}`))
   const snapshot = `1:${'af'.repeat(128)}`
   assert.equal(send(a, 'domains', '0'), 'same')
   assert.equal(send(a, 'putdomains', snapshot), 'saved')

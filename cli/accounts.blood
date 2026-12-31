@@ -112,5 +112,9 @@ priv fn directory(root: str, rows: Vec<str>, intent: Intent) -> str needs { Wind
         if cert.len() == 128 { result.push("join ${parts[1]} $cert") }
     }
     let grants = std.text.join(result, "\n")
-    "$denied$grants"
+    let body = "$denied$grants"
+    if (intent.op == "discover" || intent.op == "inbox") && valid_digest_tag(intent.peer) {
+        if intent.peer == "same:${directory_digest(body)?}" { return "same" }
+    }
+    move body
 }

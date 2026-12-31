@@ -5,6 +5,7 @@ import { bytesToHex as hex, hexToBytes as bytes, concatBytes } from '@noble/hash
 
 const encode = text => new TextEncoder().encode(text)
 const nonce = (ephemeral, recipient) => blake2b(concatBytes(ephemeral, recipient), { dkLen: 24 })
+export const digest = text => hex(blake2b(encode(text), { dkLen: 32 }))
 export const deviceKey = card => card.slice(4, 68)
 export const validCard = card => /^td1\.[a-f0-9]{64}\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?$/.test(card)
 export function requireValid(condition) {

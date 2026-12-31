@@ -79,7 +79,7 @@ priv fn active_devices(root: str, host: str, mut mine: str) -> Vec<str> needs { 
     if std.sys.Fs.exists("$root/domain-key")? {
         let _ = sync_domains(root, mine, sk) ?? DomainConfig {}
     }
-    account_cards(authorize(root, mine, sk, "discover", "-")?)?
+    ready_account_cards(cached_directory(root, mine, sk, "inbox", DIRECTORY_CACHE_NS)?)?
 }
 
 priv fn prune_outlets(zone: str, cards: Vec<str>, mut workers: Vec<std.sys.IoChild>, mut outlets: Vec<Outlet>) needs { std.sys.Process } fails { std.sys.IoError } {
@@ -191,6 +191,7 @@ priv fn serve_devices(root: str, attached: bool, udp_enabled: bool, requests: st
                 if !keep_devices(snapshot, !mine.is_empty(), confirmed, seen) {
                     mine = snapshot.mine.clone()
                     cards = snapshot.cards.clone()
+                    backoffs.retain { row => cards.contains(row.card) }
                     refreshing = true
                 }
             }
@@ -216,7 +217,11 @@ priv fn serve_devices(root: str, attached: bool, udp_enabled: bool, requests: st
                             }
                             worker.log=lines[lines.len()-1].clone()
                             if worker.log.len()>6200 { worker.log="" }
-                        } else { worker.connected = worker.log.contains("connected\n") || worker.log.contains("screen\n") }
+                        } else {
+                            let was_connected = worker.connected
+                            worker.connected = worker.log.contains("connected\n") || worker.log.contains("screen\n")
+                            if !was_connected && worker.connected { backoffs.retain { row => row.card != worker.card } }
+                        }
                     }
                     children.push_linear(move child)
                     running.push(move worker)

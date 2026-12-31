@@ -153,6 +153,7 @@ priv fn run(args: Vec<str>, lab: bool) -> u8 needs { Windows, std.sys.Fs, std.sy
         let inbox = authorize(root,mine,sk,"inbox","-")?.lines().filter { row => row.starts_with("pending ") }
         if !decision { return print_line(std.text.join(inbox,"\n"))? }
         if !inbox.contains("pending $card") || authorize(root,mine,sk,op,card)? != "ok" { return error(t.admission_stale) }
+        clear_directory_cache(root)
         return print_line("ok")?
     }
     if op == "logout" {
@@ -175,6 +176,7 @@ priv fn run(args: Vec<str>, lab: bool) -> u8 needs { Windows, std.sys.Fs, std.sy
         let directory = query(root,login_config(root)?,mine,sk,"discover:${config.expected}","-")?
         config.retained = trusted_reply(root,config,mine,"retain",card,directory.state)?
         remember_revocation(root, config, card, config.retained)?
+        clear_directory_cache(root)
         if query(root, config, mine, sk, "revoke:${line[2]}", card)?.state != "ok" { fail refused() }
         return print_line(t.device_removed)?
     }
@@ -214,6 +216,7 @@ priv fn run(args: Vec<str>, lab: bool) -> u8 needs { Windows, std.sys.Fs, std.sy
         if std.sys.Fs.exists("$root/waiting")? { std.sys.Fs.remove("$root/waiting")? }
         std.sys.write_text(anchor_file,server.anchor)?
         std.sys.write_text("$root/login", config)?
+        clear_directory_cache(root)
         record_transfer(root, "login", reply.at, reply.sample, reply.micros, true) ?? ()
         return print_line(id)?
     }

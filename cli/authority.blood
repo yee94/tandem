@@ -100,8 +100,10 @@ priv fn decide(rows: Vec<str>, pin: str, request: str, now: i64) -> Option<str> 
         if !valid_snapshot(f[4], scope[0] == "putdomains") { return .None }
     } else if scope[0] == "approve" || scope[0] == "reject" {
         if !valid_card(f[4].split(":")[0]) { return .None }
-    } else if f[3] == "login" || scope[0] == "discover" || scope[0] == "inbox" {
+    } else if f[3] == "login" {
         if f[4] != "-" { return .None }
+    } else if scope[0] == "discover" || scope[0] == "inbox" {
+        if f[4] != "-" && !valid_digest_tag(f[4]) { return .None }
     } else {
         if scope[0] != "desktop" && scope[0] != "check" && scope[0] != "relay" { return .None }
         if !valid_card(f[4]) || f[2][4..68] == f[4][4..68] { return .None }

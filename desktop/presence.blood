@@ -102,7 +102,7 @@ priv fn sync_presence(move current: Option<std.sys.IoChild>, mut s: AppState, lo
         observe_peer(mut s.presence,peer,result,now)
         changed = true
     }
-    if s.account.is_none() || !(s.nav is .Devices | .Domains | .Settings) { return .None }
+    if s.account.is_none() || !s.window_visible || !(s.nav is .Devices | .Domains | .Settings) { return .None }
     let .Some(path) = s.cli_path else { return .None }
     let selected = ""
     let oldest = now

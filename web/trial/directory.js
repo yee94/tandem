@@ -1,4 +1,4 @@
-import { deviceKey, requireValid, verify } from './protocol.js'
+import { deviceKey, digest, requireValid, verify } from './protocol.js'
 
 // The login operation carries only the device card. Keep a unique device index
 // across accounts, including revoked keys, just like the self-hosted Relay.
@@ -115,19 +115,25 @@ export function directory(sql) {
       run('INSERT OR REPLACE INTO domains VALUES (?,?,?)', account, revision + 1, parts[1])
       return respond('saved')
     }
-    if (['discover','inbox','admission'].includes(op)) {
+    if (op === 'admission') {
       requireValid(target === '-')
+    } else if (op === 'discover' || op === 'inbox') {
+      requireValid(target === '-' || /^same:[0-9a-f]{64}$/.test(target))
     } else {
       requireValid(['check', 'desktop', 'relay'].includes(op))
       requireValid(target !== mine && run('SELECT 1 FROM devices WHERE name=? AND card=?', account, target).length)
     }
+    const isFull = op === 'discover' || op === 'inbox' || op === 'admission'
     const grants = run(`SELECT g.kind, g.card, g.signature FROM grants g
       LEFT JOIN devices d ON d.card=g.card AND d.name=g.name
-      WHERE g.name=? AND (g.kind='revoke' OR d.card=? OR (d.card IS NOT NULL AND (?='-' OR d.card=?)))`, account, mine, target, target)
+      WHERE g.name=? AND (g.kind='revoke' OR d.card=? OR (d.card IS NOT NULL AND (?=1 OR d.card=?)))
+      ORDER BY g.kind, g.card`, account, mine, isFull ? 1 : 0, target)
     const rows = run('SELECT * FROM approvals WHERE name=? ORDER BY rowid', account)
       .map(({ card, signer, proof }) => `allow ${card} ${signer} ${proof}`)
-    if (op === 'inbox') rows.push(...run('SELECT * FROM waiting WHERE name=?', account).map(r => `pending ${r.card} ${r.signature}`))
-    return respond(rows.concat(grants.map(({ kind, card, signature }) => `${kind} ${card} ${signature}`)).join('\n'))
+    if (op === 'inbox') rows.push(...run('SELECT * FROM waiting WHERE name=? ORDER BY card', account).map(r => `pending ${r.card} ${r.signature}`))
+    const body = rows.concat(grants.map(({ kind, card, signature }) => `${kind} ${card} ${signature}`)).join('\n')
+    if ((op === 'discover' || op === 'inbox') && target === `same:${digest(body)}`) return respond('same')
+    return respond(body)
   }
   return { register, handle }
 }

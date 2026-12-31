@@ -165,7 +165,7 @@ priv fn change_domains(rows: Vec<str>, args: Vec<str>) -> std.Result<Vec<str>, s
 
 priv fn domain_command(args: Vec<str>, root: str, mine: str, sk: [u8]) -> u8 needs { Windows, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock, Sodium } fails { std.sys.IoError } {
     if args.len() == 2 && args[1] == "directory" {
-        let devices = authorize(root, mine, sk, "inbox", "-")?
+        let devices = cached_directory(root, mine, sk, "inbox", DIRECTORY_CACHE_NS)?
         let .Ok(config) = try domain_config(root) else { return print_line(devices)? }
         return print_line("$devices\n${domain_snapshot(config)}")?
     }

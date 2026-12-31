@@ -60,14 +60,14 @@ priv fn declare_window(s: AppState, mut sh: ui.app.Shell<ui.app.Main, Msg>) {
     sh.window_with(ui.app.MAIN, WINDOW_TITLE, window_spec(s.theme, s.window_visible))
     if std.os.macos() { sh.on_close(.HideWindow) }
     if s.loading.is_some() { sh.every("tab_io", std.time.Duration { ns: 32_000_000 }, .Noop) }
-    if s.account.is_some() && s.nav is .Traffic && s.modal is .None {
+    if s.account.is_some() && s.window_visible && s.nav is .Traffic && s.modal is .None {
         sh.every("traffic", std.time.Duration { ns: 1_000_000_000 }, .LoadTraffic)
     }
-    if s.account.is_some() { sh.every("presence", std.time.Duration { ns: if s.presence.probing.is_empty() { 3000000000 } else { 400000000 } }, .Noop) }
+    if s.account.is_some() && (s.window_visible || !s.presence.probing.is_empty()) { sh.every("presence", std.time.Duration { ns: if s.presence.probing.is_empty() { 3000000000 } else { 400000000 } }, .Noop) }
     if s.remote_desktop.active { sh.every("link_io", std.time.Duration { ns: 250000000 }, .Noop) }
     if std.os.macos() && (s.menu_enabled || s.nav is .Settings) { sh.every("menu", std.time.Duration { ns: 1_000_000_000 }, .Noop) }
     if std.os.macos() && (s.theme_mode is .System || s.language_mode is .System) { sh.every("theme", std.time.Duration { ns: 1_000_000_000 }, .Noop) }
-    if s.account.is_some() && s.nav is .Devices { sh.every("system_domains", std.time.Duration { ns: 1_000_000_000 }, .Noop) }
+    if s.account.is_some() && s.window_visible && s.nav is .Devices { sh.every("system_domains", std.time.Duration { ns: 1_000_000_000 }, .Noop) }
     if (s.account.is_some() || s.awaiting) && s.modal is .None {
         sh.every("discovery", std.time.Duration { ns: if s.awaiting { 3_000_000_000 } else { 15_000_000_000 } }, .ScanDevices)
         if s.scanning { sh.every("discovery_io", std.time.Duration { ns: 100_000_000 }, .Noop) }

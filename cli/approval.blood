@@ -51,6 +51,7 @@ priv fn finish_admission(root: str, mine: str, sk: [u8]) -> str needs { Windows,
     let id = trusted_reply(root,config,mine,"admission","-",reply.state)?
     std.sys.write_text("$root/founder-${config.issuer}",config.anchor)?
     std.sys.write_text("$root/login",text)?
+    clear_directory_cache(root)
     std.sys.Fs.remove("$root/waiting")?
     move id
 }

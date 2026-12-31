@@ -277,6 +277,9 @@ with contextlib.ExitStack() as stack:
     assert not run('Alice', 'discover') and not run('Bob', 'settings')
     run('Bob', 'login', data=line)
     assert run('Alice', 'discover') == 'ready ' + bob
+    assert run('Alice', 'discover') == 'ready ' + bob
+    disc_rows = [r.split() for r in run('Alice', 'traffic').splitlines() if r.split()[1] == 'discover']
+    assert len(disc_rows) >= 2 and int(disc_rows[0][4]) < 600 < int(disc_rows[1][4]), disc_rows[:2]
     assert 'bob.tandem ' + bob in run('Alice', 'domain', 'machines').splitlines()
     coordinator = run('admin', 'link', 'serve', endpoint, job=True)
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as udp:
@@ -310,7 +313,10 @@ with contextlib.ExitStack() as stack:
     client = run('Alice', 'link', 'up', '--attached', job=True)
     assert client.stdout.readline().strip() == b'ready'
     expected_platform = {'Darwin': 'macos', 'Linux': 'linux', 'Windows': 'windows'}[platform.system()]
+    run('Alice', 'traffic', 'clear')
     assert run('Alice', 'link', 'presence', bob) == 'online ' + expected_platform
+    assert bob in run('Alice', 'domain', 'directory')
+    assert not any(r.split()[1] in ('status', 'inbox', 'discover') for r in run('Alice', 'traffic').splitlines()), run('Alice', 'traffic')
     run('Alice', 'domain', 'rename', bob, 'Studio-2', 'tandem')
     connect('studio-2.tandem', ports[0])
     connect('bob.tandem', ports[0], 2)

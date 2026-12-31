@@ -1,0 +1,117 @@
+namespace tandem
+
+test "directory digest and same-tag validation match BLAKE2b-256 and gate authority decide" {
+    provide { Sodium } {
+        assert Sodium.init() >= 0
+        let empty = directory_digest("")?
+        assert empty == "0e5751c026e543b2e8ab2eb06099daa1d1e5df47778f7787faab45cdf12fe3a8"
+        assert valid_digest_tag("same:$empty")
+        assert !valid_digest_tag("same:")
+        assert !valid_digest_tag("same:${std.text.upper(empty)}")
+        assert !valid_digest_tag("other:$empty")
+        assert !valid_digest_tag("-")
+
+        let key = Vec.filled<u8>(64, 0)
+        let other = Vec.filled<u8>(64, 0)
+        let pin = fixture_key(1, mut other)
+        let a = "td1.${fixture_key(2, mut key)}.alice"
+        let b = "td1.${fixture_key(3, mut other)}.bob"
+        let users: Vec<str> = ["alpha $a", "alpha $b"]
+        let now: i64 = 1800000000000000000
+        let tag = "same:$empty"
+        for op in ["discover", "inbox"] {
+            assert decide(users, pin, signed(key, "TQ1|$pin|$a|$op:alpha|$tag|$pin|$now")?, now) == .Some("alpha")
+            assert decide(users, pin, signed(key, "TQ1|$pin|$a|$op:alpha|same:bad|$pin|$now")?, now).is_none()
+        }
+        assert decide(users, pin, signed(key, "TQ1|$pin|$a|login|$tag|$pin|$now")?, now).is_none()
+        assert decide(users, pin, signed(key, "TQ1|$pin|$a|relay:alpha|$tag|$pin|$now")?, now).is_none()
+    }
+}
+
+test "directory returns same on matching digest and full ledger after changes" {
+    provide { std.sys.Host, Windows, Sodium } {
+        assert Sodium.init() >= 0
+        let tmp = std.r#test.TempDir.with_prefix("tddirdigest")?
+        defer tmp.close_quiet()
+        let root = std.path.join(tmp.path(), "db")
+        let lock = lock_store(root)?
+        defer { std.sys.Fs.close(move lock) ?? () }
+        let sk = Vec.filled<u8>(64, 0)
+        let a = "td1.${fixture_key(1, mut sk)}.alice"
+        let b = "td1.${fixture_key(2, mut sk)}.bob"
+        let rows: Vec<str> = ["studio $a", "studio $b"]
+        let issuer = fixture_key(4, mut sk)
+        std.sys.write_text("$root/account-studio", issuer)?
+        let self_cert = signed(sk, grant_body(issuer, "join:studio", a))?.split("|")[4].clone()
+        let b_cert = signed(sk, grant_body(issuer, "join:studio", b))?.split("|")[4].clone()
+        std.sys.write_text("$root/cert-${a[4..68]}", self_cert)?
+        std.sys.write_text("$root/cert-${b[4..68]}", b_cert)?
+        let full = directory(root, rows, Intent { account: "studio", mine: a.clone(), peer: "-", op: "inbox", issued: 1 })?
+        let tag = "same:${directory_digest(full)?}"
+        assert directory(root, rows, Intent { account: "studio", mine: a.clone(), peer: tag.clone(), op: "inbox", issued: 2 })? == "same"
+        // A pending request changes the inbox digest, so the server sends the updated full body.
+        let file = admission_file(root, "studio", issuer)
+        let c = "td1.${fixture_key(3, mut sk)}.carol"
+        std.sys.write_text("$file-wait", "pending $c $b_cert\n")?
+        let changed = directory(root, rows, Intent { account: "studio", mine: a.clone(), peer: tag, op: "inbox", issued: 3 })?
+        assert changed != "same" && changed.contains("pending $c")
+    }
+}
+
+test "directory cache binds to session, filters local revocations, and separates pending cards" {
+    provide { std.sys.Host, Windows, Sodium } {
+        assert Sodium.init() >= 0
+        let tmp = std.r#test.TempDir.with_prefix("tddircache")?
+        defer tmp.close_quiet()
+        let root = std.path.join(tmp.path(), "db")
+        let lock = lock_store(root)?
+        defer { std.sys.Fs.close(move lock) ?? () }
+        let sk = Vec.filled<u8>(64, 0)
+        let pin = fixture_key(10, mut sk)
+        let issuer = fixture_key(11, mut sk)
+        let mine = "td1.${fixture_key(12, mut sk)}.alice"
+        let peer = "td1.${fixture_key(13, mut sk)}.bob"
+        let pending = "td1.${fixture_key(14, mut sk)}.carol"
+        let config = AccountServer {
+            url: "https://example.org/account"
+            pin: pin.clone()
+            expected: "studio"
+            issuer: issuer.clone()
+            certificate: "${pin}${issuer}"
+            anchor: mine[4..68].clone()
+        }
+        let now = std.sys.Clock.wall().ns
+        let digest = directory_digest("sample-ledger")?
+        let verified = "pending $pending\nready $peer"
+        assert ready_account_cards(verified)? == [peer.clone()]
+        assert directory_has_ready(verified, peer) && !directory_has_ready(verified, pending)
+
+        store_verified_directory(root, config, mine, "inbox", now, digest, true, 0, verified)
+        assert secure_file(std.sys.Fs.stat("$root/$DIRECTORY_CACHE_FILE")?)
+        assert cached_peer_ready(root, config, mine, peer, DIRECTORY_CACHE_NS)
+        assert !cached_peer_ready(root, config, mine, pending, DIRECTORY_CACHE_NS)
+
+        // Session mismatch invalidates cache read.
+        let other_config = AccountServer { expected: "other", ..config.clone() }
+        assert read_directory_cache(root, other_config, mine).is_none()
+
+        // Clock rollback or expiry fails closed.
+        let .Some(loaded) = read_directory_cache(root, config, mine) else { assert false; return }
+        assert directory_cache_fresh(loaded, now + DIRECTORY_CACHE_NS - 1, DIRECTORY_CACHE_NS)
+        assert !directory_cache_fresh(loaded, now + DIRECTORY_CACHE_NS, DIRECTORY_CACHE_NS)
+        assert !directory_cache_fresh(loaded, now - 1, DIRECTORY_CACHE_NS)
+
+        // Local revocation immediately filters cached peers and clears the stored digest.
+        remember_revocation(root, config, peer, "-")?
+        assert !cached_peer_ready(root, config, mine, peer, DIRECTORY_CACHE_NS)
+        let .Some(after_revoke) = read_directory_cache(root, config, mine) else { assert false; return }
+        assert after_revoke.digest == "-" && !after_revoke.rows.contains("ready $peer")
+
+        // Revoking local device invalidates the whole cache.
+        remember_revocation(root, config, mine, "-")?
+        assert read_directory_cache(root, config, mine).is_none()
+
+        logout(root)?
+        assert !std.sys.Fs.exists("$root/$DIRECTORY_CACHE_FILE")?
+    }
+}

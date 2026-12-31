@@ -260,6 +260,11 @@ priv fn save_stream(s: PeerSession, samples: Vec<Transfer>, at: i64, micros: u64
 
 priv fn validate_session(s: PeerSession, sk: [u8]) needs { Windows, std.sys.Fs, std.sys.Clock, std.sys.Process, Sodium } fails { std.sys.IoError } {
     let config = session_login(s)?
+    if s.screen == 0 {
+        let lock = lock_store(s.root)?
+        defer { std.sys.Fs.close(move lock) ?? () }
+        if cached_peer_ready(s.root, config, s.mine, s.peer, DIRECTORY_CACHE_NS) { return }
+    }
     // Every link rechecks its own membership. Holding the store lock across this
     // request would let one slow reply delay all of them past their deadline.
     let op = if s.screen != 0 { "desktop" } else { "relay" }
