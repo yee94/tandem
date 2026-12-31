@@ -8,16 +8,16 @@ test "partial desktop records yield to input between header and payload" {
         defer std.sys.Net.close_quiet(move a)
         defer std.sys.Net.close_quiet(move b)
         std.sys.Net.set_nonblocking(b,true)?
-        let reader=ScreenReader {}
+        let reader=RecordReader {}
         let wire=Vec.filled<u8>(WIRE,0)
         encrypt_frame(mut wire,Vec.filled<u8>(32,31),1,"video")?
         let until=std.perf.now_ns()+HELLO_LIMIT
         write_all(a,wire[0..5],until)?
-        assert !read_screen_record(mut reader,b)? && reader.bytes.len()==5
+        assert !read_record(mut reader,b)? && reader.bytes.len()==5
         write_all(a,wire[5..27],until)?
-        assert !read_screen_record(mut reader,b)? && reader.bytes.len()==27
+        assert !read_record(mut reader,b)? && reader.bytes.len()==27
         write_all(a,wire[27..61],until)?
-        assert read_screen_record(mut reader,b)? && std.bytes.eq(reader.bytes,wire[0..61])
+        assert read_record(mut reader,b)? && std.bytes.eq(reader.bytes,wire[0..61])
     }
 }
 

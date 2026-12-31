@@ -1,0 +1,157 @@
+namespace tandem
+
+test "a congested relay queues whole records without blocking or splitting them" {
+    if std.os.windows() { return }
+    provide { std.sys.Host, Sodium } {
+        assert Sodium.init() >= 0
+        let (a,b) = std.sys.Unix.pair()?
+        defer std.sys.Net.close_quiet(move a)
+        defer std.sys.Net.close_quiet(move b)
+        std.sys.Net.set_nonblocking(a,true)?
+        std.sys.Net.set_nonblocking(b,true)?
+        let l = Link { tx: Vec.filled<u8>(32,1), rx: Vec.filled<u8>(32,2) }
+        let data = Vec.filled<u8>(RELAY_BODY,7)
+        let start = std.perf.now_ns()
+        for _ in 0..60u64 {
+            let seq = l.window.next
+            l.window.next += 1
+            let n = pack(mut l,transport.DATA,1,seq,data)?
+            relay_send(mut l,a,l.wire[0..n].to_vec())?
+        }
+        control(mut l,a,transport.BEAT,"")?
+        assert std.perf.now_ns()-start < 1_000_000_000
+        assert relay_waiting(l) > RELAY_BACKLOG && !relay_ready(l)
+        assert !relay_stalled(l,std.perf.now_ns()) && relay_stalled(l,l.out.progress+RELAY_STALL_NS)
+        let peer = Link { tx: Vec.filled<u8>(32,2), rx: Vec.filled<u8>(32,1) }
+        let none: Option<std.os.Fd> = .None
+        defer { if move none is .Some(old) { std.sys.Net.close_quiet(move old) } }
+        let reader = RecordReader {}
+        let records = 0u64
+        while records < 61 {
+            relay_flush(mut l,a)?
+            if receive_record(mut reader,mut peer,b,none)? { records += 1 }
+        }
+        assert relay_waiting(l) == 0 && relay_ready(l) && peer.plain[4] == transport.BEAT
+        let delivered = 0u64
+        while peer.window.take().is_some() { delivered += 1 }
+        assert delivered == 60
+    }
+}
+
+test "a slow record only stalls after its bytes stop arriving" {
+    let r = RecordReader { progress: 1_000 }
+    assert !record_stalled(r,std.u64.MAX,RELAY_STALL_NS)
+    r.bytes.push_str("TDL1")
+    assert !record_stalled(r,1_000+HELLO_LIMIT*2,RELAY_STALL_NS)
+    assert record_stalled(r,1_000+RELAY_STALL_NS,RELAY_STALL_NS)
+}
+
+test "the relay window opens on a clear path and yields to queueing delay" {
+    let w = RelayWindow {}
+    relay_sent(mut w,0,16384,1)
+    assert w.flights.is_empty() && w.size == 0
+    w.enabled = true
+    let seq = 0u64
+    let now = 1_000_000_000u64
+    let rounds: Vec<u64> = [170,170,170,170,170,170,900,900,900,900,900,900,900,900,900,900,900,900,900,900]
+    let peak = 0u64
+    for ms in rounds {
+        while w.size < w.limit { relay_sent(mut w,seq,16384,now); seq += 1 }
+        assert w.flights.len() <= 96
+        now += ms*1_000_000
+        relay_acked(mut w,seq,now)
+        assert w.size == 0 && w.flights.is_empty()
+        peak = std.num.max<u64>(peak,w.limit)
+    }
+    assert peak == RELAY_WINDOW_MAX
+    assert w.limit < peak/4 && w.limit >= RELAY_WINDOW_MIN
+}
+
+test "a slow local reader keeps bytes that arrived ahead of the end of stream" {
+    if std.os.windows() { return }
+    provide { std.sys.Host } {
+        let (app,client) = std.sys.Unix.pair()?
+        defer std.sys.Net.close_quiet(move app)
+        defer std.sys.Net.close_quiet(move client)
+        std.sys.Net.set_nonblocking(app,true)?
+        std.sys.Net.set_nonblocking(client,true)?
+        let row = ChannelState { id: 1, got_fin: true }
+        row.output.push_bytes(Vec.filled<u8>(1048576,9))
+        let start = std.perf.now_ns()
+        flush_channel(mut row,app)?
+        assert !row.output.is_empty() && std.perf.now_ns()-start < 1_000_000_000
+        let buf = std.bytes.Bytes.with_capacity(WIRE)
+        let total = 0u64
+        loop {
+            buf.clear()
+            let n = std.sys.Net.recv_upto(client,mut buf,WIRE) catch {
+                std.sys.IoError { kind: .WouldBlock, .. } => { flush_channel(mut row,app)?; continue }
+                _ => ?
+            }
+            if n == 0 { break }
+            total += n
+        }
+        assert total == 1048576
+    }
+}
+
+test "forwarding strips the channel replies for system clients and keeps them for SOCKS" {
+    if std.os.windows() { return }
+    provide { std.sys.Host } {
+        for system in [true,false] {
+            let (app,client) = std.sys.Unix.pair()?
+            defer std.sys.Net.close_quiet(move app)
+            defer std.sys.Net.close_quiet(move client)
+            let (channel,worker) = std.sys.Unix.pair()?
+            defer std.sys.Net.close_quiet(move channel)
+            defer std.sys.Net.close_quiet(move worker)
+            std.sys.Net.set_nonblocking(app,true)?
+            std.sys.Net.set_nonblocking(client,true)?
+            std.sys.Net.set_nonblocking(channel,true)?
+            std.sys.Net.set_nonblocking(worker,true)?
+            let s = Splice { reply: 12, system }
+            let buf = std.bytes.Bytes.with_capacity(WIRE)
+            assert !splice_interest(s,0).contains(.Readable)
+            let reply: Vec<u8> = [5,0,5,0,0,1,0,0,0,0,0,0,104,105]
+            // Replies can arrive in arbitrary pieces.
+            for b in reply {
+                write_all(worker,[b],std.perf.now_ns()+HELLO_LIMIT)?
+                splice_read(mut s,channel,app,1,mut buf)?
+            }
+            assert s.reply == 0 && splice_interest(s,0).contains(.Readable)
+            let got = std.bytes.Bytes.with_capacity(32)
+            let _ = std.sys.Net.recv_upto(client,mut got,32)?
+            assert std.bytes.eq(got,if system { reply[12..14] } else { reply[2..14] })
+        }
+    }
+}
+
+test "an offline device is retried less often until it answers" {
+    let rows = Vec.new<Backoff>()
+    let worker = HostWorker { card: "a", catalog: true }
+    assert catalog_due(rows,"a",0)
+    for _ in 0..6u64 { note_catalog(mut rows,worker,0) }
+    assert !catalog_due(rows,"a",15_999_999_999) && catalog_due(rows,"a",16_000_000_000) && catalog_due(rows,"b",0)
+    worker.connected = true
+    note_catalog(mut rows,worker,0)
+    assert rows.is_empty()
+}
+
+test "an unreachable directory is not a membership refusal" {
+    if std.os.windows() { return }
+    provide { std.sys.Host, Windows } {
+        let sample = Transfer {}
+        let result = try post("http://127.0.0.1:1/account","x",mut sample)
+        assert result is .Err(std.sys.IoError { kind: .TimedOut, .. })
+        let invalid = try post("ftp://127.0.0.1/account","x",mut sample)
+        assert invalid is .Err(std.sys.IoError { kind: .Denied, .. })
+    }
+}
+
+test "a directory outage keeps known devices for a bounded time" {
+    let lost = DirectorySnapshot { mine: "", cards: [], unreachable: true }
+    assert keep_devices(lost,true,1_000,1_000+MEMBERSHIP_GRACE_NS-1)
+    assert !keep_devices(lost,true,1_000,1_000+MEMBERSHIP_GRACE_NS)
+    assert !keep_devices(lost,false,1_000,1_001)
+    assert !keep_devices(DirectorySnapshot { mine: "", cards: [] },true,1_000,1_001)
+}

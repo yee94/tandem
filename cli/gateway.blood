@@ -42,7 +42,9 @@ priv fn lookup_route(config: DomainConfig, mine: str, cards: Vec<str>, domain: s
     .None
 }
 
-priv struct Outlet { card: str, port: str, zone: str }
+priv const OUTLET_LIMIT: u64 = 15_000_000_000
+
+priv struct Outlet { card: str, port: str, zone: str, log: str = "" }
 
 priv fn warm_peers(config: DomainConfig, running: Vec<HostWorker>, outlets: Vec<Outlet>) -> Vec<str> {
     let peers=Vec.new<str>()
@@ -73,41 +75,25 @@ priv fn start_outlet(cli: str, card: str, udp: bool) -> std.sys.IoChild from {} 
 }
 
 // The port comes from the authenticated channel worker, never from a network peer.
-priv fn outlet(cli: str, card: str, zone: str, udp: bool, mut workers: Vec<std.sys.IoChild>, mut outlets: Vec<Outlet>) -> str needs { std.sys.Process } fails { std.sys.IoError } {
-    let index=outlets.len()
-    for i in 0..outlets.len() {
-        if outlets[i].card!=card || outlets[i].zone!=zone { continue }
-        if !outlets[i].port.is_empty() { return outlets[i].port.clone() }
-        index=i
-        break
+priv fn poll_outlet(mut child: std.sys.IoChild, mut item: Outlet) {
+    let chunk = std.bytes.Bytes.with_capacity(256)
+    if (child.read_stdout_within(mut chunk, 0) ?? 0) == 0 { return }
+    if !item.port.is_empty() { return }
+    item.log.push(chunk.to_str() ?? "")
+    let lines = item.log.split("\n")
+    for i in 0..(lines.len()-1) {
+        if !lines[i].starts_with("local ") { continue }
+        let port = lines[i][6..lines[i].len()].clone()
+        if (try local_port(port)).is_ok() { item.port = move port }
     }
-    let child=if index==outlets.len() { start_outlet(cli,card,udp)? } else {
-        let _=outlets.swap_remove(index) catch { _ => fail refused() }
-        let result: std.Result<std.sys.IoChild,std.NotFound> = try workers.swap_remove(index)
-        let .Ok(warm)=move result else { fail refused() }
-        move warm
-    }
-    errdefer child.abort()
-    let log = std.bytes.Bytes.with_capacity(256)
-    let until = std.perf.now_ns()+12000000000
-    while log.len() < 256 {
-        let now = std.perf.now_ns()
-        if now >= until || child.read_stdout_within(mut log, until-now)? == 0 { fail refused() }
-        let text = log.to_str() ?? ""
-        if !text.ends_with("\n") { continue }
-        for line in text.lines() {
-            if !line.starts_with("local ") { continue }
-            let port = line[6..line.len()].clone()
-            let _ = local_port(port)?
-            outlets.push(Outlet { zone: zone.clone(), card: card.clone(), port: port.clone() })
-            workers.push_linear(move child)
-            return move port
-        }
-    }
-    fail refused()
+    item.log = if !item.port.is_empty() || lines[lines.len()-1].len() > 256 { "" } else { lines[lines.len()-1].clone() }
 }
 
-priv fn dispatch_socks(app: std.os.Fd, target: [u8], config: DomainConfig, mine: str, cards: Vec<str>, cli: str, udp: bool, mut workers: Vec<std.sys.IoChild>, mut outlets: Vec<Outlet>, mut reply_until: u64) -> std.os.Fd from {} needs { std.sys.Process, std.sys.Dns, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+// A request waits here while its device channel starts. Other sockets keep
+// forwarding, and a channel that fails to start is retried until the deadline.
+priv struct Waiting { card: str, zone: str, domain: str = "", host: str = "", incoming: u64 = 0, port: u64, system: bool, until: u64, retry: u64 = 0 }
+
+priv fn dispatch_socks(app: std.os.Fd, target: [u8], config: DomainConfig, mine: str, cards: Vec<str>) -> Waiting needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
     let request = std.bytes.Bytes.with_capacity(260)
     let requested = std.bytes.load_u16_be(target,0).to_u64()
     let system = requested!=0
@@ -122,49 +108,86 @@ priv fn dispatch_socks(app: std.os.Fd, target: [u8], config: DomainConfig, mine:
         move host
     }
     let .Some(route) = lookup_route(config, mine, cards, domain, requested) else { if !system { socks_reply(app, 2)? }; fail refused() }
-    let card = route.card
-    if card == mine {
-        let attempt: std.Result<std.os.Fd,std.sys.IoError> = if route.host.is_empty() {
-            try dial(local_port("${route.port}")?)
-        } else {
-            try dial_remote(route.host, route.port)
-        }
-        let .Ok(local) = move attempt else { if !system { socks_reply(app, 5)? }; fail refused() }
-        errdefer std.sys.Net.close_quiet(move local)
-        if !system { socks_reply(app, 0)? }
-        return move local
-    }
-    let (host, forward_port) = if route.host.is_empty() {
-        (machine_domain(card, config.zone), route.port)
-    } else {
-        (route.domain.clone(), route.incoming)
-    }
-    request.clear()
-    request.push_bytes([5u8,1,0,3,host.len().to_u8()])
-    request.push_str(host)
-    request.push_bytes([(forward_port/256).to_u8(),(forward_port%256).to_u8()])
-    errdefer { if !system { socks_reply(app, 4) ?? () } }
-    let port = outlet(cli, card, config.zone, udp, mut workers, mut outlets)?
+    Waiting { card: route.card.clone(), zone: config.zone.clone(), domain: route.domain.clone(), host: route.host.clone(), incoming: route.incoming, port: route.port, system, until: std.perf.now_ns()+OUTLET_LIMIT }
+}
+
+// The worker accepts the greeting and the request in one write.
+priv fn open_outlet(port: str, w: Waiting) -> std.os.Fd from {} needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
     let fd = dial(local_port(port)?)?
     errdefer std.sys.Net.close_quiet(move fd)
-    let until = std.perf.now_ns()+1000000000
-    write_all(fd, [5u8,1,0], until)?
-    let hello = std.bytes.Bytes.with_capacity(2)
-    read_exact(fd, mut hello, 2, until)?
-    if !std.bytes.eq(hello, [5u8,0]) { fail refused() }
-    write_all(fd, request, until)?
-    // The system client speaks raw TCP. Consume the worker's CONNECT reply
-    // when readable, without holding up unrelated connections for a peer RTT.
-    if system { reply_until = std.perf.now_ns()+HELLO_LIMIT }
+    let (host, forward_port) = if w.host.is_empty() {
+        (machine_domain(w.card, w.zone), w.port)
+    } else {
+        (w.domain.clone(), w.incoming)
+    }
+    let request = std.bytes.Bytes.with_capacity(264)
+    request.push_bytes([5u8,1,0,5,1,0,3,host.len().to_u8()])
+    request.push_str(host)
+    request.push_bytes([(forward_port/256).to_u8(),(forward_port%256).to_u8()])
+    write_all(fd, request, std.perf.now_ns()+1000000000)?
     move fd
 }
 
-priv fn forward_local(src: std.os.Fd, dst: std.os.Fd, mut buf: std.bytes.Bytes) -> bool needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
-    buf.clear()
-    if std.sys.Net.recv_upto(src, mut buf, WIRE)? == 0 {
-        std.sys.Net.shutdown_write(dst)?
-        return true
+// One forwarded connection. Index 0 is the application, 1 the device channel.
+// Each side holds at most one block, so a slow reader only pauses its own peer.
+priv struct Splice {
+    output: Vec<std.bytes.Bytes> = [std.bytes.Bytes.with_capacity(0),std.bytes.Bytes.with_capacity(0)]
+    ended: Vec<bool> = [false,false]
+    shut: Vec<bool> = [false,false]
+    // The channel's SOCKS replies precede its data: 2 bytes, then 10 more
+    // which only a SOCKS application receives.
+    reply: u64 = 0
+    system: bool = false
+    until: u64 = 0
+    dead: bool = false
+}
+
+priv fn splice_interest(s: Splice, side: u64) -> std.sys.Interest {
+    let interest = std.sys.Interest.empty()
+    if s.dead { return interest }
+    if !s.ended[side] && s.output[1-side].is_empty() && (side == 1 || s.reply == 0) { interest = interest.with(.Readable) }
+    if !s.output[side].is_empty() { interest = interest.with(.Writable) }
+    interest
+}
+
+priv fn splice_flush(mut s: Splice, fd: std.os.Fd, side: u64) needs { std.sys.Net } fails { std.sys.IoError } {
+    let offset: u64 = 0
+    while offset < s.output[side].len() {
+        let n = std.sys.Net.send_from(fd, s.output[side], offset) catch {
+            std.sys.IoError { kind: .WouldBlock, .. } => { break }
+            _ => ?
+        }
+        if n == 0 { fail refused() }
+        offset += n
     }
-    write_all(dst, buf, std.perf.now_ns()+HELLO_LIMIT)?
-    false
+    s.output[side].consume(offset)
+    if s.output[side].is_empty() && s.ended[1-side] && !s.shut[side] {
+        s.shut[side] = true
+        std.sys.Net.shutdown_write(fd) ?? ()
+    }
+}
+
+priv fn splice_read(mut s: Splice, src: std.os.Fd, dst: std.os.Fd, side: u64, mut buf: std.bytes.Bytes) needs { std.sys.Net } fails { std.sys.IoError } {
+    buf.clear()
+    let want = if s.reply == 0 { WIRE } else if s.reply > 10 { s.reply-10 } else { s.reply }
+    let n = std.sys.Net.recv_upto(src, mut buf, want) catch {
+        std.sys.IoError { kind: .WouldBlock, .. } => { return }
+        _ => ?
+    }
+    if s.reply != 0 {
+        if n == 0 { fail refused() }
+        // Offsets: greeting 0..2, then version, status and eight address bytes.
+        for i in 0..n {
+            let at = 12-s.reply+i
+            if (at == 0 || at == 2) && buf.byte(i) != 5 { fail refused() }
+            if at == 1 && buf.byte(i) != 0 { fail refused() }
+            if at == 3 && s.system && buf.byte(i) != 0 { fail refused() }
+            if at == 5 && buf.byte(i) != 1 { fail refused() }
+        }
+        let greeting = s.reply > 10
+        s.reply -= n
+        if greeting || s.system { return }
+    }
+    if n == 0 { s.ended[side] = true } else { s.output[1-side].push_bytes(buf) }
+    splice_flush(mut s, dst, 1-side)?
 }

@@ -147,26 +147,26 @@ test "legacy viewer path stays silent and negotiated recovery requests are rate 
         let viewer = ScreenSession { viewer: true, started: true, received_frame: true }
         let link = Link { tx: Vec.filled<u8>(32,1), rx: Vec.filled<u8>(32,2) }
         let host = Link { tx: Vec.filled<u8>(32,2), rx: Vec.filled<u8>(32,1) }
-        let reader = ScreenReader {}
+        let reader = RecordReader {}
         let none: Option<std.os.Fd> = .None
         defer { if move none is .Some(old) { std.sys.Net.close_quiet(move old) } }
         screen_playout(mut viewer,mut link,a)?
         assert stream_is_empty(b) && viewer.caps == 0
         viewer.offered = 1
         screen_playout(mut viewer,mut link,a)?
-        assert receive_screen_record(mut reader,mut host,b,none)?
+        assert receive_record(mut reader,mut host,b,none)?
         assert host.plain[4] == transport.SCREEN_CAPS && host.plain[9] == 1 && !viewer.confirmed
         screen_realtime(mut viewer,0,host.plain[0..host.realtime_size])?
         assert viewer.confirmed
         viewer.media.lost = true
         screen_playout(mut viewer,mut link,a)?
-        assert receive_screen_record(mut reader,mut host,b,none)?
+        assert receive_record(mut reader,mut host,b,none)?
         assert host.plain[4] == transport.FEEDBACK && host.plain[10] == 1 && host.realtime_seq == 1
         screen_playout(mut viewer,mut link,a)?
         assert stream_is_empty(b)
         viewer.last_request = 0
         screen_playout(mut viewer,mut link,a)?
-        assert receive_screen_record(mut reader,mut host,b,none)?
+        assert receive_record(mut reader,mut host,b,none)?
         assert host.realtime_seq == 2 && link.window.next == 0
     }
 }

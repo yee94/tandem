@@ -31,24 +31,37 @@ priv fn post(url: str, body: [u8], mut sample: Transfer) -> str needs { Windows,
     if !valid_url(url) { fail refused() }
     let cmd = std.sys.command(if std.os.windows() { system_program("curl.exe")? } else { "/usr/bin/curl" })
     let proto = if url.starts_with("https://") { "=https" } else { "=http" }
-    let metrics = "\n%{size_upload}|%{size_download}|%{remote_ip}|%{proxy_used}|end"
+    let metrics = "\n%{size_upload}|%{size_download}|%{remote_ip}|%{proxy_used}|end\n%{http_code}"
     cmd.args = ["-q", "--silent", "--fail", "--globoff", "--tlsv1.2", "--max-time", "4", "--max-filesize", "${DOMAIN_REQUEST * 2}", "--proto", proto, "--header", "Content-Type: application/octet-stream", "--data-binary", "@-", "--write-out", metrics, "--url", url.clone()]
     cmd.timeout_ns = 5000000000
-    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Null, own_group: false, reset_sigpipe: true })?
+    let started: std.Result<std.sys.IoChild,std.sys.IoError> = try std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Null, own_group: false, reset_sigpipe: true })
+    let .Ok(child) = move started else { fail unreachable() }
     let sent = try child.write_all(body)
-    if sent.is_err() { child.abort(); fail refused() }
-    let output = child.close()?
+    if sent.is_err() { child.abort(); fail unreachable() }
+    let .Ok(output) = try child.close() else { fail unreachable() }
     let lines = output.stdout.split("\n")
-    if lines.len() != 2 || lines[0].len() > DOMAIN_REQUEST * 2 + 1 { fail refused() }
+    if lines.len() != 3 { fail unreachable() }
+    if lines[0].len() > DOMAIN_REQUEST * 2 + 1 { fail refused() }
     sample = transfer_metrics(lines[1])
-    if output.status != (.Code { code: 0 }) { fail refused() }
+    if output.status != (.Code { code: 0 }) { fail (if lines[2].trim() == "403" { refused() } else { unreachable() }) }
     if std.os.windows() { lines[0].strip_suffix("\r") ?? lines[0].clone() } else { lines[0].clone() }
 }
+
+// The directory could not be asked. Only a signed reply or an explicit 403 is a refusal.
+priv fn unreachable() -> std.sys.IoError { std.sys.IoError { kind: .TimedOut, path: "Tandem" } }
 
 priv struct Reply { account: str, state: str, sample: Transfer, at: i64, micros: u64 }
 priv struct AccountServer { url: str, pin: str, expected: str = "", credential: str = "", issuer: str = "", certificate: str = "", anchor: str = "", retained: str = "-" }
 
 priv fn query(root: str, server: AccountServer, mine: str, sk: [u8], op: str, peer: str) -> Reply needs { Windows, std.sys.Fs, std.sys.Clock, std.sys.Process, Sodium } fails { std.sys.IoError } {
+    query_inner(root, server, mine, sk, op, peer, true)?
+}
+
+priv fn query_unlocked(root: str, server: AccountServer, mine: str, sk: [u8], op: str, peer: str) -> Reply needs { Windows, std.sys.Fs, std.sys.Clock, std.sys.Process, Sodium } fails { std.sys.IoError } {
+    query_inner(root, server, mine, sk, op, peer, false)?
+}
+
+priv fn query_inner(root: str, server: AccountServer, mine: str, sk: [u8], op: str, peer: str, locked: bool) -> Reply needs { Windows, std.sys.Fs, std.sys.Clock, std.sys.Process, Sodium } fails { std.sys.IoError } {
     let pin = server.pin
     if !valid_key(pin) { fail refused() }
     let nonce = Vec.filled<u8>(32, 0)
@@ -78,8 +91,14 @@ priv fn query(root: str, server: AccountServer, mine: str, sk: [u8], op: str, pe
         sample.address = "${parts[0]}//${parts[2]}"
     }
     let elapsed = (std.perf.now_ns() - start) / 1000
-    errdefer { record_transfer(root, op, now, sample, elapsed, false) ?? () }
-    let .Ok(encoded) = response else { fail refused() }
+    errdefer {
+        if locked { record_transfer(root, op, now, sample, elapsed, false) ?? () }
+        else if (try lock_store(root)) is .Ok(lock) {
+            defer { std.sys.Fs.close(move lock) ?? () }
+            record_transfer(root, op, now, sample, elapsed, false) ?? ()
+        }
+    }
+    let encoded = response?
     let payload = open_box(sk, std.enc.hex_decode_vec(encoded) ?? [])?
     let fields = payload.split("|")
     if fields.len() != 3 || !valid_account(fields[0]) || !authentic(pin, "TA1|${fields[0]}|${fields[1]}|$request", fields[2]) { fail refused() }

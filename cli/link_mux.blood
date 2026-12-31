@@ -1,6 +1,5 @@
 namespace tandem
 
-@derive(Copy)
 priv struct ChannelState {
     id: u32
     port: u16 = 0
@@ -8,6 +7,26 @@ priv struct ChannelState {
     got_fin: bool = false
     closed: bool = false
     negotiating: bool = false
+    // Bytes for a local application that reads slower than the peer sends.
+    output: std.bytes.Bytes = std.bytes.Bytes.with_capacity(0)
+    progress: u64 = 0
+}
+
+priv const CHANNEL_BACKLOG: u64 = 4194304
+
+priv fn flush_channel(mut row: ChannelState, app: std.os.Fd) needs { std.sys.Net } fails { std.sys.IoError } {
+    let offset: u64 = 0
+    while offset < row.output.len() {
+        let n = std.sys.Net.send_from(app, row.output, offset) catch {
+            std.sys.IoError { kind: .WouldBlock, .. } => { break }
+            _ => ?
+        }
+        if n == 0 { fail refused() }
+        offset += n
+        row.progress = std.perf.now_ns()
+    }
+    row.output.consume(offset)
+    if row.output.is_empty() && row.got_fin { std.sys.Net.shutdown_write(app) ?? () }
 }
 
 priv fn find_channel(rows: Vec<ChannelState>, id: u32) -> Option<u64> {
@@ -103,35 +122,28 @@ priv fn deliver(mut l: Link, fd: std.os.Fd, udp: Option<std.os.Fd>, lan: Vec<std
     let .Some(i) = index else { return }
     if kind == transport.RESET {
         if rows[i].negotiating { socks_reply(apps.view_linear()[i], 5) ?? () }
-        rows[i].closed = true
+        // Finish handing over bytes received ahead of the reset.
+        if rows[i].output.is_empty() { rows[i].closed = true } else { rows[i].sent_fin = true; rows[i].got_fin = true }
         return
     }
     if rows[i].got_fin { fail refused() }
-    if kind == transport.FIN {
-        rows[i].got_fin = true
-        std.sys.Net.shutdown_write(apps.view_linear()[i]) ?? ()
-        return
+    if kind == transport.FIN { rows[i].got_fin = true }
+    else {
+        if rows[i].output.is_empty() { rows[i].progress = std.perf.now_ns() }
+        rows[i].output.push_bytes(body[9..body.len])
     }
-    if (try write_all(apps.view_linear()[i], body[9..body.len], std.perf.now_ns()+HELLO_LIMIT)).is_err() {
+    if (try flush_channel(mut rows[i], apps.view_linear()[i])).is_err() {
         rows[i].closed = true
         emit(mut l, fd, udp, lan, transport.RESET, id, "")?
     } else { count_service(mut l, rows[i].port, 0, body.len-9) }
 }
 
-priv fn receive_packet(mut l: Link, fd: std.os.Fd, udp: Option<std.os.Fd>, datagram: bool, mut buf: std.bytes.Bytes) -> Option<std.sys.SocketAddr> needs { std.sys.Net, std.sys.Poll, std.sys.Stdio, Sodium } fails { std.sys.IoError } {
+priv fn receive_packet(mut l: Link, udp: Option<std.os.Fd>, mut buf: std.bytes.Bytes) -> Option<std.sys.SocketAddr> needs { std.sys.Net, std.sys.Stdio, Sodium } fails { std.sys.IoError } {
     buf.clear()
-    if datagram {
-        let .Some(sock) = udp else { fail refused() }
-        let info = std.sys.Net.recv_from(sock, mut buf, 1200)?
-        ingest(mut l, udp, buf, .Some(info.addr))?
-        if buf.len() >= 65 && l.plain[4] <= transport.RESET { return .Some(info.addr) }
-    } else {
-        let until = std.perf.now_ns()+HELLO_LIMIT
-        read_exact(fd, mut buf, 16, until)?
-        let size = frame_size(buf, std.bytes.load_u64_le(buf, 8))?
-        read_exact(fd, mut buf, size, until)?
-        ingest(mut l, udp, buf, .None)?
-    }
+    let .Some(sock) = udp else { fail refused() }
+    let info = std.sys.Net.recv_from(sock, mut buf, 1200)?
+    ingest(mut l, udp, buf, .Some(info.addr))?
+    if buf.len() >= 65 && l.plain[4] <= transport.RESET { return .Some(info.addr) }
     .None
 }
 
@@ -156,10 +168,11 @@ priv fn maintain_link(s: PeerSession, sk: [u8], queue: std.sync.Channel<LinkSamp
     loop {
         let now = std.perf.now_ns()
         if now >= next && !queue.is_closed() {
-            if (try validate_session(s, sk)).is_err() { verified.store(0, .Release); return }
-            let checked = std.perf.now_ns()
-            verified.store(checked, .Release)
-            next = checked + RECHECK_NS
+            match recheck_session(s, sk) {
+                .Valid => { verified.store(std.perf.now_ns(), .Release); next = std.perf.now_ns() + RECHECK_NS }
+                .Retry => { next = std.perf.now_ns() + RECHECK_RETRY_NS }
+                .Refused => { verified.store(0, .Release); return }
+            }
             continue
         }
         match queue.recv_timeout(if next > now { next-now } else { 1 }) {
@@ -202,7 +215,7 @@ priv fn multiplex(fd: std.os.Fd, server: std.sys.SocketAddr, listener: std.os.Fd
     defer dispose_screen_probes(move probes)
     scope {
         let worker = fork { maintain_link(s, sk, queue, verified) }
-        let result = if s.screen != 0 && s.sending {
+        let result = if s.sending {
             let tx = l.tx.clone()
             let rx = l.rx.clone()
             let dialer = fork { probe_screen_routes(probes, tx, rx) }
@@ -242,10 +255,11 @@ priv fn pump_link(fd: std.os.Fd, server: std.sys.SocketAddr, listener: std.os.Fd
     let start = std.perf.now_ns()
     let beat = start
     let domain_sync_at: u64 = 0
+    let heard = start
     let ready = false
     let screen = screen_start(s.screen, s.peer[69..s.peer.len()].clone())?
-    let relay_screen = ScreenReader {}
-    let lan_screen = ScreenReader {}
+    let relay_record = RecordReader {}
+    let lan_record = RecordReader {}
     defer screen_close(s.screen)
     l.started = start
     l.measure.remote = server.text()
@@ -253,17 +267,18 @@ priv fn pump_link(fd: std.os.Fd, server: std.sys.SocketAddr, listener: std.os.Fd
     loop {
         let now = std.perf.now_ns()
         let checked = verified.load(.Acquire)
-        if checked == 0 || now >= checked + RECHECK_NS + 10_000_000_000 { fail refused() }
+        if checked == 0 || now >= checked + MEMBERSHIP_GRACE_NS { fail refused() }
         if now >= beat+10000000000 { control(mut l, fd, transport.BEAT, "")?; beat = now }
-        if relay_screen.deadline != 0 && now >= relay_screen.deadline { fail refused() }
-        if l.lan_active && (l.window.tcp_stalled(now) || (lan_screen.deadline != 0 && now >= lan_screen.deadline)) { fallback(mut l,fd)?; close_at(mut lan,0); advertised = 0 }
+        relay_flush(mut l, fd)?
+        if record_stalled(relay_record, now, RELAY_STALL_NS) || relay_stalled(l, now) || (s.sending && now >= heard+RELAY_SILENT_NS) { fail refused() }
+        if l.lan_active && (l.window.tcp_stalled(now) || record_stalled(lan_record, now, HELLO_LIMIT)) { fallback(mut l,fd)?; close_at(mut lan,0); advertised = 0 }
         if l.direct.is_some() && (l.window.timeout(now) || now >= l.seen+2500000000) { fallback(mut l, fd)? }
         if (!l.lan_active || l.ipv6) && !s.sending && (advertised == 0 || now >= advertised+10000000000) {
             local_count = lan_offer(fd,mut l,mut listeners,mut offers)?
             advertised = now
         }
         if (!l.lan_active || l.ipv6) && s.sending {
-            if ready && s.screen != 0 { next_ipv6 = screen_route_tick(retries,mut l,mut lan) }
+            if ready || s.screen == 0 { next_ipv6 = screen_route_tick(retries,mut l,mut lan) }
             else if !l.lan_candidates.is_empty() { next_ipv6 = lan_connect(mut l,mut lan) }
         }
         if lan.len_linear() > (if l.lan_active { 1u64 } else { 0u64 }) {
@@ -271,7 +286,7 @@ priv fn pump_link(fd: std.os.Fd, server: std.sys.SocketAddr, listener: std.os.Fd
             if !l.window.pending.is_empty() { fallback(mut l,fd)? }
             l.lan_active = true
             l.media_path = MediaPath {}
-            lan_screen = ScreenReader {}
+            lan_record = RecordReader {}
             l.ipv6 = next_ipv6
             l.direct = .None
             while listeners.len_linear() > 0 { close_at(mut listeners,0) }
@@ -314,26 +329,39 @@ priv fn pump_link(fd: std.os.Fd, server: std.sys.SocketAddr, listener: std.os.Fd
         let using_lan = l.lan_active
         let poll = std.sys.Poll.open()?
         defer { std.sys.Poll.close(mut poll) ?? () }
-        watch(mut poll, fd, 1, read)?
-        if l.lan_active { watch(mut poll,lan.view_linear()[0],70,read)? }
+        // Applying backpressure to the whole link is the last resort for one slow reader.
+        let full = false
+        for i in 0..rows.len() {
+            if rows[i].closed || rows[i].output.len() < CHANNEL_BACKLOG { continue }
+            if now >= rows[i].progress+HELLO_LIMIT { rows[i].closed = true; emit(mut l, fd, udp, lan, transport.RESET, rows[i].id, "")? }
+            else { full = true }
+        }
+        if full { heard = now }
+        let link_interest = if full { std.sys.Interest.empty() } else { read }
+        if relay_waiting(l) != 0 { link_interest = link_interest.with(.Writable) }
+        if link_interest != std.sys.Interest.empty() { watch(mut poll, fd, 1, link_interest)? }
+        if !full && l.lan_active { watch(mut poll,lan.view_linear()[0],70,read)? }
         for i in 0..listeners.len_linear() { watch(mut poll,listeners.view_linear()[i],71+i,read)? }
-        if udp is .Some(sock) { watch(mut poll, sock, 2, read)? }
+        if !full && udp is .Some(sock) { watch(mut poll, sock, 2, read)? }
         if attached && !std.os.windows() { std.sys.Poll.register(mut poll, 0, std.sys.Token { raw: 3 }, read)? }
-        if ready && l.window.pending.len() < l.window.limit {
+        let sending = ready && l.window.pending.len() < l.window.limit && relay_ready(l)
+        if sending {
             if s.screen == 0 && s.sending && rows.len() < transport.STREAMS { watch(mut poll, listener, 4, read)? }
-            // A single ACK may open just one slot. Rotate the first stream so
-            // a bulk download cannot take every slot before later requests.
-            for offset in 0..rows.len() {
-                let i = (next_stream + offset) % rows.len()
-                if !rows[i].sent_fin && !rows[i].negotiating { watch(mut poll, apps.view_linear()[i], i+5, read)? }
-            }
+        }
+        // A single ACK may open just one slot. Rotate the first stream so
+        // a bulk download cannot take every slot before later requests.
+        for offset in 0..rows.len() {
+            let i = (next_stream + offset) % rows.len()
+            let interest = if sending && !rows[i].closed && !rows[i].sent_fin && !rows[i].negotiating { read } else { std.sys.Interest.empty() }
+            if !rows[i].output.is_empty() { interest = interest.with(.Writable) }
+            if interest != std.sys.Interest.empty() { watch(mut poll, apps.view_linear()[i], i+100, interest)? }
         }
         events.clear()
         let _ = std.sys.Poll.wait(mut poll, mut events, .Some(if screen.shard != 0 || now < screen.typing_until { 1000000 } else if s.screen != 0 { 6000000 } else if l.window.pending.is_empty() { 150000000 } else { 20000000 }))?
         for event in events {
             let token = event.token.raw
             if token == 3 { return }
-            if token >= 71 {
+            if token >= 71 && token < 100 {
                 if lan.len_linear() == 0 || (l.lan_active && l.ipv6 && lan.len_linear() == 1 && token-71 < local_count) {
                     let sock = std.sys.Net.accept_nonblocking(listeners.view_linear()[token-71])?
                     if (try lan_auth(sock,mut l,false)).is_ok() { next_ipv6 = token-71 >= local_count; lan.push_linear(move sock) }
@@ -341,25 +369,28 @@ priv fn pump_link(fd: std.os.Fd, server: std.sys.SocketAddr, listener: std.os.Fd
                 }
                 continue
             }
+            if token == 1 && event.writable { relay_flush(mut l, fd)? }
             if token <= 2 || token == 70 {
+                if token == 1 && !event.readable && !event.hangup && !event.error { continue }
                 l.realtime_size = 0
+                let relay_ack = false
                 let ack: Option<std.sys.SocketAddr> = if token == 70 {
                     if !l.lan_active { continue }
-                    if s.screen != 0 {
-                        let result = try receive_screen_record(mut lan_screen,mut l,lan.view_linear()[0],udp)
-                        if result.is_err() { fallback(mut l,fd)?; continue }
-                        if result is .Ok(false) { continue }
-                    } else {
-                        let result = try receive_packet(mut l,lan.view_linear()[0],udp,false,mut buf)
-                        if result.is_err() { fallback(mut l,fd)?; continue }
-                    }
+                    let result = try receive_record(mut lan_record,mut l,lan.view_linear()[0],udp)
+                    if result.is_err() { fallback(mut l,fd)?; continue }
+                    if result is .Ok(false) { continue }
                     .None
-                } else if token == 1 && s.screen != 0 {
-                    if !receive_screen_record(mut relay_screen,mut l,fd,udp)? { continue }
+                } else if token == 1 {
+                    let before = relay_record.progress
+                    let complete = receive_record(mut relay_record,mut l,fd,udp)?
+                    if complete || relay_record.progress != before { heard = std.perf.now_ns() }
+                    if !complete { continue }
+                    if s.sending && s.screen == 0 && l.plain[4] <= transport.RESET { relay_ack = true }
+                    if s.screen == 0 && l.plain[4] == transport.ACK { l.relay.enabled = true }
+                    if l.relay.enabled && l.plain[4] <= transport.RESET { relay_ack = true }
                     .None
-                } else if token == 1 { receive_packet(mut l, fd, udp, false, mut buf)? }
-                else if screen.viewer && screen.caps != 0 { receive_media_batch(mut screen,mut l,fd,udp,mut buf)? }
-                else { receive_packet(mut l, fd, udp, true, mut buf) ?? .None }
+                } else if screen.viewer && screen.caps != 0 { receive_media_batch(mut screen,mut l,fd,udp,mut buf)? }
+                else { receive_packet(mut l, udp, mut buf) ?? .None }
                 if l.realtime_size != 0 {
                     if s.screen == 0 || !screen.started { fail refused() }
                     if l.plain[4] == transport.MEDIA_ADDR {
@@ -379,7 +410,6 @@ priv fn pump_link(fd: std.os.Fd, server: std.sys.SocketAddr, listener: std.os.Fd
                 if token == 1 && s.screen != 0 && !screen.viewer && screen.caps != 0 && l.plain[4] == transport.ACK {
                     confirm_relay_video(mut screen.relay_video,l.realtime_seq,l.window.next,std.perf.now_ns())
                 }
-                let relay_ack = false
                 loop {
                     let .Some(item) = l.window.take() else { break }
                     if s.screen != 0 {
@@ -390,7 +420,7 @@ priv fn pump_link(fd: std.os.Fd, server: std.sys.SocketAddr, listener: std.os.Fd
                         l.measure.down += item.body.len()-9
                     } else { deliver(mut l, fd, udp, lan, s, sk, mut domain_sync_at, mut rows, mut apps, item.body)? }
                 }
-                if lan_ack && l.lan_active && (try control(mut l,lan.view_linear()[0],transport.ACK,"")).is_err() { fallback(mut l,fd)? }
+                if lan_ack && l.lan_active && (try direct_ack(mut l,lan.view_linear()[0])).is_err() { fallback(mut l,fd)? }
                 if relay_ack { control(mut l,fd,transport.ACK,"")? }
                 if ack is .Some(source) && udp is .Some(sock) {
                     let cursor = l.window.expected
@@ -399,7 +429,11 @@ priv fn pump_link(fd: std.os.Fd, server: std.sys.SocketAddr, listener: std.os.Fd
                 }
                 continue
             }
-            if l.window.pending.len() >= l.window.limit { continue }
+            if token >= 100 && event.writable && !rows[token-100].closed && (try flush_channel(mut rows[token-100], apps.view_linear()[token-100])).is_err() {
+                rows[token-100].closed = true
+                emit(mut l, fd, udp, lan, transport.RESET, rows[token-100].id, "")?
+            }
+            if !sending || l.window.pending.len() >= l.window.limit || !relay_ready(l) { continue }
             if token == 4 {
                 let app = std.sys.Net.accept_nonblocking(listener)?
                 let payload = std.bytes.Bytes.with_capacity(260)
@@ -432,10 +466,10 @@ priv fn pump_link(fd: std.os.Fd, server: std.sys.SocketAddr, listener: std.os.Fd
                 next += 1
                 continue
             }
-            let i = token-5
-            if rows[i].closed || rows[i].sent_fin { continue }
+            let i = token-100
+            if rows[i].closed || rows[i].sent_fin || rows[i].negotiating || (!event.readable && !event.hangup && !event.error) { continue }
             buf.clear()
-            let cap = if l.direct.is_some() { transport.UDP_BODY } else { transport.TCP_BODY }
+            let cap = if l.lan_active { transport.TCP_BODY } else if l.direct.is_some() { transport.UDP_BODY } else { relay_body(l) }
             let n = std.sys.Net.recv_upto(apps.view_linear()[i], mut buf, cap) catch {
                 std.sys.IoError { kind: .WouldBlock, .. } => continue
                 _ => { rows[i].closed = true; emit(mut l, fd, udp, lan, transport.RESET, rows[i].id, "")?; continue }
@@ -449,7 +483,7 @@ priv fn pump_link(fd: std.os.Fd, server: std.sys.SocketAddr, listener: std.os.Fd
         let i = rows.len()
         while i > 0 {
             i -= 1
-            if rows[i].closed || (rows[i].sent_fin && rows[i].got_fin) {
+            if rows[i].closed || (rows[i].sent_fin && rows[i].got_fin && rows[i].output.is_empty()) {
                 close_at(mut apps, i)
                 let _ = rows.swap_remove(i) catch { _ => fail refused() }
             }

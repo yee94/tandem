@@ -29,6 +29,42 @@ priv fn stop_host_child(move child: std.sys.IoChild) needs { std.sys.Process } {
     } else { child.abort() }
 }
 
+// Never wait for a finished child in the forwarding loop.
+priv fn reap_children(mut retired: Vec<std.sys.IoChild>, mut deadlines: Vec<u64>) needs { std.sys.Process } {
+    let now = std.perf.now_ns()
+    let i = deadlines.len()
+    while i > 0 {
+        i -= 1
+        let result: std.Result<std.sys.IoChild,std.NotFound> = try retired.swap_remove(i)
+        let .Ok(child) = move result else { return }
+        let .Ok(until) = try deadlines.swap_remove(i) else { child.abort(); return }
+        if (child.try_wait() ?? .Some(.Unknown)).is_some() { let _ = std.sys.IoChild.close_exit(move child) ?? .Unknown }
+        else if now >= until { child.abort() }
+        else { retired.push_linear(move child); deadlines.push(until) }
+    }
+}
+
+// An offline device rejects every port subscription. Space the attempts out
+// instead of querying the directory twice per device every few seconds.
+priv struct Backoff { card: str, delay: u64, next: u64 }
+
+priv fn note_catalog(mut rows: Vec<Backoff>, worker: HostWorker, now: u64) {
+    rows.retain { row => row.card != worker.card || !worker.connected }
+    if worker.connected { return }
+    for i in 0..rows.len() {
+        if rows[i].card != worker.card { continue }
+        rows[i].delay = std.num.min<u64>(rows[i].delay*2, 16_000_000_000)
+        rows[i].next = now+rows[i].delay
+        return
+    }
+    rows.push(Backoff { card: worker.card.clone(), delay: 2_000_000_000, next: now+2_000_000_000 })
+}
+
+priv fn catalog_due(rows: Vec<Backoff>, card: str, now: u64) -> bool {
+    for row in rows { if row.card == card { return now >= row.next } }
+    true
+}
+
 priv fn active_devices(root: str, host: str, mut mine: str) -> Vec<str> needs { Windows, std.sys.Fs, std.sys.Process, std.sys.Clock, Sodium } fails { std.sys.IoError } {
     let lock = lock_store(root)?
     defer std.sys.Fs.close_quiet(move lock)
@@ -60,15 +96,22 @@ priv fn prune_outlets(zone: str, cards: Vec<str>, mut workers: Vec<std.sys.IoChi
     }
 }
 
-priv struct DirectorySnapshot { mine: str, cards: Vec<str> }
+priv struct DirectorySnapshot { mine: str, cards: Vec<str>, unreachable: bool = false }
+
+// One failed request must not close every device channel. A refusal still does,
+// and each session separately enforces its own membership deadline.
+priv fn keep_devices(snapshot: DirectorySnapshot, known: bool, confirmed: u64, now: u64) -> bool {
+    snapshot.unreachable && known && now < confirmed+MEMBERSHIP_GRACE_NS
+}
 
 priv fn discover_devices(root: str, requests: std.sync.Channel<str>, updates: std.sync.Channel<DirectorySnapshot>) needs { Windows, std.sys.Fs, std.sys.Process, std.sys.Clock, Sodium } {
     defer updates.close()
     loop {
         let .Ok(host) = try requests.recv() else { return }
         let mine = ""
-        let cards = active_devices(root, host, mut mine) catch { std.sys.IoError { .. } => { mine = ""; [] } }
-        if updates.send(DirectorySnapshot { mine, cards }).is_err() { return }
+        let unreachable = false
+        let cards = active_devices(root, host, mut mine) catch { err => { mine = ""; unreachable = err.kind is .TimedOut; [] } }
+        if updates.send(DirectorySnapshot { mine, cards, unreachable }).is_err() { return }
     }
 }
 
@@ -100,8 +143,14 @@ priv fn serve_devices(root: str, attached: bool, udp_enabled: bool, requests: st
     let outlets = Vec.new<Outlet>()
     let sockets = Vec.new_linear<std.os.Fd>()
     defer Vec.drain_with<std.os.Fd>(move sockets, |move fd: std.os.Fd| { std.sys.Net.close_quiet(move fd) })
-    let ended = Vec.new<bool>()
-    let replies = Vec.new<u64>()
+    let splices = Vec.new<Splice>()
+    let parked = Vec.new_linear<std.os.Fd>()
+    defer Vec.drain_with<std.os.Fd>(move parked, |move fd: std.os.Fd| { std.sys.Net.close_quiet(move fd) })
+    let waiting_apps = Vec.new<Waiting>()
+    let retired = Vec.new_linear<std.sys.IoChild>()
+    defer Vec.drain_with<std.sys.IoChild>(move retired, |move child: std.sys.IoChild| { child.abort() })
+    let retired_at = Vec.new<u64>()
+    let backoffs = Vec.new<Backoff>()
     let buf = std.bytes.Bytes.with_capacity(WIRE)
     let events = Vec.new<std.sys.PollEvent>()
     let children = Vec.new_linear<std.sys.IoChild>()
@@ -111,6 +160,7 @@ priv fn serve_devices(root: str, attached: bool, udp_enabled: bool, requests: st
     let cards = Vec.new<str>()
     let scan: u64 = 0
     let check: u64 = 0
+    let confirmed: u64 = 0
     let published: Option<u8> = .None
     let proxy_conflict = false
     let helper = Vec.new_linear<std.os.Fd>()
@@ -136,11 +186,16 @@ priv fn serve_devices(root: str, attached: bool, udp_enabled: bool, requests: st
             let refreshing = false
             if initial || updates.len() != 0 {
                 let .Ok(snapshot) = try updates.recv() else { fail refused() }
-                mine = snapshot.mine.clone()
-                cards = snapshot.cards.clone()
-                refreshing = true
+                let seen = std.perf.now_ns()
+                if snapshot.unreachable { scan = seen+RECHECK_RETRY_NS } else { confirmed = seen }
+                if !keep_devices(snapshot, !mine.is_empty(), confirmed, seen) {
+                    mine = snapshot.mine.clone()
+                    cards = snapshot.cards.clone()
+                    refreshing = true
+                }
             }
             let system = publish && (if std.os.windows() { Interfaces.policy("",0)==1 } else { std.sys.Fs.exists(NETWORK_SOCKET) ?? false })
+            reap_children(mut retired, mut retired_at)
             let i = running.len()
             while i > 0 {
                 i -= 1
@@ -157,7 +212,7 @@ priv fn serve_devices(root: str, attached: bool, udp_enabled: bool, requests: st
                                 let line = lines[j]
                                 if !line.starts_with("ports ") { continue }
                                 let advertised=line[6..line.len()].clone()
-                                if valid_ports(advertised) { worker.ports = move advertised }
+                                if valid_ports(advertised) { worker.ports = move advertised; worker.connected = true }
                             }
                             worker.log=lines[lines.len()-1].clone()
                             if worker.log.len()>6200 { worker.log="" }
@@ -165,7 +220,12 @@ priv fn serve_devices(root: str, attached: bool, udp_enabled: bool, requests: st
                     }
                     children.push_linear(move child)
                     running.push(move worker)
-                } else { stop_host_child(move child) }
+                } else {
+                    if worker.catalog { note_catalog(mut backoffs, worker, std.perf.now_ns()) }
+                    child.close_stdin()
+                    retired.push_linear(move child)
+                    retired_at.push(std.perf.now_ns()+1500000000)
+                }
             }
             for card in cards {
                 let waiting = false
@@ -176,7 +236,7 @@ priv fn serve_devices(root: str, attached: bool, udp_enabled: bool, requests: st
                     if worker.catalog { subscribed=true; continue }
                     if worker.connected { active += 1 } else { waiting = true }
                 }
-                let subscribe = system && !subscribed && (waiting || active>=4)
+                let subscribe = system && !subscribed && (waiting || active>=4) && catalog_due(backoffs, card, std.perf.now_ns())
                 if !subscribe && (waiting || active >= 4) { continue }
                 let cmd = std.sys.command(cli)
                 cmd.args = ["link", if subscribe { "services" } else { "host" }, card.clone(), "--attached"]
@@ -234,23 +294,24 @@ priv fn serve_devices(root: str, attached: bool, udp_enabled: bool, requests: st
         defer { std.sys.Poll.close(mut poll) ?? () }
         let read = std.sys.Interest.of(.Readable)
         if attached && !std.os.windows() { std.sys.Poll.register(mut poll, 0, std.sys.Token { raw: 1 }, read)? }
-        if ended.len() < 512 { watch(mut poll, listener, 2, read)? }
-        if helper.len_linear()==2 && ended.len()<512 { watch(mut poll,helper.view_linear()[1],1000,read)? }
+        let room = splices.len()+waiting_apps.len() < 256
+        if room { watch(mut poll, listener, 2, read)? }
+        if helper.len_linear()==2 && room { watch(mut poll,helper.view_linear()[1],1000,read)? }
         if std.os.windows() && helper.len_linear()==1 {
             watch(mut poll,helper.view_linear()[0],1001,read)?
-            if ended.len()<512 {
+            if room {
                 for i in 0..active_bindings.len() { watch(mut poll,listeners.view_linear()[i],i+1002,read)? }
             }
         }
         let wait = 2000000000u64
         let now = std.perf.now_ns()
-        for j in 0..ended.len() {
-            let until = replies[j/2]
-            if until != 0 {
-                if j%2 == 0 { continue }
-                wait = std.num.min<u64>(wait, if until > now { until-now } else { 0 })
+        if !waiting_apps.is_empty() { wait = 20000000 }
+        for k in 0..splices.len() {
+            if splices[k].reply != 0 { wait = std.num.min<u64>(wait, if splices[k].until > now { splices[k].until-now } else { 0 }) }
+            for side in 0..2u64 {
+                let interest = splice_interest(splices[k], side)
+                if interest != std.sys.Interest.empty() { watch(mut poll, sockets.view_linear()[k*2+side], k*2+side+3, interest)? }
             }
-            if !ended[j] { watch(mut poll, sockets.view_linear()[j], j+3, read)? }
         }
         events.clear()
         let _ = std.sys.Poll.wait(mut poll, mut events, .Some(wait))?
@@ -258,7 +319,7 @@ priv fn serve_devices(root: str, attached: bool, udp_enabled: bool, requests: st
             if event.token.raw == 1 { return 0 }
             if event.token.raw==1001 { answer_local_dns(helper.view_linear()[0],records) ?? (); continue }
             if event.token.raw == 2 || event.token.raw >= 1000 {
-                if ended.len()>=512 { continue }
+                if splices.len()+waiting_apps.len()>=256 { continue }
                 let config = domain_config(root)?
                 prune_outlets(config.zone,cards,mut workers,mut outlets)?
                 let target=Vec.filled<u8>(256,0)
@@ -274,44 +335,93 @@ priv fn serve_devices(root: str, attached: bool, udp_enabled: bool, requests: st
                     }
                     std.os.from_raw(raw)
                 }
-                let reply_until = 0u64
-                let attempt: std.Result<std.os.Fd,std.sys.IoError> = try dispatch_socks(app, target, config, mine, cards, cli, udp_enabled, mut workers, mut outlets, mut reply_until)
-                if move attempt is .Ok(fd) {
-                    replies.push(reply_until)
-                    sockets.push_linear(move app)
-                    sockets.push_linear(move fd)
-                    ended.push(false)
-                    ended.push(false)
+                let attempt: std.Result<Waiting,std.sys.IoError> = try dispatch_socks(app, target, config, mine, cards)
+                if move attempt is .Ok(request) {
+                    parked.push_linear(move app)
+                    waiting_apps.push(move request)
                 } else { std.sys.Net.close_quiet(move app) }
                 continue
             }
-            let j = event.token.raw-3
-            let other = if j%2 == 0 { j+1 } else { j-1 }
-            if ended[j] { continue }
-            if replies[j/2] != 0 {
-                buf.clear()
-                if (try read_exact(sockets.view_linear()[j], mut buf, 10, replies[j/2])).is_err() || buf.byte(0)!=5 || buf.byte(1)!=0 || buf.byte(3)!=1 {
-                    ended[j] = true
-                    ended[other] = true
-                }
-                replies[j/2] = 0
-                continue
+            let k = (event.token.raw-3)/2
+            let side = (event.token.raw-3)%2
+            if splices[k].dead { continue }
+            let failed = event.writable && (try splice_flush(mut splices[k], sockets.view_linear()[k*2+side], side)).is_err()
+            if !failed && (event.readable || event.hangup || event.error) && splice_interest(splices[k], side).contains(.Readable) {
+                failed = (try splice_read(mut splices[k], sockets.view_linear()[k*2+side], sockets.view_linear()[k*2+1-side], side, mut buf)).is_err()
             }
-            ended[j] = forward_local(sockets.view_linear()[j], sockets.view_linear()[other], mut buf) catch {
-                std.sys.IoError { .. } => { ended[other] = true; true }
-            }
+            if failed { splices[k].dead = true }
         }
+        for i in 0..outlets.len() { poll_outlet(mut workers[i], mut outlets[i]) }
         let finished = std.perf.now_ns()
-        let j = ended.len()
-        while j > 0 {
-            j -= 2
-            if (ended[j] && ended[j+1]) || (replies[j/2]!=0 && finished>=replies[j/2]) {
-                let _ = replies.swap_remove(j/2) catch { _ => fail refused() }
-                for index in [j+1,j] {
-                    close_at(mut sockets,index)
-                    let _ = ended.swap_remove(index) catch { _ => fail refused() }
+        let i = waiting_apps.len()
+        while i > 0 {
+            i -= 1
+            let item = waiting_apps[i].clone()
+            let app = parked.view_linear()[i]
+            let expired = finished >= item.until
+            let ready = false
+            if item.card == mine {
+                let attempt: std.Result<std.os.Fd,std.sys.IoError> = if item.host.is_empty() {
+                    try dial(local_port("${item.port}")?)
+                } else {
+                    try dial_remote(item.host, item.port)
+                }
+                if move attempt is .Ok(fd) {
+                    sockets.push_linear(move fd)
+                    ready = item.system || (try socks_reply(app, 0)).is_ok()
+                    if ready { splices.push(Splice {}) } else { close_at(mut sockets, sockets.len_linear()-1) }
+                }
+                if !ready && !item.system { socks_reply(app, 5) ?? () }
+                expired = !ready
+            } else if finished >= item.retry {
+                waiting_apps[i].retry = finished+50000000
+                let found = false
+                for k in 0..outlets.len() {
+                    if outlets[k].card != item.card || outlets[k].zone != item.zone { continue }
+                    found = true
+                    if outlets[k].port.is_empty() { break }
+                    let attempt: std.Result<std.os.Fd,std.sys.IoError> = try open_outlet(outlets[k].port, item)
+                    if move attempt is .Ok(fd) {
+                        sockets.push_linear(move fd)
+                        splices.push(Splice { reply: 12, system: item.system, until: finished+OUTLET_LIMIT })
+                        ready = true
+                    }
+                    break
+                }
+                if !ready {
+                    prune_outlets(item.zone,cards,mut workers,mut outlets)?
+                    if !found {
+                        waiting_apps[i].retry = finished+1000000000
+                        let started: std.Result<std.sys.IoChild,std.sys.IoError> = try start_outlet(cli,item.card,udp_enabled)
+                        if move started is .Ok(child) {
+                            workers.push_linear(move child)
+                            outlets.push(Outlet { card: item.card.clone(), zone: item.zone.clone(), port: "" })
+                            waiting_apps[i].retry = finished+50000000
+                        }
+                    }
                 }
             }
+            if !ready && !expired { continue }
+            if !ready && item.card != mine && !item.system { socks_reply(app, 4) ?? () }
+            let _ = waiting_apps.swap_remove(i) catch { _ => fail refused() }
+            let result: std.Result<std.os.Fd,std.NotFound> = try parked.swap_remove(i)
+            let .Ok(done) = move result else { fail refused() }
+            if ready {
+                // Sockets are stored in pairs, application first.
+                let last: std.Result<std.os.Fd,std.NotFound> = try sockets.swap_remove(sockets.len_linear()-1)
+                sockets.push_linear(move done)
+                if move last is .Ok(fd) { sockets.push_linear(move fd) }
+            } else { std.sys.Net.close_quiet(move done) }
+        }
+        let k = splices.len()
+        while k > 0 {
+            k -= 1
+            let item = splices[k]
+            let done = item.dead || (item.ended[0] && item.ended[1] && item.output[0].is_empty() && item.output[1].is_empty()) || (item.reply != 0 && finished >= item.until)
+            if !done { continue }
+            if item.reply >= 10 && !item.system { socks_reply(sockets.view_linear()[k*2], 4) ?? () }
+            let _ = splices.swap_remove(k) catch { _ => fail refused() }
+            for index in [k*2+1,k*2] { close_at(mut sockets,index) }
         }
     }
 }

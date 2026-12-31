@@ -61,15 +61,14 @@ priv struct ScreenSession {
     size: u64 = 0
 }
 
-// A partial TCP video record must not block the AppKit event pump. Each path
-// owns its own prefix until authentication can run on the complete record.
-priv struct ScreenReader {
+// A partial TCP record must not block the event loop. Each path owns its own
+// prefix until authentication can run on the complete record.
+priv struct RecordReader {
     bytes: std.bytes.Bytes = std.bytes.Bytes.with_capacity(0)
-    deadline: u64 = 0
+    progress: u64 = 0
 }
 
-priv fn read_screen_record(mut r: ScreenReader, fd: std.os.Fd) -> bool needs { std.sys.Net } fails { std.sys.IoError } {
-    if r.bytes.len()==0 { r.deadline = std.perf.now_ns()+HELLO_LIMIT }
+priv fn read_record(mut r: RecordReader, fd: std.os.Fd) -> bool needs { std.sys.Net } fails { std.sys.IoError } {
     loop {
         let size = if r.bytes.len()<record.HEADER { record.HEADER } else { frame_size(r.bytes, std.bytes.load_u64_le(r.bytes,8))? }
         if r.bytes.len()==size { return true }
@@ -78,14 +77,18 @@ priv fn read_screen_record(mut r: ScreenReader, fd: std.os.Fd) -> bool needs { s
             _ => ?
         }
         if n==0 { fail refused() }
+        r.progress = std.perf.now_ns()
     }
 }
 
-priv fn receive_screen_record(mut r: ScreenReader, mut l: Link, fd: std.os.Fd, udp: Option<std.os.Fd>) -> bool needs { Sodium, std.sys.Net, std.sys.Stdio } fails { std.sys.IoError } {
-    if !read_screen_record(mut r,fd)? { return false }
+priv fn record_stalled(r: RecordReader, now: u64, limit: u64) -> bool {
+    r.bytes.len()!=0 && now >= r.progress+limit
+}
+
+priv fn receive_record(mut r: RecordReader, mut l: Link, fd: std.os.Fd, udp: Option<std.os.Fd>) -> bool needs { Sodium, std.sys.Net, std.sys.Stdio } fails { std.sys.IoError } {
+    if !read_record(mut r,fd)? { return false }
     ingest(mut l,udp,r.bytes,.None)?
     r.bytes.clear()
-    r.deadline=0
     true
 }
 
@@ -221,7 +224,7 @@ priv fn screen_tick(mut s: ScreenSession, mut l: Link, fd: std.os.Fd, udp: Optio
         // A path change or a local send failure can interrupt a frame.
         // Restart it intact on the reliable path, never midway through.
         s.shard = 0
-        if l.window.pending.len() >= l.window.limit { break }
+        if l.window.pending.len() >= l.window.limit || !relay_ready(l) { break }
         let cap = if l.direct.is_some() { transport.UDP_BODY } else { transport.TCP_BODY }
         let end = if s.size-s.offset > cap { s.offset+cap } else { s.size }
         emit(mut l,fd,udp,lan,transport.DATA,s.size.to_u32(),s.out[s.offset..end])?

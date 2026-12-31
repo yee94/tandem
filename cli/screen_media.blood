@@ -4,7 +4,7 @@ namespace tandem
 // the multiplexer still sends the correct cumulative ACK for reliable DATA.
 priv fn receive_media_batch(mut s: ScreenSession, mut l: Link, fd: std.os.Fd, udp: Option<std.os.Fd>, mut buf: std.bytes.Bytes) -> Option<std.sys.SocketAddr> needs { Screen, Sodium, std.sys.Net, std.sys.Poll, std.sys.Stdio } fails { std.sys.IoError } {
     for _ in 0..32u64 {
-        let ack = receive_packet(mut l,fd,udp,true,mut buf) ?? .None
+        let ack = receive_packet(mut l,udp,mut buf) ?? .None
         if l.realtime_size == 0 || l.plain[4] != transport.MEDIA { return ack }
         screen_realtime(mut s,l.realtime_seq,l.plain[0..l.realtime_size])?
         l.measure.down += l.realtime_size-9
@@ -88,7 +88,7 @@ priv fn screen_playout(mut s: ScreenSession, mut l: Link, fd: std.os.Fd) needs {
         s.report += 1
         let feedback: Vec<u8> = [s.media.level,if request { 1u8 } else { 0u8 }]
         let n = pack(mut l,transport.FEEDBACK,0,s.report,feedback)?
-        write_all(fd,l.wire[0..n],now+HELLO_LIMIT)?
+        relay_send(mut l,fd,l.wire[0..n].to_vec())?
         if request { s.last_request = now }
         s.last_feedback = now
         s.media.feedback = false

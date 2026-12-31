@@ -72,9 +72,17 @@ priv fn port_updates(fd: std.os.Fd, s: PeerSession, sk: [u8], mut l: Link, attac
     let b = std.bytes.Bytes.with_capacity(WIRE)
     let seq = 0u64
     let checked = std.perf.now_ns()
+    let next = checked+RECHECK_NS
     if !s.sending { std.sys.Stdio.write_out("connected\n")? }
     loop {
-        if std.perf.now_ns()>=checked+15000000000 { validate_session(s,sk)?; checked=std.perf.now_ns() }
+        if std.perf.now_ns()>=next {
+            match recheck_session(s,sk) {
+                .Valid => { checked=std.perf.now_ns(); next=checked+RECHECK_NS }
+                .Retry => { next=std.perf.now_ns()+RECHECK_RETRY_NS }
+                .Refused => { fail refused() }
+            }
+            if std.perf.now_ns()>=checked+MEMBERSHIP_GRACE_NS { fail refused() }
+        }
         if !s.sending {
             let ports = local_services()?
             let size = pack(mut l,transport.PORTS,0,seq,ports)?

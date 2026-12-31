@@ -27,6 +27,10 @@ priv struct Link {
     realtime_size: u64 = 0
     realtime_seq: u64 = 0
     media_path: MediaPath = MediaPath {}
+    out: RelayOut = RelayOut {}
+    relay: RelayWindow = RelayWindow {}
+    udp_since: u64 = 0
+    udp_pause: u64 = 3_000_000_000
 }
 
 priv fn observe(udp: std.os.Fd, server: std.sys.SocketAddr) -> Option<std.sys.SocketAddr> needs { Sodium, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
@@ -61,21 +65,32 @@ priv fn pack(mut l: Link, kind: u8, id: u32, seq: u64, data: [u8]) -> u64 needs 
     b.len()+56
 }
 
-priv fn control(mut l: Link, fd: std.os.Fd, kind: u8, data: [u8]) needs { Sodium, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+priv fn control(mut l: Link, fd: std.os.Fd, kind: u8, data: [u8]) needs { Sodium, std.sys.Net } fails { std.sys.IoError } {
     let seq = l.window.expected
     let n = pack(mut l, kind, 0, seq, data)?
-    write_all(fd, l.wire[0..n], std.perf.now_ns()+HELLO_LIMIT)?
+    relay_send(mut l, fd, l.wire[0..n].to_vec())?
 }
 
-priv fn fallback(mut l: Link, fd: std.os.Fd) needs { std.sys.Net, std.sys.Poll, std.sys.Stdio } fails { std.sys.IoError } {
+// Direct sockets are never queued. A failed write moves the session to the relay.
+priv fn direct_ack(mut l: Link, sock: std.os.Fd) needs { Sodium, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    let seq = l.window.expected
+    let n = pack(mut l, transport.ACK, 0, seq, "")?
+    write_all(sock, l.wire[0..n], std.perf.now_ns()+HELLO_LIMIT)?
+}
+
+priv fn fallback(mut l: Link, fd: std.os.Fd) needs { std.sys.Net, std.sys.Stdio } fails { std.sys.IoError } {
     if l.direct.is_some() || l.lan_active { std.sys.Stdio.write_out("relay\n")? }
+    let now = std.perf.now_ns()
+    // A lossy UDP path would otherwise alternate with the relay every few seconds.
+    if l.direct.is_some() {
+        l.udp_pause = if now < l.udp_since+30_000_000_000 { std.num.min<u64>(l.udp_pause*2, 60_000_000_000) } else { 3_000_000_000 }
+    }
     l.lan_active = false
     l.media_path = MediaPath {}
     l.direct = .None
-    l.cooldown = std.perf.now_ns()+3000000000
-    let until = std.perf.now_ns()+HELLO_LIMIT
-    for item in l.window.pending { write_all(fd, item.wire, until)? }
-    l.window.pending.clear()
+    l.cooldown = now+l.udp_pause
+    let pending = std.mem.replace(mut l.window.pending, [])
+    for item in pending { relay_send(mut l, fd, item.wire)? }
     l.window.limit = 8
     l.window.tcp_min_rtt = 0
     l.window.growth = 0
@@ -100,7 +115,8 @@ priv fn emit(mut l: Link, fd: std.os.Fd, udp: Option<std.os.Fd>, lan: Vec<std.os
         }
         fallback(mut l, fd)?
     }
-    write_all(fd, l.wire[0..n], std.perf.now_ns()+HELLO_LIMIT)?
+    relay_sent(mut l.relay, seq, n, std.perf.now_ns())
+    relay_send(mut l, fd, l.wire[0..n].to_vec())?
 }
 
 priv fn probes(mut l: Link, udp: std.os.Fd, now: u64) needs { std.sys.Net, Sodium } fails { std.sys.IoError } {
@@ -166,10 +182,10 @@ priv fn ingest(mut l: Link, udp: Option<std.os.Fd>, packet: [u8], source: Option
         }
     } else if kind == transport.ECHO && source is .Some(addr) && !l.lan_active {
         if l.tick != 0 && now >= l.cooldown && l.candidates.contains(addr) && std.bytes.eq(l.challenge, l.plain[9..n]) {
-            if l.direct.is_none() { l.direct = .Some(addr); std.sys.Stdio.write_out("udp\n")? }
+            if l.direct.is_none() { l.direct = .Some(addr); l.udp_since = now; std.sys.Stdio.write_out("udp\n")? }
             if l.direct == .Some(addr) { l.seen = now }
         }
-    } else if kind == transport.ACK { l.realtime_seq = seq; l.window.ack(seq, now, l.lan_active) }
+    } else if kind == transport.ACK { l.realtime_seq = seq; l.window.ack(seq, now, l.lan_active); relay_acked(mut l.relay, seq, now) }
     else if kind <= transport.RESET {
         l.window.hold(seq, l.plain[0..n])
     }

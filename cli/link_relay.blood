@@ -1,0 +1,119 @@
+namespace tandem
+
+// The coordinator connection carries every stream. Neither a partial record
+// nor a full socket buffer may suspend the event loop or end the session while
+// bytes still make progress.
+priv const RELAY_STALL_NS: u64 = 15_000_000_000
+// Both peers send BEAT every 10 seconds.
+priv const RELAY_SILENT_NS: u64 = 35_000_000_000
+priv const RELAY_BODY: u64 = 16384 - 56 - transport.HEADER
+priv const RELAY_BACKLOG: u64 = 32768
+priv const RELAY_WINDOW_MIN: u64 = 16384
+// Keep in-flight records below transport.WINDOW, so a promoted direct path
+// never runs past the receiver's reorder buffer.
+priv const RELAY_WINDOW_MAX: u64 = RELAY_RECORDS * 16384
+priv const RELAY_RECORDS: u64 = 96
+
+@derive(Copy)
+priv struct RelayFlight { seq: u64, sent: u64, size: u64 }
+
+// Older mobile clients treat an ACK on the relay as fatal. The access side
+// sends the first one, and only its arrival enables this window on a peer.
+priv struct RelayWindow {
+    enabled: bool = false
+    flights: Vec<RelayFlight> = []
+    size: u64 = 0
+    limit: u64 = 65536
+    min_rtt: u64 = 0
+    measured: u64 = 0
+    grown: u64 = 0
+    settled: bool = false
+}
+
+priv fn relay_sent(mut w: RelayWindow, seq: u64, size: u64, now: u64) {
+    if !w.enabled { return }
+    w.flights.push(RelayFlight { seq, sent: now, size })
+    w.size += size
+}
+
+priv fn relay_acked(mut w: RelayWindow, cursor: u64, now: u64) {
+    let busy = w.size >= w.limit/2
+    let done: u64 = 0
+    let bytes: u64 = 0
+    let delay: u64 = 0
+    for item in w.flights {
+        if item.seq >= cursor { break }
+        done += 1
+        bytes += item.size
+        delay = if now > item.sent { now-item.sent } else { 0 }
+    }
+    if done == 0 { return }
+    w.flights.retain { item => item.seq >= cursor }
+    w.size -= bytes
+    // A route change can raise the base delay, so the minimum has to age out.
+    // Drain the queue first, or its own delay would become the new minimum.
+    if w.min_rtt != 0 && now >= w.measured+30_000_000_000 {
+        w.limit = RELAY_WINDOW_MIN
+        w.settled = false
+        w.min_rtt = delay
+        w.measured = now
+        w.grown = 0
+        return
+    }
+    if w.min_rtt == 0 || delay <= w.min_rtt { w.min_rtt = delay; w.measured = now }
+    if !busy { return }
+    w.grown += bytes
+    if w.grown < w.limit { return }
+    w.grown = 0
+    if delay > w.min_rtt+80_000_000 {
+        w.settled = true
+        w.limit = std.num.max<u64>(RELAY_WINDOW_MIN, w.limit*3/4)
+    } else {
+        w.limit = std.num.min<u64>(RELAY_WINDOW_MAX, if w.settled { w.limit+32768 } else { w.limit*2 })
+    }
+}
+
+priv struct RelayOut { bytes: std.bytes.Bytes = std.bytes.Bytes.with_capacity(0), offset: u64 = 0, progress: u64 = 0 }
+
+priv fn relay_waiting(l: Link) -> u64 { l.out.bytes.len()-l.out.offset }
+
+priv fn relay_flush(mut l: Link, fd: std.os.Fd) needs { std.sys.Net } fails { std.sys.IoError } {
+    while l.out.offset < l.out.bytes.len() {
+        let n = std.sys.Net.send_from(fd, l.out.bytes, l.out.offset) catch {
+            std.sys.IoError { kind: .WouldBlock, .. } => { return }
+            _ => ?
+        }
+        if n == 0 { fail refused() }
+        l.out.offset += n
+        l.out.progress = std.perf.now_ns()
+    }
+    l.out.bytes.clear()
+    l.out.offset = 0
+}
+
+// Every relay record goes through this queue. A direct write to the socket
+// could otherwise land in the middle of a partially sent record.
+priv fn relay_send(mut l: Link, fd: std.os.Fd, data: [u8]) needs { std.sys.Net } fails { std.sys.IoError } {
+    if relay_waiting(l) == 0 { l.out.progress = std.perf.now_ns() }
+    else if l.out.offset >= RELAY_BACKLOG { l.out.bytes.consume(l.out.offset); l.out.offset = 0 }
+    l.out.bytes.push_bytes(data)
+    relay_flush(mut l, fd)?
+}
+
+priv fn relay_stalled(l: Link, now: u64) -> bool {
+    relay_waiting(l) != 0 && now >= l.out.progress+RELAY_STALL_NS
+}
+
+// Hold application data in its own socket until the relay has room. This keeps
+// queues short enough for new requests to pass a running download.
+priv fn relay_ready(l: Link) -> bool {
+    if l.lan_active || l.direct.is_some() { return true }
+    relay_waiting(l) < RELAY_BACKLOG && l.relay.size < l.relay.limit && l.relay.flights.len() < RELAY_RECORDS
+}
+
+// A small window needs small records, or one record would fill it and stall
+// every other stream for its whole transmission.
+priv fn relay_body(l: Link) -> u64 {
+    if !l.relay.enabled { return RELAY_BODY }
+    std.num.min<u64>(RELAY_BODY, std.num.max<u64>(2048, l.relay.limit/8))
+}

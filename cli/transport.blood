@@ -259,11 +259,46 @@ priv fn save_stream(s: PeerSession, samples: Vec<Transfer>, at: i64, micros: u64
 }
 
 priv fn validate_session(s: PeerSession, sk: [u8]) needs { Windows, std.sys.Fs, std.sys.Clock, std.sys.Process, Sodium } fails { std.sys.IoError } {
+    let config = session_login(s)?
+    // Every link rechecks its own membership. Holding the store lock across this
+    // request would let one slow reply delay all of them past their deadline.
+    let op = if s.screen != 0 { "desktop" } else { "relay" }
+    let action = "$op:${config.expected}"
+    let reply = query_unlocked(s.root, config, s.mine, sk, action, s.peer)?
+    let lock = lock_store(s.root)?
+    defer { std.sys.Fs.close(move lock) ?? () }
+    check_login(s, login_config(s.root)?)?
+    record_transfer(s.root, action, reply.at, reply.sample, reply.micros, true) ?? ()
+    if trusted_reply(s.root, config, s.mine, op, s.peer, reply.state)? != "ready" { fail refused() }
+}
+
+priv fn check_login(s: PeerSession, current: AccountServer) needs { Sodium } fails { std.sys.IoError } {
+    if current.pin != s.pin || current.expected != s.account || current.issuer != s.issuer || current.anchor != s.anchor { fail refused() }
+    if !valid_card(s.mine) || !authentic(current.issuer, grant_body(current.pin, "join:${current.expected}", s.mine), current.certificate) { fail refused() }
+}
+
+priv fn session_login(s: PeerSession) -> AccountServer needs { Windows, std.sys.Fs, Sodium } fails { std.sys.IoError } {
     let lock = lock_store(s.root)?
     defer { std.sys.Fs.close(move lock) ?? () }
     let current = login_config(s.root)?
-    if current.pin != s.pin || current.expected != s.account || current.issuer != s.issuer || current.anchor != s.anchor { fail refused() }
-    if authorize(s.root, s.mine, sk, if s.screen != 0 { "desktop" } else { "relay" }, s.peer)? != "ready" { fail refused() }
+    check_login(s, current)?
+    move current
+}
+
+// An unreachable directory proves nothing about membership. Keep an already
+// verified session for a bounded time, and end it at once on a refusal.
+priv const MEMBERSHIP_GRACE_NS: u64 = 60_000_000_000
+priv const RECHECK_RETRY_NS: u64 = 3_000_000_000
+
+@derive(Copy)
+priv enum Recheck { Valid, Retry, Refused }
+
+priv fn recheck_session(s: PeerSession, sk: [u8]) -> Recheck needs { Windows, std.sys.Fs, std.sys.Clock, std.sys.Process, Sodium } {
+    let result = try validate_session(s, sk)
+    match result {
+        .Ok(_) => .Valid
+        .Err(err) => if err.kind is .TimedOut { .Retry } else { .Refused }
+    }
 }
 
 // Both devices sign the ordered identity pair and both ephemeral X25519 keys.

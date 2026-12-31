@@ -9,13 +9,12 @@ priv const INPUT_LAN_DRAIN_NS: u64 = 250_000_000
 
 // Flush buffered LAN reliable inputs over relay TCP on path change or LAN write
 // failure. Duplicate records are dropped harmlessly by the receiver.
-priv fn flush_lan_inputs(mut lane: InputLane, mut l: Link, fd: std.os.Fd) needs { Sodium, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+priv fn flush_lan_inputs(mut lane: InputLane, mut l: Link, fd: std.os.Fd) needs { Sodium, std.sys.Net } fails { std.sys.IoError } {
     let history = lane.sender.take_lan_history()
     if history.is_empty() { return }
-    let until = std.perf.now_ns() + HELLO_LIMIT
     for item in history {
         let n = pack(mut l, transport.INPUT, 0, item.seq, item.payload)?
-        write_all(fd, l.wire[0..n], until)?
+        relay_send(mut l, fd, l.wire[0..n].to_vec())?
     }
 }
 
@@ -51,7 +50,7 @@ priv fn send_input(mut lane: InputLane, mut l: Link, fd: std.os.Fd, udp: Option<
             flush_lan_inputs(mut lane, mut l, fd)?
             size = pack(mut l, transport.INPUT, 0, pkt.seq, pkt.payload)?
         }
-        write_all(fd, l.wire[0..size], std.perf.now_ns() + HELLO_LIMIT)?
+        relay_send(mut l, fd, l.wire[0..size].to_vec())?
         l.measure.up += b.len
         return
     }
@@ -62,10 +61,10 @@ priv fn send_input(mut lane: InputLane, mut l: Link, fd: std.os.Fd, udp: Option<
     if l.direct is .Some(addr) && udp is .Some(sock) {
         if n <= 1200 { let _ = std.sys.Net.send_to(sock, addr, l.wire[0..n]) ?? 0 }
         if pkt.reliable {
-            write_all(fd, l.wire[0..n], std.perf.now_ns() + HELLO_LIMIT)?
+            relay_send(mut l, fd, l.wire[0..n].to_vec())?
         }
     } else {
-        write_all(fd, l.wire[0..n], std.perf.now_ns() + HELLO_LIMIT)?
+        relay_send(mut l, fd, l.wire[0..n].to_vec())?
     }
     l.measure.up += b.len
 }
