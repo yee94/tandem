@@ -749,6 +749,9 @@ int main(void) {
         uint8_t out[1024];
         assert(td_screen_open(4,(const uint8_t *)"fixture",7));
         assert(td_screen_pump());
+        assert(window.isVisible && !window.parentWindow && window.canBecomeMainWindow);
+        assert([window.title containsString:@"fixture"]);
+        assert(NSApp.activationPolicy == NSApplicationActivationPolicyRegular);
         assert(!connecting.hidden);
         assert(td_screen_take(out,sizeof out)==12 && out[0]==10);
         testInputPriority();

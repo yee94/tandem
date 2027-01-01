@@ -468,7 +468,8 @@ int32_t td_screen_open(uint32_t mode, const uint8_t *name, size_t len) {
     @autoreleasepool {
         if (![NSThread isMainThread] || mode<1 || mode>4 || role) return 0;
         [NSApplication sharedApplication];
-        [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
+        // Only the viewer needs its own Dock and Command-Tab entry.
+        [NSApp setActivationPolicy:mode == 4 ? NSApplicationActivationPolicyRegular : NSApplicationActivationPolicyAccessory];
         [NSApp finishLaunching];
         NSString *host = [[NSString alloc] initWithBytes:name length:len encoding:NSUTF8StringEncoding];
         queue = [NSMutableArray array];
