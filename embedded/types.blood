@@ -2,7 +2,7 @@ namespace tandem_sdk
 
 // ABI version and capability bitmask (Spec T2)
 pub const TANDEM_ABI_MAJOR: u32 = 1
-pub const TANDEM_ABI_MINOR: u32 = 0
+pub const TANDEM_ABI_MINOR: u32 = 1
 
 pub const TANDEM_CAP_ACCOUNT: u64 = 1
 pub const TANDEM_CAP_SERVICES: u64 = 2
@@ -10,7 +10,10 @@ pub const TANDEM_CAP_STREAM: u64 = 4
 pub const TANDEM_CAP_OBSERVE: u64 = 8
 pub const TANDEM_CAP_MEDIA: u64 = 16
 pub const TANDEM_CAP_OFFLINE_DIRECT: u64 = 32
-pub const TANDEM_CAP_ALL: u64 = 63
+pub const TANDEM_CAP_ADAPTIVE_ROUTING: u64 = 64
+pub const TANDEM_CAP_RELAY_SET: u64 = 128
+pub const TANDEM_CAP_RELAY_CHAIN: u64 = 256
+pub const TANDEM_CAP_ALL: u64 = 511
 
 // Fixed-width C ABI status codes
 pub const TANDEM_OK: i32 = 0
@@ -131,6 +134,18 @@ pub struct Route {
 // T6 · Sanitized ObserveEvent
 @derive(std.Json)
 pub struct ObserveEvent {
+    pub attemptRef: str = ""
+    pub routeRef: str = ""
+    pub relayCount: u64 = 0
+    pub goal: str = ""
+    pub candidateCount: u64 = 0
+    pub decision: str = ""
+    pub sampleAgeMs: i64 = -1
+    pub confidenceMilli: u64 = 0
+    pub setupMs: i64 = -1
+    pub rttMs: i64 = -1
+    pub queueMs: i64 = -1
+    pub goodputBps: i64 = -1
     pub seq: u64 = 0
     pub kind: str = ""
     pub streamId: str = ""

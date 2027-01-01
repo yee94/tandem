@@ -7,7 +7,7 @@ on:
         description: Stable Embedded SDK version (X.Y.Z -> publishes tag sdk/vX.Y.Z without touching desktop latest)
         required: true
         type: string
-        default: '0.8.0'
+        default: '0.9.0'
 
 permissions:
   contents: read
@@ -153,7 +153,14 @@ jobs:
               print("Remote account creation is now **off by default** in TandemDirectoryServer. Existing accounts can still approve new devices. Upgrade the directory server or rebuild the self-hosted container to apply this change. To offer public signup, explicitly set `allowSelfRegistration: true` or `TANDEM_ALLOW_SELF_REGISTRATION=true` on the server.\n")
           print(f"""# Tandem Embedded SDK `{tag}`
 
-          Standalone stable release of the VPN-free embedded Tandem SDK (`tandem.network/1`, ABI `1.0`, `--rt-prefix tandem_rt`, capabilities `0x3f`) built from verified commit `{sha}`.
+          Standalone stable release of the VPN-free embedded Tandem SDK (`tandem.network/1`, ABI `1.1`, `--rt-prefix tandem_rt`, capabilities `0x1ff`) built from verified commit `{sha}`.
+
+          ## Routing and compatibility
+
+          - Eligible listening devices can forward encrypted application streams through one or two authorized relays by default. Existing opt-outs still apply. Set `allowRelay: false` to disable relay use and forwarding, or `serveRelay: false` to decline forwarding only.
+          - `routingMode` defaults to `observe`. Select `adaptive` to opt into quality-based ranking. Route estimates reuse existing measurements without background probes.
+          - Upgrade the directory host to negotiate device relays and incremental lease updates. Remote self-registration remains disabled by default. Previous clients can continue using the legacy link.
+          - The mobile archives contain Swift and Java `TandemTransit` client bindings. Applications keep control of their own sockets and lifecycle.
 
           > Published with `--latest=false` so the standalone Tandem desktop auto-update `/releases/latest` feed is untouched. This workflow does **not** trigger desktop app, TestFlight, mobile app, or container releases.
 

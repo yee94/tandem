@@ -8,6 +8,15 @@ if [ "$(uname -s)" = Darwin ]; then set -- "$@" desktop updater; fi
 blood check "$@"
 blood lint "$@"
 blood test --release "$@"
+bash sdk/build.sh
+export TANDEM_SDK_LIB_PATH="$PWD/build/libtandem_sdk.so"
+if [ "$(uname -s)" = Darwin ]; then export TANDEM_SDK_LIB_PATH="$PWD/build/libtandem_sdk.dylib"; fi
+export TANDEM_LINK_BIN="$PWD/build/tandem"
+bun test --reporter=junit --reporter-outfile=build/tr-tests.xml ./sdk/adaptive-routing.test.ts ./sdk/network.test.ts ./sdk/lan-multipath.test.ts ./sdk/security.test.ts
+python3 scripts/check-routing-tests.py build/tr-tests.xml
+bun benchmarks/temporal.ts >build/tr-seeds.jsonl
+bun benchmarks/operators.ts pool
+bun benchmarks/operators.ts chain
 python3 relay/access.py
 (
     cd lab

@@ -1,6 +1,7 @@
 FROM oven/bun:1.5.0-slim
 
 ARG SDK_ARCHIVE=Tandem-SDK-linux-arm64.tar.gz
+ARG SDK_SHA256
 
 # Unpack and verify the exact official Tandem-SDK-linux-* tarball layout
 COPY directory-host/${SDK_ARCHIVE} /tmp/tandem-sdk.tar.gz
@@ -10,6 +11,7 @@ RUN set -eu; \
       Tandem-SDK-linux-arm64.tar.gz) sha=ccd03ed9f45ae6a1a9b458b93e134e60adca42dadc1601a57840eb938a2955e5 ;; \
       *) exit 1 ;; \
     esac; \
+    if [ -n "$SDK_SHA256" ]; then echo "$SDK_SHA256" | grep -Eq '^[a-f0-9]{64}$'; sha="$SDK_SHA256"; fi; \
     echo "$sha  /tmp/tandem-sdk.tar.gz" | sha256sum -c -; \
     install -d -m 0700 -o 1000 -g 1000 /data; \
     install -d -m 0755 -o 1000 -g 1000 /public; \

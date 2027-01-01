@@ -19,7 +19,7 @@ class TandemNetwork private constructor(private var handle: Long) : Closeable {
             if (major != TandemNative.ABI_MAJOR) {
                 throw TandemSdkException("unsupported", "ABI major mismatch: expected ${TandemNative.ABI_MAJOR}, got $major")
             }
-            if ((caps and TandemNative.CAP_ALL) != TandemNative.CAP_ALL) {
+            if ((caps and TandemNative.CAP_BASE) != TandemNative.CAP_BASE) {
                 throw TandemSdkException("unsupported", "Missing capabilities mask: 0x${caps.toString(16)}")
             }
         }

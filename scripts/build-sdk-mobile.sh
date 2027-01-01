@@ -87,14 +87,14 @@ write_manifest() {
   cat > "$dest" <<EOF
 {
   "contract": "tandem.network/1",
-  "version": "0.8.0",
+  "version": "0.9.0",
   "platform": "${platform}",
   "arch": "${arch}",
   "abiMajor": 1,
-  "abiMinor": 0,
+  "abiMinor": 1,
   "rtPrefix": "${RT_PREFIX}",
-  "capabilitiesMask": "0x3f",
-  "capabilities": ["account", "services", "stream", "observe", "media", "offlineDirect"],
+  "capabilitiesMask": "0x1ff",
+  "capabilities": ["account", "services", "stream", "observe", "media", "offlineDirect", "adaptiveRouting", "relaySet", "relayChain"],
   "vpnIsolated": true,
   "artifact": "${primary_file}",
   "sha256": "${primary_sha}"

@@ -47,6 +47,18 @@ priv fn is_critical_event(ev: ObserveEvent) -> bool {
 
 pub fn ObserveLog.push(mut log: ObserveLog, ev: ObserveEvent) {
     let clean = ObserveEvent {
+        attemptRef: sanitize_text(ev.attemptRef),
+        routeRef: sanitize_text(ev.routeRef),
+        relayCount: ev.relayCount,
+        candidateCount: ev.candidateCount,
+        goal: sanitize_text(ev.goal),
+        decision: sanitize_text(ev.decision),
+        sampleAgeMs: ev.sampleAgeMs,
+        confidenceMilli: ev.confidenceMilli,
+        setupMs: ev.setupMs,
+        rttMs: ev.rttMs,
+        queueMs: ev.queueMs,
+        goodputBps: ev.goodputBps,
         seq: log.next_seq,
         kind: sanitize_text(ev.kind),
         streamId: sanitize_text(ev.streamId),

@@ -5,7 +5,11 @@ use std::ffi::CStr;
 use std::os::raw::c_char;
 
 pub const TANDEM_ABI_MAJOR: u32 = 1;
-pub const TANDEM_CAP_ALL: u64 = 0x3f;
+pub const TANDEM_CAP_BASE: u64 = 0x3f;
+pub const TANDEM_CAP_ADAPTIVE_ROUTING: u64 = 0x40;
+pub const TANDEM_CAP_RELAY_SET: u64 = 0x80;
+pub const TANDEM_CAP_RELAY_CHAIN: u64 = 0x100;
+pub const TANDEM_CAP_ALL: u64 = 0x1ff;
 pub const TANDEM_OK: i32 = 0;
 pub const TANDEM_ERR_BUFFER_TOO_SMALL: i32 = -2;
 pub const TANDEM_ERR_INVALID_HANDLE: i32 = -3;
@@ -68,7 +72,7 @@ pub fn init_thread() -> Result<(u32, u32, u64), SdkError> {
             TANDEM_ABI_MAJOR, major
         )));
     }
-    if (caps & TANDEM_CAP_ALL) != TANDEM_CAP_ALL {
+    if (caps & TANDEM_CAP_BASE) != TANDEM_CAP_BASE {
         return Err(SdkError::Unsupported(format!(
             "Missing capabilities: 0x{:x}",
             caps
@@ -159,7 +163,7 @@ mod tests {
     fn rust_binding_abi_and_selection_work() {
         let (major, minor, caps) = init_thread().expect("init_thread");
         assert_eq!(major, 1);
-        assert_eq!(minor, 0);
+        assert_eq!(minor, 1);
         assert_eq!(caps & TANDEM_CAP_ALL, TANDEM_CAP_ALL);
 
         let mut net = EmbeddedNetwork::open(
@@ -171,6 +175,8 @@ mod tests {
 
         let sel = net.op(r#"{"op":"select","eligible":[],"nowMs":1000}"#).expect("select");
         assert!(sel.contains("\"error\":\"unavailable\""));
+        let rank = net.op(r#"{"op":"rank","goal":"interactive","current":{"rttMs":100},"candidate":{"rttMs":80},"streak":2,"nowMs":30000}"#).expect("rank");
+        assert!(rank.contains("\"promote\":true"));
 
         assert_eq!(net.close(), TANDEM_OK);
         assert_eq!(net.close(), TANDEM_ERR_INVALID_HANDLE);

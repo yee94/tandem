@@ -1,0 +1,47 @@
+TR01 default device carries a single encrypted request without operator link
+TR01 operator registration uses the configured service port without adding a listener
+TR02 persisted disabled device is excluded until explicitly enabled
+TR02 pending, failed and malformed preference reads fail closed
+TR02 missing serve preference on old disabled configuration defaults only that preference
+TR02 disabled operator pool reports policy denial before advertising or accepting
+TR03 withdrawal invalidates the previous reservation generation
+TR03 suspend, disable and revoke stop a live reservation and reject late ready
+TR03 policy commit during target authorization rejects late ready in both orders
+TR03 closing the target inside authorization prevents the handler from starting
+TR03 cancelling after selection does not let stale direct or relay policy through
+TR04 ordered two-hop file, no common exit, interruption after dispatch
+TR04 directional adjacency travels on a real reservation and expires with the relay generation
+TR04 concurrent reservations share one inter-relay socket until the last flow exits
+TR04 rejected stale exit falls back before writing, no second handler delivery
+TR04 modified signed path, cursor and application do not reach target
+TR05 invalidation prevents delayed opens from committing
+TR05 an old route copy cannot become a legacy route after a network change
+TR05 late success and late failure cannot commit over the new network
+TR06 native hysteresis accepts only the third consecutive qualifying window after cooldown
+TR06 sharedBudgetRef groups the ingress across targets, isolates direction and expires on network change
+TR06 legacy exit shares a local budget across different targets
+TR06 directional costs, expiry, media budgets and observation-only ranking
+TR06 measured receive throughput is shared across services and isolated by direction
+TR07 half-close releases peer stream once, no reads after cancel
+TR07 same-kind rebind authenticates the new device path and preserves the original stream
+TR07 late buffered plaintext is discarded on cancel, terminal exactly once
+TR07 out-of-order and duplicate encrypted segments across a leg change, 32 replay schedules
+TR08 read-only selection caps candidates and does not open standby flows
+TR08 slow and fast observers retain independent terminal events and hide stable ids
+TR08 bounded redacted observations distinguish validation, adoption and rejection
+TR08 subscriptions and pull diagnostics expose the same redacted event
+TR08 renewal updates every live watch without fetching snapshots or touching unrelated services
+TR08 oversized native snapshots allocate one id across 9 to 10 and 99 to 100
+TR08 retrying a short native output commits a mutation only once
+TR08 revoked publishers disappear from live subscriptions and network close wakes readers
+TR08 simultaneous watches of different major versions preserve independent expiry and cursors
+TR08 an earlier snapshot cannot undo a renewal or resurrect a withdrawn lease
+TR08 late renewal responses cannot shrink the publisher lease or overwrite a replacement
+TR09 zero capacity causes no target connection before exit admission
+TR09 quota is transient and offline directory cannot issue a new grant
+TR09 bounded device allowance rejects large requests without consuming future preference
+TR09 expired and foreign scoped offers are filtered before any connection
+TR10 bulk cancellation does not terminate an independent interactive flow
+TR10 actual media and ordered input survive competing bulk cancellation
+TR10 reserve interactive capacity when bulk reaches its flow budget
+TR10 a blocked inter-relay socket drains queued flows fairly and cancels only its own slot

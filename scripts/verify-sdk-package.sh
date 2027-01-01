@@ -41,10 +41,12 @@ verify_manifest_json() {
 import json, sys
 m = json.load(open(sys.argv[1], "r", encoding="utf-8"))
 assert m.get("contract") == "tandem.network/1", f"unexpected contract: {m.get('contract')}"
+assert m.get("version") == "0.9.0", f"unexpected SDK version: {m.get('version')}"
+assert set(m.get("capabilities", [])) == {"account", "services", "stream", "observe", "media", "offlineDirect", "adaptiveRouting", "relaySet", "relayChain"}
 assert m.get("abiMajor") == 1, f"unexpected abiMajor: {m.get('abiMajor')}"
-assert m.get("abiMinor") == 0, f"unexpected abiMinor: {m.get('abiMinor')}"
+assert m.get("abiMinor") == 1, f"unexpected abiMinor: {m.get('abiMinor')}"
 assert m.get("rtPrefix") == "tandem_rt", f"unexpected rtPrefix: {m.get('rtPrefix')}"
-assert m.get("capabilitiesMask") == "0x3f", f"unexpected capabilitiesMask: {m.get('capabilitiesMask')}"
+assert m.get("capabilitiesMask") == "0x1ff", f"unexpected capabilitiesMask: {m.get('capabilitiesMask')}"
 assert m.get("vpnIsolated") is True, f"vpnIsolated must be true: {m.get('vpnIsolated')}"
 PY
 }
@@ -114,6 +116,7 @@ verify_one_archive() {
   case "$base" in
     Tandem-SDK-ios-*)
       verify_manifest_json "$root/tandem-sdk-manifest.json"
+      [ -s "$root/bindings/swift/Sources/Tandem/TandemTransit.swift" ] || die "$base missing Swift transit binding"
       [ -f "$root/libtandem_sdk.xcframework/Info.plist" ] || die "$base missing libtandem_sdk.xcframework"
       [ -f "$root/ios-sim-arm64/libtandem_sdk.dylib" ] || die "$base missing ios-sim-arm64/libtandem_sdk.dylib"
       [ -f "$root/ios-arm64/libtandem_sdk.dylib" ] || die "$base missing ios-arm64/libtandem_sdk.dylib"
@@ -134,11 +137,12 @@ verify_one_archive() {
       [ -f "$root/jniLibs/arm64-v8a/libtandem_jni.so" ] || die "$base missing jniLibs/arm64-v8a/libtandem_jni.so"
       [ -f "$root/include/tandem.h" ] || die "$base missing include/tandem.h"
       [ -f "$root/bindings/android/kotlin/dev/yee94/tandem/Tandem.kt" ] || die "$base missing Kotlin bindings"
+      [ -s "$root/bindings/android/java/dev/yee94/tandem/TandemTransit.java" ] || die "$base missing Java transit binding"
       echo "  ok: Android arm64-v8a .so + JNI + Kotlin bindings verified"
       ;;
     Tandem-SDK-macos-*|Tandem-SDK-linux-*|Tandem-SDK-windows-*)
       verify_manifest_json "$root/build/tandem-sdk-manifest.json"
-      for f in sdk/network.ts sdk/native.ts sdk/server.ts sdk/link-server.ts sdk/browser.ts sdk/network.test.ts sdk/security.test.ts embedded/tandem.h build/tandem.h; do
+      for f in sdk/network.ts sdk/native.ts sdk/server.ts sdk/link-server.ts sdk/relay-host.ts sdk/adaptive.ts sdk/transit.ts sdk/relay-channel.ts sdk/adaptive-routing.test.ts sdk/browser.ts sdk/network.test.ts sdk/security.test.ts embedded/tandem.h build/tandem.h; do
         [ -f "$root/$f" ] || die "$base missing $f"
       done
 
@@ -231,7 +235,8 @@ verify_one_archive() {
         command -v bun >/dev/null 2>&1 || die "--run-tests requested but bun not found"
         (
           cd "$root"
-          bun test sdk/network.test.ts sdk/security.test.ts
+          unset TANDEM_LINK_BIN TANDEM_SDK_LIB_PATH
+          bun test sdk/network.test.ts sdk/security.test.ts sdk/adaptive-routing.test.ts
           bun -e '
             import { TandemDirectoryServer } from "./sdk/server.ts";
             import { mkdtempSync, rmSync } from "node:fs";
@@ -263,7 +268,7 @@ int main(void) {
   unsigned long long caps = (unsigned long long)tandem_capabilities();
   printf("ok: Rosetta x86_64 smoke passed: abi=%d.%d caps=0x%llx\n", maj, min, caps);
   tandem_rt_thread_leave();
-  return (maj == 1 && min == 0 && caps == 0x3fULL) ? 0 : 2;
+  return (maj == 1 && min == 1 && caps == 0x1ffULL) ? 0 : 2;
 }
 EOF
           xcrun --sdk macosx clang -arch x86_64 -mmacosx-version-min=15.0 -I"$root/embedded" \

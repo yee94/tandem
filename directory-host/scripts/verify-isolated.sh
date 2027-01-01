@@ -85,6 +85,7 @@ echo "==> 2/8 Building directory-host image from official-layout $SDK_BASENAME"
 d build \
   -f "$WORK_TMP/build-ctx/directory-host/Dockerfile" \
   --build-arg "SDK_ARCHIVE=$SDK_BASENAME" \
+  --build-arg "SDK_SHA256=${TANDEM_SDK_SHA256:-}" \
   -t "$IMG_NAME" \
   "$WORK_TMP/build-ctx"
 

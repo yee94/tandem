@@ -3,7 +3,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 export const TANDEM_ABI_MAJOR = 1;
-export const TANDEM_ABI_MINOR = 0;
+export const TANDEM_ABI_MINOR = 1;
 
 export const TANDEM_CAP_ACCOUNT = 1n << 0n;
 export const TANDEM_CAP_SERVICES = 1n << 1n;
@@ -11,13 +11,17 @@ export const TANDEM_CAP_STREAM = 1n << 2n;
 export const TANDEM_CAP_OBSERVE = 1n << 3n;
 export const TANDEM_CAP_MEDIA = 1n << 4n;
 export const TANDEM_CAP_OFFLINE_DIRECT = 1n << 5n;
-export const TANDEM_CAP_ALL =
+export const TANDEM_CAP_ADAPTIVE_ROUTING = 1n << 6n;
+export const TANDEM_CAP_RELAY_SET = 1n << 7n;
+export const TANDEM_CAP_RELAY_CHAIN = 1n << 8n;
+export const TANDEM_CAP_BASE =
   TANDEM_CAP_ACCOUNT |
   TANDEM_CAP_SERVICES |
   TANDEM_CAP_STREAM |
   TANDEM_CAP_OBSERVE |
   TANDEM_CAP_MEDIA |
   TANDEM_CAP_OFFLINE_DIRECT;
+export const TANDEM_CAP_ALL = TANDEM_CAP_BASE | TANDEM_CAP_ADAPTIVE_ROUTING | TANDEM_CAP_RELAY_SET | TANDEM_CAP_RELAY_CHAIN;
 
 export const TANDEM_STATUS = {
   OK: 0,
@@ -180,6 +184,13 @@ type NativeLib = ReturnType<typeof dlopen<typeof SYMBOLS>>;
 const encoder = new TextEncoder();
 const decoder = new TextDecoder("utf-8", { fatal: true });
 
+// TDL1 header, nonce, authentication tag and TDP2 header. The ABI still
+// supplies the authoritative length and can request a larger output.
+const FRAME_OVERHEAD = 16 + 24 + 16 + 9;
+function ownedOutput(buffer: Uint8Array, length: number) {
+  return length === buffer.length ? buffer : buffer.slice(0, length);
+}
+
 function bufPtr(buf: Uint8Array): Pointer | null {
   return buf.byteLength === 0 ? null : ptr(buf);
 }
@@ -210,7 +221,7 @@ export function verifyAbiHandshake(
   abiMinor: number,
   capabilities: bigint,
   requiredMajor = TANDEM_ABI_MAJOR,
-  requiredCaps = TANDEM_CAP_ALL,
+  requiredCaps = TANDEM_CAP_BASE,
 ): void {
   if (abiMajor !== requiredMajor) {
     throw new TandemError(
@@ -233,9 +244,18 @@ export class TandemNativeLibrary {
   readonly abiMinor: number;
   readonly capabilities: bigint;
   private readonly lib: NativeLib;
+  // Synchronous polling often returns WOULD_BLOCK. Never give this storage to
+  // the caller, and discard plaintext before another stream can use it.
+  private pollBuffer?: Uint8Array;
+  private takePolledBytes(buffer: Uint8Array, size: number) {
+    if (buffer !== this.pollBuffer) return ownedOutput(buffer, size);
+    const result = buffer.slice(0, size);
+    buffer.fill(0, 0, size);
+    return result;
+  }
   private closed = false;
 
-  constructor(libPath?: string, requiredCaps = TANDEM_CAP_ALL) {
+  constructor(libPath?: string, requiredCaps = TANDEM_CAP_BASE) {
     this.path = resolveLibraryPath(libPath);
     try {
       this.lib = dlopen(this.path, SYMBOLS);
@@ -300,8 +320,15 @@ export class TandemNativeLibrary {
 
   private callJsonOp(
     context: string,
-    invoke: (reqPtr: Pointer | null, reqLen: number, outPtr: Pointer | null, outCap: number, neededPtr: Pointer) => number,
+    invoke: (
+      reqPtr: Pointer | null,
+      reqLen: number,
+      outPtr: Pointer | null,
+      outCap: number,
+      neededPtr: Pointer,
+    ) => number,
     reqObj: Record<string, unknown>,
+    legacyView?: () => Record<string, unknown>,
   ): Record<string, unknown> {
     this.ensureOpen();
     const reqBytes = encoder.encode(JSON.stringify(reqObj));
@@ -312,7 +339,37 @@ export class TandemNativeLibrary {
     this.checkTrap(context);
     if (rc === TANDEM_STATUS.ERR_BUFFER_TOO_SMALL) {
       const needed = Number(neededArr[0]!);
-      outBuf = new Uint8Array(needed);
+      if (!Number.isSafeInteger(needed) || needed <= outBuf.byteLength) {
+        throw new TandemError("internal", `${context} returned an invalid required length`);
+      }
+      // A 1.0 handle already committed a write before reporting the short
+      // buffer. Read back a committed view or fail closed, never resubmit it.
+      if (this.abiMinor === 0) {
+        if (legacyView) return legacyView();
+        const op = String(reqObj.op);
+        if (
+          (context === "tandem_directory_op" &&
+            ![
+              "snapshot",
+              "delta",
+              "export_state",
+              "issuer_info",
+              "list_pending",
+              "list_devices",
+              "account_status",
+              "join_app",
+            ].includes(op)) ||
+          (context === "tandem_network_op" &&
+            !["watch_offers", "info", "select", "offline_check", "observe_drain"].includes(op)) ||
+          context === "tandem_stream_op"
+        ) {
+          throw new TandemError("delivery_unknown", `${context} returned a short result after a legacy mutation`);
+        }
+      }
+      // ABI 1.0 allocates a second snapshot id on retry. Only that legacy
+      // read needs room for both decimal id fields growing across a boundary.
+      const legacySnapshot = this.abiMinor === 0 && context === "tandem_directory_op" && reqObj.op === "snapshot";
+      outBuf = new Uint8Array(needed + (legacySnapshot ? 64 : 0));
       rc = invoke(bufPtr(reqBytes), reqBytes.byteLength, bufPtr(outBuf), outBuf.byteLength, neededPtr);
       this.checkTrap(context);
     }
@@ -337,7 +394,7 @@ export class TandemNativeLibrary {
   sealFrame(txKey: Uint8Array, kind: number, streamId: number, seq: bigint, payload: Uint8Array): Uint8Array {
     this.ensureOpen();
     const neededArr = new BigUint64Array(1);
-    let outBuf = new Uint8Array(payload.byteLength + 128);
+    let outBuf = new Uint8Array(payload.byteLength + FRAME_OVERHEAD);
     let rc = this.lib.symbols.tandem_frame_seal(
       bufPtr(txKey),
       txKey.byteLength,
@@ -370,7 +427,7 @@ export class TandemNativeLibrary {
     if (rc !== TANDEM_STATUS.OK) {
       throw new TandemError("internal", `tandem_frame_seal failed: ${rc}`);
     }
-    return outBuf.slice(0, Number(neededArr[0]!));
+    return ownedOutput(outBuf, Number(neededArr[0]!));
   }
 
   encodeRecord(format: 'tcp' | 'service', payload: Uint8Array, kind = 0, seq = 0) {
@@ -428,7 +485,7 @@ export class TandemNativeLibrary {
     const streamIdArr = new Uint32Array(1);
     const seqArr = new BigUint64Array(1);
     const neededArr = new BigUint64Array(1);
-    let outBuf = new Uint8Array(Math.max(1024, wire.byteLength));
+    let outBuf = new Uint8Array(Math.max(0, wire.byteLength - FRAME_OVERHEAD));
     let rc = this.lib.symbols.tandem_frame_open(
       bufPtr(rxKey),
       rxKey.byteLength,
@@ -465,7 +522,7 @@ export class TandemNativeLibrary {
       kind: kindArr[0]!,
       streamId: streamIdArr[0]!,
       seq: seqArr[0]!,
-      payload: outBuf.slice(0, Number(neededArr[0]!)),
+      payload: ownedOutput(outBuf, Number(neededArr[0]!)),
     };
   }
 
@@ -509,6 +566,13 @@ export class TandemNativeLibrary {
       "tandem_network_op",
       (rp, rl, op, oc, np) => this.lib.symbols.tandem_network_op(handle, rp, rl, op, oc, np),
       req,
+      this.abiMinor === 0 && (req.op === "watch_apply_snapshot" || req.op === "watch_abort_snapshot")
+        ? () => {
+            const view = this.networkOp(handle, { op: "watch_offers" });
+            const page = req.snapshotPage as { ok?: boolean; next?: string; cursor?: number } | undefined;
+            return { ...view, swapped: !!page?.ok && !page.next && view.cursor === page.cursor && !view.staleReason };
+          }
+        : undefined,
     );
   }
 
@@ -545,12 +609,16 @@ export class TandemNativeLibrary {
     return rc;
   }
 
-  streamDequeueLane(handle: bigint): { lane: number; seq: bigint; data: Uint8Array } | null {
+  streamDequeueLane(handle: bigint, sizeHint = 0): { lane: number; seq: bigint; data: Uint8Array } | null {
     this.ensureOpen();
     const laneArr = new Uint8Array(1);
     const seqArr = new BigUint64Array(1);
     const neededArr = new BigUint64Array(1);
-    let outBuf = new Uint8Array(4096);
+    // The scheduler can choose another lane. A hint only sizes the first
+    // output, never selects the packet or changes the native length check.
+    let outBuf = sizeHint > 0 && sizeHint <= 65536 && Number.isInteger(sizeHint)
+      ? new Uint8Array(sizeHint)
+      : (this.pollBuffer ??= new Uint8Array(65536));
     let rc = this.lib.symbols.tandem_stream_dequeue_lane(
       handle,
       ptr(laneArr),
@@ -574,7 +642,7 @@ export class TandemNativeLibrary {
       this.checkTrap("tandem_stream_dequeue_lane");
     }
     if (rc !== TANDEM_STATUS.OK) return null;
-    return { lane: laneArr[0]!, seq: seqArr[0]!, data: outBuf.slice(0, Number(neededArr[0]!)) };
+    return { lane: laneArr[0]!, seq: seqArr[0]!, data: this.takePolledBytes(outBuf, Number(neededArr[0]!)) };
   }
 
   streamClose(handle: bigint): number {
@@ -644,7 +712,7 @@ export class TandemNativeLibrary {
   mediaTakeFrame(handle: bigint, nowNs: bigint): Uint8Array | null {
     this.ensureOpen();
     const neededArr = new BigUint64Array(1);
-    let outBuf = new Uint8Array(65536);
+    let outBuf = this.pollBuffer ??= new Uint8Array(65536);
     let rc = this.lib.symbols.tandem_media_take_frame(handle, nowNs, bufPtr(outBuf), outBuf.byteLength, ptr(neededArr));
     this.checkTrap("tandem_media_take_frame");
     if (rc === TANDEM_STATUS.ERR_WOULD_BLOCK) return null;
@@ -654,7 +722,7 @@ export class TandemNativeLibrary {
       this.checkTrap("tandem_media_take_frame");
     }
     if (rc !== TANDEM_STATUS.OK) return null;
-    return outBuf.slice(0, Number(neededArr[0]!));
+    return this.takePolledBytes(outBuf, Number(neededArr[0]!));
   }
 
   mediaPrepareInput(handle: bigint, rawEvent: Uint8Array): { seq: bigint; reliable: boolean; payload: Uint8Array } {
@@ -732,6 +800,7 @@ export class TandemNativeLibrary {
 }
 
 export function hexToBytes(hex: string): Uint8Array {
+  if (typeof Uint8Array.fromHex === 'function') return Uint8Array.fromHex(hex);
   const out = new Uint8Array(hex.length / 2);
   for (let i = 0; i < out.length; i++) {
     out[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16);
@@ -740,6 +809,7 @@ export function hexToBytes(hex: string): Uint8Array {
 }
 
 export function bytesToHex(bytes: Uint8Array): string {
+  if (typeof bytes.toHex === 'function') return bytes.toHex();
   let s = "";
   for (let i = 0; i < bytes.length; i++) {
     s += bytes[i]!.toString(16).padStart(2, "0");

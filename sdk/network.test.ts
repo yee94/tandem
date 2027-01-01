@@ -7,12 +7,266 @@ import {
   createMemoryKeyStore,
   type TandemNetwork,
   type Offer,
+  type Route,
 } from "./network.ts";
+import { Adaptive, type RelaySet, type RouteEstimate } from './adaptive.ts';
 import { TandemBrowserClient } from "./browser.ts";
 import { getNativeLibrary } from './native.ts';
 import { startServiceLink } from './link-server.ts';
 import { connect } from 'node:net';
 import { join } from 'node:path';
+
+const healthyRoute = (path: 'lan' | 'relay'): Route => ({
+  offerKey: {
+    issuerId: 'issuer',
+    networkId: 'net',
+    accountId: 'account',
+    appId: 'app',
+    deviceId: 'device',
+    instanceId: 'target',
+    service: 'echo',
+    offerId: 'one',
+  },
+  path,
+  endpoint: path === 'lan' ? '192.0.2.1:3000' : 'https://example.invalid',
+  generation: 1,
+  revision: '1',
+  expiresAt: 1000,
+  observedAt: 10,
+  latencyMs: 2,
+  stable: true,
+  failureRateMilli: 0,
+  loadMilli: 0,
+});
+
+test('Healthy routes reuse only identity work and take one clock reading per feedback', () => {
+  for (const path of ['lan', 'relay'] as const) {
+    let time = 1,
+      clocks = 0,
+      hashes = 0,
+      encodes = 0,
+      ranks = 0;
+    class Measured extends Adaptive {
+      override alias(value: string) {
+        hashes++;
+        return super.alias(value);
+      }
+    }
+    const adaptive = new Measured(
+      () => {
+        ranks++;
+        return {};
+      },
+      () => {
+        clocks++;
+        return time;
+      },
+    );
+    const sets = new Map<string, RelaySet>();
+    const intent = { direction: 'duplex', goal: 'interactive' } as const;
+    const plan = (r = healthyRoute(path)) => adaptive.plan([r], sets, intent, 'adaptive')[0]!;
+    const first = plan();
+    const firstRef = first.routeRef;
+    adaptive.feedback(first, { rttMs: 12 });
+    const stringify = JSON.stringify;
+    let current: Route;
+    hashes = clocks = 0;
+    try {
+      JSON.stringify = ((v: unknown) => {
+        encodes++;
+        return stringify(v);
+      }) as typeof stringify;
+      current = plan({ ...healthyRoute(path), expiresAt: 2000, latencyMs: 17 });
+    } finally {
+      JSON.stringify = stringify;
+    }
+    expect({ hashes, encodes, clocks }).toEqual({ hashes: 0, encodes: 0, clocks: 1 });
+    expect(current).not.toBe(first);
+    expect(current).toMatchObject({ expiresAt: 2000, latencyMs: 17, routeRef: firstRef });
+    const snapshot = adaptive.choice(current)!.estimate;
+    clocks = 0;
+    adaptive.feedback(current, { rttMs: 9 });
+    expect({ clocks, ranks }).toEqual({ clocks: 1, ranks: 0 });
+    expect(snapshot.rttMs).toBe(12);
+    current.offerKey.deviceId = 'changed';
+    expect(plan().routeRef).toBe(firstRef);
+    expect(plan({ ...healthyRoute(path), generation: 2 }).routeRef).not.toBe(firstRef);
+    expect(plan({ ...healthyRoute(path), revision: '2' }).routeRef).not.toBe(firstRef);
+    expect(plan({ ...healthyRoute(path), endpoint: 'different' }).routeRef).not.toBe(firstRef);
+    time += 120000;
+    expect(adaptive.choice(plan())!.estimate.reason).toBe('stale');
+    adaptive.clear();
+    adaptive.feedback(first, { rttMs: 1 });
+    const fresh = plan();
+    expect(fresh.routeRef).not.toBe(firstRef);
+    expect(adaptive.choice(fresh)!.estimate.confidence).toBe(0);
+  }
+});
+
+test('Repeated estimates for twenty targets retain every candidate without rebuilding aliases', () => {
+  let hashes = 0;
+  class Measured extends Adaptive {
+    override alias(value: string) {
+      hashes++;
+      return super.alias(value);
+    }
+  }
+  const planner = new Measured(() => ({}));
+  const sets = new Map<string, RelaySet>();
+  const routes = Array.from({ length: 20 }, (_, i) => {
+    const r = healthyRoute('relay');
+    r.offerKey.instanceId = r.offerKey.offerId = `host-${i}`;
+    sets.set(JSON.stringify(r.offerKey), {
+      key: r.offerKey,
+      endpoint: r.endpoint,
+      legacy: true,
+      paths: Array.from({ length: 9 }, (_, j) => ({ ids: [`relay-${j}`], generations: ['g'] })),
+    });
+    return r;
+  });
+  const plan = () => planner.plan(routes, sets, { goal: 'bulk', direction: 'receive' }, 'observe');
+  const a = plan();
+  hashes = 0;
+  const b = plan();
+  expect(b).toHaveLength(200);
+  expect(b.map((r) => r.routeRef)).toEqual(a.map((r) => r.routeRef));
+  expect(hashes).toBe(0);
+  sets.clear();
+  expect(plan()).toHaveLength(20);
+});
+
+test('One snapshot shares identical relay paths while retaining separate offers and generations', async () => {
+  const server = await TandemDirectoryServer.start({ allowSelfRegistration: true, link: false });
+  const nodes: TandemNetwork[] = [];
+  const original = globalThis.fetch;
+  try {
+    for (const instanceId of ['A', 'R', 'B', 'C']) {
+      nodes.push(
+        await Tandem.open(
+          'app',
+          {
+            instanceId,
+            issuerId: server.issuerId,
+            directoryUrl: server.directoryUrl,
+            interfaceWatchIntervalMs: 0,
+            enableDirectListen: instanceId === 'R',
+          },
+          createMemoryKeyStore(),
+        ),
+      );
+    }
+    const a = nodes[0]!,
+      accountId = 'group';
+    const { networkId } = await a.account.register({ accountId, requestId: 'create' });
+    for (let i = 1; i < nodes.length; i++) {
+      const requestId = `join-${i}`;
+      await nodes[i]!.account.signIn({ requestId, accountId, networkId });
+      await a.account.approve({ requestId: `allow-${i}`, joinRequestId: requestId, expectedEpoch: i });
+      await nodes[i]!.account.claimDecision(requestId);
+    }
+    for (const n of nodes.slice(2)) await n.publish('echo', 1, {}, (s) => s.close(), { autoRenew: false });
+    let inline = 0;
+    globalThis.fetch = Object.assign(async (...args: Parameters<typeof fetch>) => {
+      const response = await original(...args);
+      const body = await response.clone().json();
+      for (const item of body.relayCandidates ?? []) inline += item.paths?.length ?? 0;
+      return response;
+    }, original);
+    const offers = await a.refreshOffers('echo');
+    globalThis.fetch = original;
+    if (a.capabilities === 0x3fn) {
+      expect(inline).toBe(0);
+      expect(offers).toHaveLength(2);
+      expect(nodes[1]!.relayStatus().available).toBe(false);
+      return;
+    }
+    expect(inline).toBe(1);
+    const costs = a.estimate(offers);
+    expect(costs).toHaveLength(2);
+    expect(costs[0]!.sharedBudgetRef).toBe(costs[1]!.sharedBudgetRef);
+    expect(costs[0]!.routeRef).not.toBe(costs[1]!.routeRef);
+    const old = a.select(offers);
+    await nodes[1]!.notifyNetworkChanged();
+    await expect(a.open(old[1]!, 'echo', a.currentAppGrant)).rejects.toThrow();
+    const fresh = a.select(await a.refreshOffers('echo', 1, 1));
+    expect(fresh).toHaveLength(2);
+    for (const route of fresh) await (await a.open(route, 'echo', a.currentAppGrant)).close();
+  } finally {
+    globalThis.fetch = original;
+    await Promise.all(nodes.map((n) => n.close()));
+    await server.close();
+  }
+});
+
+test('Estimates and selectable routes agree across interleaved targets, failures and hold-down', () => {
+  const planner = new Adaptive(() => ({ promote: false, streak: 0, reason: 'hold_down' }));
+  const routes = ['slow', 'other', 'unknown', 'current'].map((endpoint) => {
+    const r = healthyRoute('lan');
+    if (endpoint === 'other') r.offerKey.instanceId = 'other';
+    return { ...r, endpoint };
+  });
+  const sets = new Map<string, RelaySet>();
+  const intent = { direction: 'duplex', goal: 'interactive' } as const;
+  const before = planner.plan(routes, sets, intent, 'observe');
+  planner.feedback(before[3]!, { rttMs: 5 });
+  planner.feedback(before[0]!, { failed: true });
+  const selected = planner.plan(routes, sets, intent, 'adaptive');
+  const estimates: RouteEstimate[] = [];
+  planner.plan(routes, sets, intent, 'adaptive', estimates);
+  expect(selected.map(r => r.endpoint)).toEqual(['current', 'other', 'unknown', 'slow']);
+  expect(selected.map(r => r.routeRef)).toEqual(estimates.map(r => r.routeRef));
+  expect(planner.plan(routes, sets, intent, 'observe').map(r => r.endpoint)).toEqual(routes.map(r => r.endpoint));
+});
+
+test('Bulk dequeue returns owned bytes without copying through the polling buffer', () => {
+  const lib = getNativeLibrary();
+  const stream = lib.streamOpen('owned', 'lan');
+  const slice = Uint8Array.prototype.slice;
+  const input = new Uint8Array(60000).fill(73);
+  let copied = 0;
+  try {
+    expect(lib.streamEnqueueLane(stream, 3, 1n, input)).toBe(0);
+    Uint8Array.prototype.slice = function (this: Uint8Array, start?: number, end?: number) {
+      const result = slice.call(this, start, end);
+      copied += result.length;
+      return result;
+    };
+    const first = lib.streamDequeueLane(stream, input.length)!;
+    Uint8Array.prototype.slice = slice;
+    expect(lib.streamDequeueLane(stream)).toBeNull();
+    expect(lib.streamEnqueueLane(stream, 3, 2n, new Uint8Array(60000))).toBe(0);
+    expect(lib.streamDequeueLane(stream, 1)!.data.length).toBe(60000);
+    expect(Buffer.compare(first.data, input)).toBe(0);
+    expect(copied).toBe(0);
+  } finally {
+    Uint8Array.prototype.slice = slice;
+    lib.streamClose(stream);
+  }
+});
+
+test('Native frame outputs own their exact bytes without a second payload copy', () => {
+  const lib = getNativeLibrary();
+  const key = crypto.getRandomValues(new Uint8Array(32));
+  const payload = new Uint8Array(60000).fill(42);
+  const slice = Uint8Array.prototype.slice;
+  let copied = 0;
+  try {
+    Uint8Array.prototype.slice = function (this: Uint8Array, start?: number, end?: number) {
+      const result = slice.call(this, start, end);
+      if (result.length >= payload.length) copied += result.length;
+      return result;
+    };
+    const wire = lib.sealFrame(key, 2, 1, 1n, payload);
+    const plain = lib.openFrame(key, wire).payload;
+    lib.openFrame(key, lib.sealFrame(key, 2, 1, 2n, new Uint8Array(60000)));
+    expect(plain.byteLength).toBe(plain.buffer.byteLength);
+    expect(wire.byteLength).toBe(wire.buffer.byteLength);
+    expect(Buffer.compare(plain, payload)).toBe(0);
+    expect(copied).toBe(0);
+  } finally {
+    Uint8Array.prototype.slice = slice;
+  }
+});
 
 test('Native link: role, one-use grant, concurrent pairs, revocation and stream isolation', async () => {
   const binary = process.env.TANDEM_LINK_BIN ?? join(import.meta.dir,'../build', process.platform === 'win32' ? 'tandem-link.exe' : 'tandem-link');

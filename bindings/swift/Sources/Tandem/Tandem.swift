@@ -11,7 +11,11 @@ public enum TandemSDKError: Error, Equatable {
 
 public final class TandemSDK {
     public static let expectedAbiMajor: UInt32 = UInt32(TANDEM_ABI_MAJOR)
-    public static let requiredCapabilities: UInt64 = UInt64(TANDEM_CAP_ALL)
+    public static let requiredCapabilities: UInt64 = UInt64(TANDEM_CAP_BASE)
+    public static let adaptiveRouting: UInt64 = UInt64(TANDEM_CAP_ADAPTIVE_ROUTING)
+    public static let relaySet: UInt64 = UInt64(TANDEM_CAP_RELAY_SET)
+    public static let relayChain: UInt64 = UInt64(TANDEM_CAP_RELAY_CHAIN)
+    public static var capabilities: UInt64 { tandem_capabilities() }
 
     public static func initializeThread() throws {
         let rc = tandem_rt_thread_enter()

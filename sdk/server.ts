@@ -1,11 +1,38 @@
-import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeSync } from "node:fs";
+import {
+  closeSync,
+  existsSync,
+  fsyncSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  renameSync,
+  unlinkSync,
+  writeSync,
+} from "node:fs";
 import { join } from "node:path";
 import type { Server, ServerWebSocket } from "bun";
 import { TandemError, getNativeLibrary, type TandemNativeLibrary } from "./native.ts";
-import { startServiceLink, type LinkOptions } from './link-server.ts';
+import { startServiceLink, type LinkOptions } from "./link-server.ts";
+import type { Offer, OfferKey, Principal } from "./network.ts";
+import { leaseRef } from "./adaptive.ts";
+import {
+  grantMessage,
+  sameScope,
+  type Announcement,
+  type Adjacency,
+  type Hop,
+  type Permit,
+  type Candidate,
+  type Ticket,
+} from "./transit.ts";
 
 export interface DirectoryServerOptions {
-  link?: LinkOptions;
+  link?: LinkOptions | false;
+  allowRelayEdge?: (from: Principal, to: Principal) => boolean;
+  relayByteLimit?: number;
+  allowDeviceRelays?: boolean;
+  /** Enrolled operator device public keys mapped to their public application endpoints. */
+  relayOperators?: Readonly<Record<string, string>>;
   /** Allow remote clients to create accounts. Trusted in-process provisioning uses handleOp. */
   allowSelfRegistration?: boolean;
   host?: string;
@@ -84,6 +111,10 @@ interface LoginTicketRecord {
 }
 
 interface WsData {
+  edges?: Map<string, Adjacency & { at: number }>;
+  leaseWatches?: Set<string>;
+  relay?: Announcement;
+  expiresAt?: number;
   endpoint: "events" | "relay";
   authenticated: boolean;
   browser?: { send: (bytes: Uint8Array) => void; close: () => void };
@@ -177,6 +208,11 @@ export class TandemDirectoryServer {
 
   // Authenticated live event push subscribers (strictly scoped by accountId/networkId/appId)
   private readonly eventClients = new Set<ServerWebSocket<WsData>>();
+  private issuerKey = "";
+  private relayOptions: Pick<
+    DirectoryServerOptions,
+    "allowRelayEdge" | "relayByteLimit" | "allowDeviceRelays" | "relayOperators"
+  > = {};
 
   private readonly browsers = new Set<ServerWebSocket<WsData>>();
 
@@ -233,6 +269,7 @@ export class TandemDirectoryServer {
       }
     }
 
+    if (!seedHex) seedHex = String(lib.cryptoOp({ op: "keygen" }).seedHex);
     const dirHandle = lib.directoryOpen(seedHex);
     let initialStateJson = "";
     try {
@@ -306,12 +343,36 @@ export class TandemDirectoryServer {
       },
     });
 
-    instance = new TandemDirectoryServer(lib, dirHandle, issuerId, server, host, now, initialStateJson, options.allowSelfRegistration === true, options.dataDir);
-    const binary = options.link?.binary ?? process.env.TANDEM_LINK_BIN ?? join(import.meta.dir, '..', 'build', process.platform === 'win32' ? 'tandem-link.exe' : 'tandem-link');
+    instance = new TandemDirectoryServer(
+      lib,
+      dirHandle,
+      issuerId,
+      server,
+      host,
+      now,
+      initialStateJson,
+      options.allowSelfRegistration === true,
+      options.dataDir,
+    );
+    instance.issuerKey = String(lib.cryptoOp({ op: "keypair_from_seed", seedHex }).skHex);
+    instance.relayOptions = {
+      allowRelayEdge: options.allowRelayEdge,
+      relayByteLimit: options.relayByteLimit,
+      allowDeviceRelays: options.allowDeviceRelays,
+      relayOperators: options.relayOperators,
+    };
+    if (options.link === false) return instance;
+    const binary =
+      options.link?.binary ??
+      process.env.TANDEM_LINK_BIN ??
+      join(import.meta.dir, "..", "build", process.platform === "win32" ? "tandem-link.exe" : "tandem-link");
     if (options.link || process.env.TANDEM_LINK_BIN || existsSync(binary)) {
       try {
-        instance.link = await startServiceLink(options.link ?? {binary,bind:'127.0.0.1',port:0});
-      } catch (error) { await instance.close(); throw error; }
+        instance.link = await startServiceLink(options.link ?? { binary, bind: "127.0.0.1", port: 0 });
+      } catch (error) {
+        await instance.close();
+        throw error;
+      }
     }
     return instance;
   }
@@ -372,7 +433,7 @@ export class TandemDirectoryServer {
     if (op === "register" && !this.allowSelfRegistration) {
       return Response.json({ ok: false, error: "denied", reason: "self_registration_disabled" }, { status: 403 });
     }
-    if (op !== 'open_link' && !PUBLIC_DIRECTORY_OPS.has(op)) {
+    if (op !== "open_link" && op !== "advertise" && !PUBLIC_DIRECTORY_OPS.has(op)) {
       return Response.json({ ok: false, error: "denied" }, { status: 403 });
     }
 
@@ -415,30 +476,314 @@ export class TandemDirectoryServer {
 
     // Server ALWAYS enforces its own clock; ignore any client-supplied nowMs!
     const { nowMs: _ignoredClientNow, ...sanitized } = body;
-    const out = op === 'open_link' ? this.openServiceLink(sanitized, serverNow) : this.executeDirectoryOp(sanitized, serverNow);
+    const out =
+      op === "advertise"
+        ? this.advertise(sanitized)
+        : op === "open_link"
+          ? this.openServiceLink(sanitized, serverNow)
+          : this.executeDirectoryOp(sanitized, serverNow);
+    if (op === "snapshot" && out.ok && body.leaseWatch === 1 && typeof body.service === "string") {
+      const watches = this.findClient(sanitized)?.data.leaseWatches;
+      if (watches && watches.size < 512) watches.add(body.service);
+    }
+    if (op === "snapshot" && out.ok && body.relaySet === 1) {
+      const source = this.findClient(sanitized);
+      if (source?.data.relay) {
+        // Keep selection and authorization per target. Only share an identical
+        // ordered list of hop identities within this one snapshot page.
+        const shared: { index: number; paths: Hop[][] }[] = [];
+        out.relayCandidates = (out.items as Offer[]).map((o, index) => {
+          const target = this.findClient(o.key);
+          const paths = target ? this.paths(source, target, serverNow) : [];
+          const endpoint = o.endpoints.find((e) => e.path === "relay")?.address;
+          if (body.relayPathRefs === 1 && paths.length) {
+            for (const prior of shared) {
+              if (
+                prior.paths.length === paths.length &&
+                paths.every(
+                  (hops, i) =>
+                    hops.length === prior.paths[i]!.length &&
+                    hops.every((hop, j) => {
+                      const other = prior.paths[i]![j]!;
+                      return (
+                        hop.deviceId === other.deviceId &&
+                        hop.instanceId === other.instanceId &&
+                        hop.generation === other.generation
+                      );
+                    }),
+                )
+              )
+                return { key: o.key, endpoint, legacy: !!this.link, pathsFrom: prior.index };
+            }
+            if (shared.length < 4) shared.push({ index, paths });
+          }
+          return {
+            key: o.key,
+            endpoint,
+            legacy: !!this.link,
+            paths: paths.map((hops) => ({
+              ids: hops.map((h) => h.deviceId),
+              generations: hops.map((h) => h.generation),
+              adjacency: this.adjacency(hops, o.key, serverNow),
+            })),
+          };
+        });
+      }
+    }
     const status = out.error === "internal" && out.reason === "persist_failed" ? 500 : 200;
     return Response.json(out, { status });
   }
 
+  private findClient(p: { deviceId?: unknown; instanceId?: unknown; appId?: unknown; networkId?: unknown }) {
+    for (const client of this.eventClients) {
+      const d = client.data;
+      if (
+        d.deviceId === p.deviceId &&
+        d.instanceId === p.instanceId &&
+        d.networkId === p.networkId &&
+        d.appId === p.appId
+      )
+        return client;
+    }
+  }
+
+  private parseAnnouncement(raw: unknown): Announcement | undefined {
+    const r = raw as Announcement;
+    if (!r || typeof r.generation !== "string" || !/^[a-f0-9-]{36}$/.test(r.generation)) return;
+    const ep = r.endpoint;
+    const endpoint =
+      ep && typeof ep.address === "string" && ep.address.length < 128 && (ep.path === "lan" || ep.path === "ipv6")
+        ? { path: ep.path, address: ep.address }
+        : undefined;
+    return {
+      generation: r.generation,
+      chain: r.chain === true && !!(this.lib.capabilities & 256n),
+      ...(r.multiplex === true ? { multiplex: true } : {}),
+      allowed: r.allowed === true,
+      endpoint,
+      lan: r.lan === true,
+      ipv6: r.ipv6 === true,
+    };
+  }
+
+  private advertise(body: Record<string, unknown>): Record<string, unknown> {
+    const ws = this.findClient(body),
+      relay = this.parseAnnouncement(body.relay);
+    if (!ws?.data.relay || !relay || ws.data.relay.generation !== body.previous) return { ok: false, error: "denied" };
+    ws.data.relay = relay;
+    ws.data.edges?.clear();
+    return { ok: true };
+  }
+
+  private adjacency(path: Hop[], key: OfferKey, now: number) {
+    if (path.length !== 2) return;
+    const [entry, exit] = path;
+    const peer = this.findClient({ ...exit!, networkId: key.networkId, appId: key.appId });
+    const sample = peer?.data.edges?.get(`${entry!.deviceId}:${entry!.generation}`);
+    if (!sample || sample.at > now || now - sample.at >= 120000) return;
+    return { setupBucket: sample.setupBucket, pressure: sample.pressure, ageMs: now - sample.at };
+  }
+
+  private paths(source: ServerWebSocket<WsData>, target: ServerWebSocket<WsData>, now: number): Hop[][] {
+    const principal = (d: WsData): Principal => ({
+      issuerId: this.issuerId,
+      accountId: d.accountId!,
+      networkId: d.networkId!,
+      appId: d.appId!,
+      deviceId: d.deviceId!,
+      instanceId: d.instanceId!,
+    });
+    const a = principal(source.data),
+      b = principal(target.data);
+    if (!source.data.relay?.allowed || !target.data.relay?.allowed || !sameScope(a, b)) return [];
+    const edge = this.relayOptions.allowRelayEdge;
+    const ingress: Hop[] = [],
+      exits: Hop[] = [],
+      paths: Hop[][] = [];
+    for (const { data: d } of this.eventClients) {
+      if (
+        !d.relay?.allowed ||
+        !d.relay.endpoint ||
+        !d.expiresAt ||
+        d.expiresAt <= now ||
+        d.deviceId === a.deviceId ||
+        d.deviceId === b.deviceId
+      )
+        continue;
+      const r = principal(d);
+      if (!sameScope(a, r)) continue;
+      const address = this.relayOptions.relayOperators?.[r.deviceId];
+      if (!address && this.relayOptions.allowDeviceRelays === false) continue;
+      const family = address
+        ? address.startsWith("[")
+          ? "ipv6"
+          : "lan"
+        : d.relay.endpoint.path === "lan"
+          ? "lan"
+          : "ipv6";
+      const hop: Hop = {
+        ...d.relay,
+        deviceId: r.deviceId,
+        instanceId: r.instanceId,
+        endpoint: address ? { path: family, address } : d.relay.endpoint,
+      };
+      if (ingress.length < 3 && source.data.relay[family] && (!edge || edge(a, r))) ingress.push(hop);
+      if (exits.length < 3 && target.data.relay[family] && (!edge || edge(r, b))) exits.push(hop);
+      if (ingress.length === 3 && exits.length === 3) break;
+    }
+    for (const r of ingress) if (exits.includes(r)) paths.push([r]);
+    if (source.data.relay.chain && target.data.relay.chain) {
+      for (const r of ingress)
+        for (const s of exits)
+          if (
+            r.chain &&
+            s.chain &&
+            r.deviceId !== s.deviceId &&
+            r[s.endpoint?.path === "lan" ? "lan" : "ipv6"] &&
+            (!edge || edge({ ...a, ...r }, { ...b, ...s }))
+          )
+            paths.push([r, s]);
+    }
+    return paths;
+  }
+
   private openServiceLink(body: Record<string, unknown>, nowMs: number): Record<string, unknown> {
-    if (!this.link || this.closed) return {ok:false,error:'unavailable'};
-    const {accountId, networkId, appId, deviceId, instanceId, appGrant, targetDeviceId, targetInstanceId} = body;
-    if (typeof deviceId !== 'string' || typeof targetDeviceId !== 'string' || !HEX64_RE.test(targetDeviceId) ||
-        typeof targetInstanceId !== 'string' || !targetInstanceId || !appGrant || deviceId === targetDeviceId) return {ok:false,error:'denied'};
-    const check = this.lib.directoryOp(this.dirHandle, {op:'join_app',networkId,appId,deviceId,instanceId,appGrant,nowMs});
-    const membership = check.membership as {principal?: {accountId?: string}} | undefined;
-    if (!check.ok || !accountId || membership?.principal?.accountId !== accountId) return {ok:false,error:'denied'};
-    const target = [...this.eventClients].find(({data:d}) => d.authenticated && d.accountId === accountId &&
-      d.appId === appId && d.networkId === networkId && d.deviceId === targetDeviceId && d.instanceId === targetInstanceId);
-    if (!target || !target.data.grant) return {ok:false,error:'unavailable'};
-    const peer = this.lib.directoryOp(this.dirHandle, {op:'join_app',networkId,appId,deviceId:targetDeviceId,
-      instanceId:targetInstanceId,appGrant:target.data.grant,nowMs});
-    if (!peer.ok) return {ok:false,error:'denied'};
+    if (this.closed) return { ok: false, error: "unavailable" };
+    const { accountId, networkId, appId, deviceId, instanceId, appGrant, targetDeviceId, targetInstanceId } = body;
+    if (
+      typeof deviceId !== "string" ||
+      typeof targetDeviceId !== "string" ||
+      !HEX64_RE.test(targetDeviceId) ||
+      typeof targetInstanceId !== "string" ||
+      !targetInstanceId ||
+      !appGrant ||
+      deviceId === targetDeviceId
+    )
+      return { ok: false, error: "denied" };
+    const check = this.lib.directoryOp(this.dirHandle, {
+      op: "join_app",
+      networkId,
+      appId,
+      deviceId,
+      instanceId,
+      appGrant,
+      nowMs,
+    });
+    const membership = check.membership as { principal?: { accountId?: string } } | undefined;
+    if (!check.ok || !accountId || membership?.principal?.accountId !== accountId)
+      return { ok: false, error: "denied" };
+    const target = [...this.eventClients].find(
+      ({ data: d }) =>
+        d.authenticated &&
+        d.accountId === accountId &&
+        d.appId === appId &&
+        d.networkId === networkId &&
+        d.deviceId === targetDeviceId &&
+        d.instanceId === targetInstanceId,
+    );
+    if (!target || !target.data.grant) return { ok: false, error: "unavailable" };
+    const peer = this.lib.directoryOp(this.dirHandle, {
+      op: "join_app",
+      networkId,
+      appId,
+      deviceId: targetDeviceId,
+      instanceId: targetInstanceId,
+      appGrant: target.data.grant,
+      nowMs,
+    });
+    if (!peer.ok) return { ok: false, error: "denied" };
+    if (body.candidate) {
+      const source = this.findClient(body),
+        wanted = body.candidate as Candidate;
+      if (!source?.data.relay || !target.data.relay || !Array.isArray(wanted.ids) || !Array.isArray(wanted.generations))
+        return { ok: false, error: "denied" };
+      const hops = this.paths(source, target, nowMs).find(
+        (path) =>
+          path.length === wanted.ids.length &&
+          path.every((h, i) => wanted.ids[i] === h.deviceId && wanted.generations[i] === h.generation),
+      );
+      if (!hops) return { ok: false, error: "unavailable", reason: "no_exit" };
+      const result = this.lib.directoryOp(this.dirHandle, {
+        op: "relay_offer",
+        key: body.key,
+        expectedGeneration: body.generation,
+        nowMs,
+      });
+      const offer = (result.items as Offer[])?.[0];
+      if (
+        !offer ||
+        offer.key.deviceId !== targetDeviceId ||
+        offer.key.instanceId !== targetInstanceId ||
+        offer.key.accountId !== accountId ||
+        offer.key.networkId !== networkId ||
+        offer.key.appId !== appId ||
+        offer.revision !== body.revision ||
+        !offer.endpoints.some((e) => e.path === "relay")
+      )
+        return { ok: false, error: "stale_offer" };
+      const member = (ws: ServerWebSocket<WsData>): Hop => ({
+        ...ws.data.relay!,
+        deviceId: ws.data.deviceId!,
+        instanceId: ws.data.instanceId!,
+      });
+      const path = [member(source), ...hops, member(target)];
+      let expiry = Math.min(offer.expiresAt, source.data.expiresAt!, target.data.expiresAt!, nowMs + 300000);
+      for (const h of hops) {
+        const d = this.findClient({ ...h, appId, networkId })?.data;
+        if (
+          !d?.grant ||
+          !this.lib.directoryOp(this.dirHandle, {
+            op: "join_app",
+            networkId,
+            appId,
+            deviceId: h.deviceId,
+            instanceId: h.instanceId,
+            appGrant: d.grant,
+            nowMs,
+          }).ok
+        )
+          return { ok: false, error: "denied" };
+        expiry = Math.min(expiry, d.expiresAt!);
+      }
+      if (
+        !Number.isSafeInteger(expiry) ||
+        expiry <= nowMs ||
+        !["send", "receive", "duplex"].includes(String(body.direction))
+      )
+        return { ok: false, error: "denied" };
+      if (typeof body.goal !== "string" || !["interactive", "bulk", "directFirst", "realtime"].includes(body.goal))
+        return { ok: false, error: "denied" };
+      const permit: Permit = {
+        ref: crypto.randomUUID(),
+        path,
+        key: offer.key,
+        generation: offer.generation,
+        revision: offer.revision,
+        goal: body.goal,
+        direction: String(body.direction),
+        expiry,
+        byteLimit: this.relayOptions.relayByteLimit ?? 1073741824,
+      };
+      const sig = this.lib.cryptoOp({ op: "sign", skHex: this.issuerKey, message: grantMessage(permit) });
+      if (!sig.ok) return { ok: false, error: "denied" };
+      const ticket = { permit, signature: sig.sigHex };
+      return { ok: true, ticket };
+    }
+    if (!this.link) return { ok: false, error: "unavailable" };
     try {
-      const match = this.link.pair(deviceId,targetDeviceId);
-      if (target.send(JSON.stringify({type:'incoming_link',peerPkHex:deviceId,peerInstanceId:instanceId,...match})) === 0) { this.link.cancel(match.rendezvous); return {ok:false,error:'unavailable'}; }
-      return {ok:true,...match};
-    } catch { return {ok:false,error:'unavailable'}; }
+      const match = this.link.pair(deviceId, targetDeviceId);
+      if (
+        target.send(
+          JSON.stringify({ type: "incoming_link", peerPkHex: deviceId, peerInstanceId: instanceId, ...match }),
+        ) === 0
+      ) {
+        this.link.cancel(match.rendezvous);
+        return { ok: false, error: "unavailable" };
+      }
+      return { ok: true, ...match };
+    } catch {
+      return { ok: false, error: "unavailable" };
+    }
   }
 
   /** Internal/programmatic op entrypoint (always uses server clock by default). */
@@ -783,19 +1128,38 @@ export class TandemDirectoryServer {
     }
 
     if (op === "publish" || op === "renew" || op === "withdraw") {
-      const key = (op === "publish" ? (req.offer as { key?: Record<string, unknown> } | undefined)?.key : (req.key as Record<string, unknown> | undefined)) ?? {};
+      const key =
+        (op === "publish"
+          ? (req.offer as { key?: Record<string, unknown> } | undefined)?.key
+          : (req.key as Record<string, unknown> | undefined)) ?? {};
       const accountId = String(key.accountId ?? "");
       const networkId = String(key.networkId ?? "");
       const appId = String(key.appId ?? "");
       const service = String(key.service ?? "");
-      this.broadcastAppEvent(accountId, networkId, appId, {
-        type: "directory_changed",
+      if (op === "renew" && result.renewedUntil === 0) return; // idempotent replay
+      const renewal =
+        op === "renew" && typeof result.renewedUntil === "number"
+          ? JSON.stringify({
+              type: "lease",
+              ref: leaseRef(key as unknown as OfferKey, Number(result.generation)),
+              until: result.renewedUntil,
+              cursor: result.cursor,
+            })
+          : undefined;
+      this.broadcastAppEvent(
         accountId,
         networkId,
         appId,
-        service,
-        cursor: result.cursor,
-      });
+        {
+          type: "directory_changed",
+          accountId,
+          networkId,
+          appId,
+          service,
+          cursor: result.cursor,
+        },
+        renewal,
+      );
     }
   }
 
@@ -803,7 +1167,9 @@ export class TandemDirectoryServer {
     for (const ws of [...this.eventClients]) {
       if (ws.data.accountId === accountId && ws.data.deviceId === deviceId) {
         this.eventClients.delete(ws);
-        try { ws.close(code, reason); } catch {}
+        try {
+          ws.close(code, reason);
+        } catch {}
       }
     }
     this.link?.revoke(deviceId);
@@ -828,12 +1194,20 @@ export class TandemDirectoryServer {
     }
   }
 
-  private broadcastAppEvent(accountId: string, networkId: string, appId: string, ev: Record<string, unknown>): void {
+  private broadcastAppEvent(
+    accountId: string,
+    networkId: string,
+    appId: string,
+    ev: Record<string, unknown>,
+    renewal?: string,
+  ): void {
     const encoded = JSON.stringify(ev);
     for (const ws of this.eventClients) {
       if (ws.data.accountId !== accountId || ws.data.networkId !== networkId || ws.data.appId !== appId) continue;
       try {
-        ws.send(encoded);
+        if (renewal && ws.data.leaseWatches) {
+          if (ws.data.leaseWatches.has(String(ev.service))) ws.send(renewal);
+        } else ws.send(encoded);
       } catch {
         this.eventClients.delete(ws);
       }
@@ -989,8 +1363,29 @@ export class TandemDirectoryServer {
         return;
       }
       ws.data.grant = appGrant;
+      if (this.lib.capabilities & 128n && sessionId.startsWith("relaySet/1:")) {
+        try {
+          const advertised = JSON.parse(sessionId.slice(11));
+          ws.data.relay = this.parseAnnouncement(advertised);
+          if (advertised.leaseDelta === 1) {
+            const list = Array.isArray(advertised.watches) ? advertised.watches.slice(0, 64) : [];
+            ws.data.leaseWatches = new Set(list.filter((name: unknown) => typeof name === "string"));
+          }
+        } catch {}
+        ws.data.expiresAt = Number((joinCheck.membership as { expiresAt: number }).expiresAt);
+      }
       this.eventClients.add(ws);
-      ws.send(JSON.stringify({ type: "auth_ok", role: "events" }));
+      const mayServe = this.relayOptions.allowDeviceRelays !== false || !!this.relayOptions.relayOperators?.[deviceId];
+      ws.send(
+        JSON.stringify({
+          type: "auth_ok",
+          role: "events",
+          leaseDelta: ws.data.leaseWatches ? 1 : undefined,
+          relaySet: ws.data.relay ? 1 : undefined,
+          relayChain: ws.data.relay?.chain ? 1 : undefined,
+          mayServe: ws.data.relay ? mayServe : undefined,
+        }),
+      );
       return;
     }
 
@@ -998,42 +1393,48 @@ export class TandemDirectoryServer {
       ws.close(4001, "link_unavailable");
       return;
     }
-    const match = this.openServiceLink({accountId,networkId,appId,deviceId,instanceId,appGrant,targetDeviceId,targetInstanceId}, serverNow);
-    if (!match.ok) { ws.close(4001, "link_denied"); return; }
+    const match = this.openServiceLink(
+      { accountId, networkId, appId, deviceId, instanceId, appGrant, targetDeviceId, targetInstanceId },
+      serverNow,
+    );
+    if (!match.ok) {
+      ws.close(4001, "link_denied");
+      return;
+    }
     // The browser adapter translates message boundaries only. The native broker
     // owns challenge verification, peer matching and all forwarding decisions.
     const socket = this.link.browserSocket();
-    const decoder = this.lib.recordDecoder('tcp');
+    const decoder = this.lib.recordDecoder("tcp");
     const challenge = Buffer.alloc(32);
     let received = 0;
-    let phase: 'nonce' | 'box' | 'ack' | 'data' = 'nonce';
+    let phase: "nonce" | "box" | "ack" | "data" = "nonce";
     this.browsers.add(ws);
     socket.setTimeout(RELAY_MATCH_TIMEOUT_MS, () => socket.destroy());
-    socket.on('error', () => socket.destroy());
-    socket.once('close', () => {
+    socket.on("error", () => socket.destroy());
+    socket.once("close", () => {
       this.link?.cancel(String(match.rendezvous));
       this.browsers.delete(ws);
       ws.close();
     });
-    socket.on('data', chunk => {
-      if (phase === 'nonce') {
+    socket.on("data", (chunk) => {
+      if (phase === "nonce") {
         if (received + chunk.length > challenge.length) return socket.destroy();
         challenge.set(chunk, received);
         received += chunk.length;
         if (received === challenge.length) {
-          phase = 'box';
-          ws.send(JSON.stringify({...match, challengeHex:challenge.toString('hex')}));
+          phase = "box";
+          ws.send(JSON.stringify({ ...match, challengeHex: challenge.toString("hex") }));
         }
         return;
       }
-      if (phase === 'ack') {
+      if (phase === "ack") {
         if (chunk[0] !== 50) return socket.destroy();
         socket.setTimeout(0);
-        phase = 'data';
-        ws.send(chunk.subarray(0,1));
+        phase = "data";
+        ws.send(chunk.subarray(0, 1));
         chunk = chunk.subarray(1);
       }
-      if (phase !== 'data') return socket.destroy();
+      if (phase !== "data") return socket.destroy();
       try {
         while (chunk.length) {
           const record = decoder.next(chunk);
@@ -1041,26 +1442,98 @@ export class TandemDirectoryServer {
           if (ws.send(record.payload) === 0 || ws.getBufferedAmount() > 1024 * 1024) return socket.destroy();
           chunk = chunk.subarray(record.consumed);
         }
-      } catch { socket.destroy(); }
+      } catch {
+        socket.destroy();
+      }
     });
     const lib = this.lib;
     ws.data.browser = {
-      close() { socket.destroy(); },
+      close() {
+        socket.destroy();
+      },
       send(bytes) {
-        if (phase === 'box') phase = 'ack';
-        else if (phase !== 'data') { socket.destroy(); return; }
-        if (!bytes.length || bytes.length > MAX_WS_RELAY_FRAME_BYTES || socket.writableLength > 1024 * 1024) {
-          socket.destroy(); return;
+        if (phase === "box") phase = "ack";
+        else if (phase !== "data") {
+          socket.destroy();
+          return;
         }
-        socket.write(lib.encodeRecord('tcp',bytes));
+        if (!bytes.length || bytes.length > MAX_WS_RELAY_FRAME_BYTES || socket.writableLength > 1024 * 1024) {
+          socket.destroy();
+          return;
+        }
+        socket.write(lib.encodeRecord("tcp", bytes));
       },
     };
   }
 
   private onWsMessage(ws: ServerWebSocket<WsData>, message: string | Buffer | Uint8Array): void {
     if (!ws.data.authenticated) return this.authenticateWsFirstFrame(ws, message);
-    if (ws.data.browser && typeof message !== 'string') ws.data.browser.send(message);
-    else if (ws.data.browser) ws.close(4001, 'binary_required');
+    if (
+      ws.data.endpoint === "events" &&
+      (ws.data.relay?.allowed || ws.data.leaseWatches) &&
+      typeof message === "string" &&
+      message.length <= MAX_WS_AUTH_FRAME_BYTES
+    ) {
+      try {
+        const { type, ticket, service, adjacency } = JSON.parse(message) as {
+          type: string;
+          ticket: Ticket;
+          service?: string;
+          adjacency?: Adjacency;
+        };
+        if (type === "unwatch" && typeof service === "string") {
+          ws.data.leaseWatches?.delete(service);
+          return;
+        }
+        if (!ws.data.relay?.allowed || type !== "reserve" || !ticket) return;
+        const p = ticket.permit,
+          exit = p.path.at(-2),
+          end = p.path.at(-1);
+        if (
+          !exit ||
+          !end ||
+          p.expiry <= this.now() ||
+          exit.deviceId !== ws.data.deviceId ||
+          exit.generation !== ws.data.relay.generation ||
+          !this.lib.cryptoOp({ op: "verify", pkHex: this.issuerId, message: grantMessage(p), sigHex: ticket.signature })
+            .valid
+        )
+          return;
+        // Only an admitted exit can wake the target. Recheck the registrations
+        // after potentially slow ingress establishment, including both epochs.
+        for (const h of p.path) {
+          const peer = this.findClient({ ...h, networkId: p.key.networkId, appId: p.key.appId });
+          if (!peer?.data.relay?.allowed || peer.data.relay.generation !== h.generation) return;
+        }
+        const target = this.findClient(p.key);
+        if (!target || !this.checkAndRecordNonce(exit.deviceId, p.ref, this.now())) return;
+        if (
+          p.path.length === 4 &&
+          adjacency &&
+          Number.isInteger(adjacency.setupBucket) &&
+          adjacency.setupBucket >= 0 &&
+          adjacency.setupBucket <= 16 &&
+          Number.isInteger(adjacency.pressure) &&
+          adjacency.pressure >= 0 &&
+          adjacency.pressure <= 4
+        ) {
+          const entry = p.path[1]!;
+          const edges = (ws.data.edges ??= new Map());
+          if (edges.size >= 32) edges.delete(edges.keys().next().value!);
+          edges.set(`${entry.deviceId}:${entry.generation}`, {
+            at: this.now(),
+            setupBucket: adjacency.setupBucket,
+            pressure: adjacency.pressure,
+          });
+        }
+        target.send(JSON.stringify({ type: "attach", ticket }));
+      } catch {
+        ws.close(4001, "invalid_reservation");
+      }
+      return;
+    }
+    if (ws.data.browser && typeof message !== "string") ws.data.browser.send(message);
+    else if (ws.data.browser) ws.close(4001, "binary_required");
   }
 
   private onWsClose(ws: ServerWebSocket<WsData>): void {

@@ -7,6 +7,8 @@ set -euo pipefail
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="$(cd -- "$SCRIPT_DIR/.." && pwd)"
 export PATH="$HOME/.blood/bin:$PATH"
+# Do not export Finder metadata or AppleDouble side files into the SDK.
+export COPYFILE_DISABLE=1
 
 TARGET_KIND="desktop"
 OUT_DIR="$ROOT_DIR/build/dist"
@@ -94,7 +96,7 @@ stage_desktop_tree() {
   install -m 644 "$ROOT_DIR/THIRD_PARTY_NOTICES.txt" "$stage/THIRD_PARTY_NOTICES.txt"
 
   # Bun SDK entrypoints + directory/relay server + full test suite (network + security)
-  for f in native.ts network.ts server.ts link-server.ts browser.ts network.test.ts security.test.ts; do
+  for f in native.ts network.ts server.ts link-server.ts relay-host.ts adaptive.ts transit.ts relay-channel.ts adaptive-routing.test.ts browser.ts network.test.ts security.test.ts; do
     install -m 644 "$ROOT_DIR/sdk/$f" "$stage/sdk/$f"
   done
 
@@ -165,14 +167,14 @@ package_ios() {
   cat > "$stage/tandem-sdk-manifest.json" <<EOF
 {
   "contract": "tandem.network/1",
-  "version": "0.8.0",
+  "version": "0.9.0",
   "platform": "ios",
   "slices": ["ios-arm64", "ios-arm64-simulator"],
   "abiMajor": 1,
-  "abiMinor": 0,
+  "abiMinor": 1,
   "rtPrefix": "tandem_rt",
-  "capabilitiesMask": "0x3f",
-  "capabilities": ["account", "services", "stream", "observe", "media", "offlineDirect"],
+  "capabilitiesMask": "0x1ff",
+  "capabilities": ["account", "services", "stream", "observe", "media", "offlineDirect", "adaptiveRouting", "relaySet", "relayChain"],
   "vpnIsolated": true,
   "xcframework": "libtandem_sdk.xcframework",
   "simulatorDylib": "ios-sim-arm64/libtandem_sdk.dylib",

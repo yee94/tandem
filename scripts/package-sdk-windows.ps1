@@ -23,8 +23,8 @@ try {
 
     $env:BLOOD_CPU = 'x86-64'
     New-Item build -ItemType Directory -Force | Out-Null
-    $emittedHeader = Join-Path $env:RUNNER_TEMP "tandem_sdk_check_$([guid]::NewGuid()).h"
-    if (!$env:RUNNER_TEMP) { $emittedHeader = Join-Path ([IO.Path]::GetTempPath()) "tandem_sdk_check_$([guid]::NewGuid()).h" }
+    $tempDir = if ($env:RUNNER_TEMP) { $env:RUNNER_TEMP } else { [IO.Path]::GetTempPath() }
+    $emittedHeader = Join-Path $tempDir "tandem_sdk_check_$([guid]::NewGuid()).h"
 
     blood build tandem_sdk --release --emit cdylib --rt-prefix tandem_rt --emit-header $emittedHeader -o build/tandem_sdk.dll
     if (!(Test-Path 'build/tandem_sdk.dll')) { throw 'build/tandem_sdk.dll missing after build' }
@@ -57,14 +57,14 @@ try {
     @"
 {
   "contract": "tandem.network/1",
-  "version": "0.8.0",
+  "version": "0.9.0",
   "platform": "windows-x64",
   "arch": "x86_64",
   "abiMajor": 1,
-  "abiMinor": 0,
+  "abiMinor": 1,
   "rtPrefix": "tandem_rt",
-  "capabilitiesMask": "0x3f",
-  "capabilities": ["account", "services", "stream", "observe", "media", "offlineDirect"],
+  "capabilitiesMask": "0x1ff",
+  "capabilities": ["account", "services", "stream", "observe", "media", "offlineDirect", "adaptiveRouting", "relaySet", "relayChain"],
   "vpnIsolated": true,
   "artifact": "tandem_sdk.dll",
   "sha256": "$dllSha"
@@ -89,7 +89,7 @@ try {
     Copy-Item 'build/tandem-sdk-manifest.json' "$pkgDir/build/" -Force
     Copy-Item 'embedded/tandem.h' "$pkgDir/embedded/" -Force
     Copy-Item 'THIRD_PARTY_NOTICES.txt' "$pkgDir/" -Force
-    foreach ($f in @('native.ts', 'network.ts', 'server.ts', 'link-server.ts', 'browser.ts', 'network.test.ts', 'security.test.ts')) {
+    foreach ($f in @('native.ts', 'network.ts', 'server.ts', 'link-server.ts', 'relay-host.ts', 'adaptive.ts', 'transit.ts', 'relay-channel.ts', 'adaptive-routing.test.ts', 'browser.ts', 'network.test.ts', 'security.test.ts')) {
         Copy-Item "sdk/$f" "$pkgDir/sdk/" -Force
     }
     Copy-Item 'bindings/c/*' "$pkgDir/bindings/c/" -Recurse -Force
@@ -141,7 +141,7 @@ try {
             if (!(Get-Command bun -ErrorAction SilentlyContinue)) {
                 throw 'bun is required to verify unpacked Windows SDK'
             }
-            bun test sdk/network.test.ts sdk/security.test.ts
+            bun test sdk/network.test.ts sdk/security.test.ts sdk/adaptive-routing.test.ts
             if ($LASTEXITCODE -ne 0) { throw "Unpacked Windows SDK ($kind) bun test failed" }
             bun -e '
               import { TandemDirectoryServer } from "./sdk/server.ts";

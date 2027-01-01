@@ -12,6 +12,17 @@ import {
   type TandemNativeLibrary,
 } from "./native.ts";
 import { TandemDirectoryServer } from "./server.ts";
+import { Transit, sameScope, type Ticket, type TransitLeg, type Announcement } from "./transit.ts";
+import {
+  Adaptive,
+  leaseRef,
+  defaultIntent,
+  type RelaySet,
+  type RouteIntent,
+  type RouteEstimate,
+  type RouteFeedback,
+} from "./adaptive.ts";
+export type { RouteIntent, RouteEstimate, RouteFeedback } from "./adaptive.ts";
 
 export { TandemError, TandemDirectoryServer, type OpenErrorCode };
 
@@ -87,6 +98,8 @@ export interface Offer {
 }
 
 export interface Route {
+  routeRef?: string;
+  relayCount?: 0 | 1 | 2;
   offerKey: OfferKey;
   generation: number;
   revision: string;
@@ -101,6 +114,18 @@ export interface Route {
 }
 
 export interface ObserveEvent {
+  attemptRef?: string;
+  routeRef?: string;
+  relayCount?: number;
+  goal?: RouteIntent["goal"];
+  candidateCount?: number;
+  decision?: "predicted" | "validated" | "adopted" | "retained" | "rejected";
+  sampleAgeMs?: number;
+  confidence?: number;
+  setupMs?: number;
+  rttMs?: number;
+  goodputBps?: number;
+  queueMs?: number;
   seq: number;
   kind: "selected" | "ready" | "route_changed" | "degraded" | "closed" | string;
   streamId: string;
@@ -152,6 +177,8 @@ export interface Lease {
 }
 
 export interface NetworkProfile {
+  /** Monotonic time for measurement windows only. Authorization always uses wall time. */
+  monotonicNow?: () => number;
   directoryUrl: string;
   relayUrl?: string;
   issuerId: string;
@@ -159,6 +186,8 @@ export interface NetworkProfile {
   displayName?: string;
   nativeLibPath?: string;
   directListenHost?: string;
+  /** Fixed port for an enrolled operator's existing application listener. */
+  directListenPort?: number;
   enableDirectListen?: boolean;
   /** Optional system network interface enumerator override (defaults to os.networkInterfaces). */
   networkInterfacesProvider?: () => NodeJS.Dict<NetworkInterfaceInfo[]>;
@@ -173,6 +202,12 @@ export interface KeyStore {
 }
 
 export interface NetworkPolicy {
+  serveRelay?: boolean;
+  suspended?: boolean;
+  routingMode?: "off" | "observe" | "adaptive";
+  relayMaxFlows?: number;
+  relayByteLimit?: number;
+  relayEgressBytesPerSecond?: number;
   allowLocal?: boolean;
   allowLan?: boolean;
   allowIpv6?: boolean;
@@ -425,11 +460,8 @@ export function createFileKeyStore(dir: string): KeyStore {
 // Direct and brokered connections share the same native TCP record decoder.
 // ---------------------------------------------------------------------------
 
-interface FramedLeg {
-  send(frame: Uint8Array): void;
-  close(): void;
-  setHandlers(onFrame: (frame: Uint8Array) => void, onClose: (reason: string) => void): void;
-}
+type FramedLeg = TransitLeg;
+type Rebind = (path: RoutePath, signal: AbortSignal) => Promise<{ leg: FramedLeg; route: Route }>;
 
 const MAX_STREAM_INCOMING_QUEUE = 256;
 const MAX_STREAM_MEDIA_FRAMES = 64;
@@ -437,14 +469,80 @@ const MAX_STREAM_INPUT_EVENTS = 256;
 const MAX_WATCH_QUEUE = 128;
 const MAX_SEEN_OPEN_IDS = 1024;
 
+function diagnosticText(value = ""): string {
+  if (/https?:\/\/|wss?:\/\/|bearer |token=|secret|password|authorization|\/Users\/|\/home\/|[a-z]:\\/i.test(value))
+    return "redacted";
+  return value.slice(0, 64);
+}
+
+function enqueueDiagnostic(queue: ObserveEvent[], event: ObserveEvent) {
+  if (queue.length >= 256) {
+    const i = queue.findIndex((e) => e.kind !== "closed" && e.reason !== "revoked");
+    if (i < 0 && event.kind !== "closed" && event.reason !== "revoked") return;
+    queue.splice(Math.max(i, 0), 1);
+  }
+  queue.push(event);
+}
+
 class TcpFramedLeg implements FramedLeg {
-  private readonly decoder: ReturnType<TandemNativeLibrary['recordDecoder']>;
-  constructor(private readonly lib: TandemNativeLibrary) { this.decoder = lib.recordDecoder('tcp'); }
+  private readonly decoder: ReturnType<TandemNativeLibrary["recordDecoder"]>;
+  constructor(private readonly lib: TandemNativeLibrary) {
+    this.decoder = lib.recordDecoder("tcp");
+  }
   private onFrame?: (frame: Uint8Array) => void;
   private onClose?: (reason: string) => void;
   private queued: Uint8Array[] = [];
   private closed = false;
   private sock?: Socket<TcpLegCtx>;
+  private pending: Uint8Array[] = [];
+  private pendingBytes = 0;
+  private upstream?: Socket<TcpLegCtx>;
+  private splice?: (chunk: Uint8Array) => void;
+  private onDrain?: () => void;
+
+  raw(onData: (bytes: Uint8Array) => void, onDrain: () => void, onClose: () => void) {
+    this.splice = onData;
+    this.onDrain = onDrain;
+    this.onClose = onClose;
+    if (this.closed) onClose();
+  }
+
+  pauseInput(paused: boolean) {
+    if (paused) this.sock?.pause();
+    else this.sock?.resume();
+  }
+
+  pauseFrames() {
+    this.onFrame = undefined;
+  }
+  pipeTo(other: FramedLeg, admit: (bytes: number) => boolean) {
+    if (other instanceof TcpFramedLeg) {
+      other.upstream = this.sock;
+      // The remaining TCP records are opaque. Preserve their framing without
+      // invoking the native codec or allocating a payload for each packet.
+      this.splice = (chunk) => {
+        if (admit(chunk.length)) other.writeRaw(chunk);
+      };
+    }
+  }
+  drain() {
+    while (!this.closed && this.pending.length && this.sock) {
+      const first = this.pending[0]!,
+        n = this.sock.write(first);
+      if (n < 0) {
+        this.handleClosed("tcp_error");
+        return;
+      }
+      this.pendingBytes -= n;
+      if (n < first.length) {
+        this.pending[0] = first.subarray(n);
+        return;
+      }
+      this.pending.shift();
+    }
+    if (!this.closed) this.upstream?.resume();
+    if (!this.closed) this.onDrain?.();
+  }
 
   attach(sock: Socket<TcpLegCtx>): void {
     this.sock = sock;
@@ -452,14 +550,23 @@ class TcpFramedLeg implements FramedLeg {
 
   feed(chunk: Uint8Array): void {
     while (!this.closed && chunk.byteLength) {
+      if (this.splice) return this.splice(chunk);
       let record;
-      try { record = this.decoder.next(chunk); }
-      catch { this.close(); this.onClose?.('invalid_record'); return; }
+      try {
+        record = this.decoder.next(chunk);
+      } catch {
+        this.close();
+        this.onClose?.("invalid_record");
+        return;
+      }
       if (!record) return;
       chunk = chunk.subarray(record.consumed);
       if (this.onFrame) this.onFrame(record.payload);
       else if (this.queued.length < MAX_STREAM_INCOMING_QUEUE) this.queued.push(record.payload);
-      else { this.close(); return; }
+      else {
+        this.close();
+        return;
+      }
     }
   }
 
@@ -472,7 +579,7 @@ class TcpFramedLeg implements FramedLeg {
   setHandlers(onFrame: (frame: Uint8Array) => void, onClose: (reason: string) => void): void {
     this.onFrame = onFrame;
     this.onClose = onClose;
-    while (this.queued.length > 0) {
+    while (this.queued.length > 0 && this.onFrame === onFrame) {
       const next = this.queued.shift()!;
       onFrame(next);
     }
@@ -481,8 +588,24 @@ class TcpFramedLeg implements FramedLeg {
 
   send(frame: Uint8Array): void {
     if (this.closed || !this.sock) return;
-    const out = this.lib.encodeRecord('tcp', frame);
-    this.sock.write(out);
+    this.writeRaw(this.lib.encodeRecord("tcp", frame));
+  }
+
+  writeRaw(out: Uint8Array): boolean {
+    if (this.closed || !this.sock) return false;
+    const n = this.pending.length ? 0 : this.sock.write(out);
+    if (n < 0 || this.pendingBytes + out.length - n > 4194304) {
+      this.handleClosed("backpressure");
+      this.sock.terminate();
+      return false;
+    }
+    if (n < out.length) {
+      this.pending.push(new Uint8Array(out.subarray(n)));
+      this.pendingBytes += out.length - n;
+      this.upstream?.pause();
+      return false;
+    }
+    return true;
   }
 
   close(): void {
@@ -540,13 +663,16 @@ export class TandemStream {
   private readonly mediaHandle: bigint;
   private readonly txKey: Uint8Array;
   private readonly rxKey: Uint8Array;
-  private readonly rebindFn?: (newPath: RoutePath) => Promise<FramedLeg>;
+  private readonly rebindFn?: Rebind;
+  private switchingController?: AbortController;
+  private mediaUsed = false;
   private readonly onObserve: (ev: Partial<ObserveEvent>) => void;
   private readonly onClosed?: () => void;
 
   private leg: FramedLeg;
   private txSeq = 1n;
   private lastDeliveredRxSeq = 0n;
+  private outOfOrder?: Map<bigint, { kind: number; seq: bigint; payload: Uint8Array }>;
   private incomingQueue: Array<Uint8Array | null> = [];
   private readWaiters: Array<{ resolve: (v: Uint8Array | null) => void; reject: (e: Error) => void }> = [];
   private mediaFrames: Uint8Array[] = [];
@@ -558,6 +684,9 @@ export class TandemStream {
   private terminalError: TandemError | null = null;
   private appBytesTx = 0;
   private appBytesRx = 0;
+  private firstRxAt = 0;
+  private firstRxBytes = 0;
+  private receiveRate?: number;
   private wireBytesTx = 0;
   private wireBytesRx = 0;
 
@@ -570,7 +699,7 @@ export class TandemStream {
     rxKey: Uint8Array;
     leg: FramedLeg;
     onObserve: (ev: Partial<ObserveEvent>) => void;
-    rebindFn?: (newPath: RoutePath) => Promise<FramedLeg>;
+    rebindFn?: Rebind;
     onClosed?: () => void;
   }) {
     this.lib = params.lib;
@@ -601,18 +730,30 @@ export class TandemStream {
   }
 
   /** Attach a new transport leg seamlessly during route_changed without losing sequence order. */
-  attachNewLeg(newLeg: FramedLeg, newPath: RoutePath): void {
+  attachNewLeg(newLeg: FramedLeg, newPath: RoutePath, next?: Route): void {
+    if (this.closed) {
+      newLeg.close();
+      return;
+    }
     const oldLeg = this.leg;
     const oldPath = this.route.path;
     this.leg = newLeg;
-    this.route = { ...this.route, path: newPath };
+    this.firstRxAt = 0;
+    this.firstRxBytes = 0;
+    this.receiveRate = undefined;
+    this.route = next ?? { ...this.route, path: newPath, routeRef: undefined, relayCount: newPath === "relay" ? 1 : 0 };
     this.lib.streamOp(this.streamHandle, { op: "switch_route", newPath });
     this.bindLeg(newLeg);
     // Detach old leg quietly so its close does NOT trigger a transport drop on the active stream
-    oldLeg.setHandlers(() => {}, () => {});
+    oldLeg.setHandlers(
+      () => {},
+      () => {},
+    );
     oldLeg.close();
     this.onObserve({
       kind: "route_changed",
+      routeRef: this.route.routeRef,
+      relayCount: this.route.relayCount,
       streamId: this.streamId,
       service: this.route.offerKey.service,
       nodeAlias: this.peer.instanceId,
@@ -638,6 +779,7 @@ export class TandemStream {
           return;
         }
         if (opened.kind === TDP2_MEDIA) {
+          this.mediaUsed = true;
           this.lib.mediaPushShard(this.mediaHandle, opened.seq, opened.payload, BigInt(Date.now()) * 1_000_000n);
           const frame = this.lib.mediaTakeFrame(this.mediaHandle, BigInt(Date.now()) * 1_000_000n);
           if (frame) {
@@ -647,7 +789,13 @@ export class TandemStream {
           return;
         }
         if (opened.kind === TDP2_INPUT) {
-          const evs = this.lib.mediaReceiveInput(this.mediaHandle, opened.seq, opened.payload, BigInt(Date.now()) * 1_000_000n);
+          this.mediaUsed = true;
+          const evs = this.lib.mediaReceiveInput(
+            this.mediaHandle,
+            opened.seq,
+            opened.payload,
+            BigInt(Date.now()) * 1_000_000n,
+          );
           for (const e of evs) {
             if (this.inputEvents.length >= MAX_STREAM_INPUT_EVENTS) this.inputEvents.shift();
             this.inputEvents.push(e);
@@ -655,22 +803,50 @@ export class TandemStream {
           return;
         }
         // Strict monotonic sequence deduplication across route switches!
-        if (opened.seq <= this.lastDeliveredRxSeq) return;
-        this.lastDeliveredRxSeq = opened.seq;
-        if (opened.kind === TDP2_DATA) {
-          this.appBytesRx += opened.payload.byteLength;
-          this.pushIncoming(opened.payload);
-        } else if (opened.kind === TDP2_FIN) {
-          this.remoteFin = true;
-          this.pushIncoming(null);
-        } else if (opened.kind === TDP2_RESET) {
-          const reason = td.decode(opened.payload) || "reset";
-          this.handleTransportDrop(reason);
+        if (opened.seq <= this.lastDeliveredRxSeq || opened.streamId !== 1) return;
+        if (opened.kind === TDP2_RESET) {
+          this.handleTransportDrop("reset");
+          return;
+        }
+        if (this.remoteFin || (opened.kind !== TDP2_FIN && opened.kind !== TDP2_DATA)) return;
+        if (opened.seq > this.lastDeliveredRxSeq + 1n) {
+          if (opened.seq > this.lastDeliveredRxSeq + 256n) {
+            this.handleTransportDrop("sequence_gap");
+            return;
+          }
+          const queue = (this.outOfOrder ??= new Map());
+          if (!queue.has(opened.seq)) queue.set(opened.seq, opened);
+          return;
+        }
+        let current: { kind: number; seq: bigint; payload: Uint8Array } | undefined = opened;
+        while (current && !this.closed && !this.remoteFin) {
+          this.lastDeliveredRxSeq = current.seq;
+          if (current.kind === TDP2_FIN) {
+            const received = this.appBytesRx - this.firstRxBytes;
+            if (this.firstRxAt && received > 0) {
+              const elapsed = performance.now() - this.firstRxAt;
+              if (elapsed > 0) this.receiveRate = Math.floor((received * 8000) / elapsed);
+            }
+            this.remoteFin = true;
+            this.pushIncoming(null);
+          } else {
+            this.appBytesRx += current.payload.length;
+            if (!this.firstRxAt) {
+              this.firstRxAt = performance.now();
+              this.firstRxBytes = this.appBytesRx;
+            }
+            this.pushIncoming(current.payload);
+          }
+          current = this.outOfOrder?.get(this.lastDeliveredRxSeq + 1n);
+          if (current) this.outOfOrder!.delete(current.seq);
         }
       },
       (reason) => {
         if (this.closed || this.switching || leg !== this.leg) return;
-        if (this.remoteFin) return;
+        if (this.remoteFin && this.localFin) {
+          void this.close();
+          return;
+        }
         this.handleTransportDrop(reason);
       },
     );
@@ -683,9 +859,7 @@ export class TandemStream {
       return;
     }
     if (this.incomingQueue.length >= MAX_STREAM_INCOMING_QUEUE) {
-      if (item === null) {
-        this.incomingQueue[this.incomingQueue.length - 1] = null;
-      } else {
+      if (item !== null) {
         this.handleTransportDrop("incoming_queue_overflow");
       }
       return;
@@ -753,6 +927,8 @@ export class TandemStream {
     if (this.localFin) {
       throw new TandemError("invalid_arg", "Write half already shut down");
     }
+    if (this.switching) throw new TandemError("would_block", "Stream is moving");
+    if (!data.length) return;
     const laneId = LANE_MAP[lane];
     const seq = this.txSeq;
     const rc = this.lib.streamEnqueueLane(this.streamHandle, laneId, seq, data);
@@ -762,8 +938,10 @@ export class TandemStream {
     this.txSeq += 1n;
 
     // Drain priority-ordered packets from Blood multi-lane scheduler
+    let sizeHint = data.byteLength;
     while (true) {
-      const pkt = this.lib.streamDequeueLane(this.streamHandle);
+      const pkt = this.lib.streamDequeueLane(this.streamHandle, sizeHint);
+      sizeHint = 0;
       if (!pkt) break;
       // Split large payloads cleanly within TDP2 TCP_BODY limit
       const maxChunk = 60_000;
@@ -781,26 +959,43 @@ export class TandemStream {
 
   async shutdownWrite(): Promise<void> {
     if (this.closed || this.localFin) return;
+    if (this.switching) throw new TandemError("would_block", "Stream is moving");
     this.localFin = true;
     const wire = this.lib.sealFrame(this.txKey, TDP2_FIN, 1, this.txSeq++, new Uint8Array(0));
     this.wireBytesTx += wire.byteLength;
     this.leg.send(wire);
   }
 
+  continuation() {
+    if (this.closed || this.mediaUsed || this.outOfOrder?.size) return;
+    return { tx: String(this.txSeq - 1n), rx: String(this.lastDeliveredRxSeq) };
+  }
+
   async switchRoute(newPath: RoutePath): Promise<boolean> {
-    if (this.closed || !this.rebindFn) return false;
+    if (!this.continuation() || this.switching || !this.rebindFn) return false;
     this.switching = true;
+    const ac = (this.switchingController = new AbortController());
     try {
-      const newLeg = await this.rebindFn(newPath);
-      this.attachNewLeg(newLeg, newPath);
+      const next = await this.rebindFn(newPath, ac.signal);
+      if (this.closed) {
+        next.leg.close();
+        return false;
+      }
+      this.attachNewLeg(next.leg, newPath, next.route);
       return true;
+    } catch (error) {
+      if (!this.closed) this.handleTransportDrop("unconfirmed_rebind");
+      throw this.terminalError ?? error;
     } finally {
+      this.switchingController = undefined;
       this.switching = false;
     }
   }
 
   async sendMediaFrame(frame: Uint8Array, seq: number): Promise<void> {
     if (this.closed) throw new TandemError("cancelled", "Stream is closed");
+    if (this.switching) throw new TandemError("would_block", "Stream is moving");
+    this.mediaUsed = true;
     const { dataShards, parityShards } = this.lib.mediaShardCounts(this.mediaHandle, frame.byteLength);
     for (let i = 0; i < dataShards + parityShards; i++) {
       const shard = this.lib.mediaEncodeShard(this.mediaHandle, frame, i);
@@ -816,6 +1011,8 @@ export class TandemStream {
 
   async sendInput(rawEvent: Uint8Array): Promise<void> {
     if (this.closed) throw new TandemError("cancelled", "Stream is closed");
+    if (this.switching) throw new TandemError("would_block", "Stream is moving");
+    this.mediaUsed = true;
     const prep = this.lib.mediaPrepareInput(this.mediaHandle, rawEvent);
     const wire = this.lib.sealFrame(this.txKey, TDP2_INPUT, 0, prep.seq, prep.payload);
     this.wireBytesTx += wire.byteLength;
@@ -836,6 +1033,11 @@ export class TandemStream {
     }
     this.lib.streamOp(this.streamHandle, { op: "on_reject", code: "cancelled" });
     this.terminalError = new TandemError("cancelled", reason);
+    this.incomingQueue.length = 0;
+    this.remoteFin = false;
+    this.unread = undefined;
+    this.inputEvents.length = 0;
+    this.mediaFrames.length = 0;
     this.finishClose("cancelled");
   }
 
@@ -848,10 +1050,15 @@ export class TandemStream {
   private finishClose(reason: string): void {
     if (this.closed) return;
     this.closed = true;
+    this.outOfOrder?.clear();
+    this.switchingController?.abort();
     this.leg.close();
     this.onObserve({
       kind: "closed",
       streamId: this.streamId,
+      routeRef: this.route.routeRef,
+      relayCount: this.route.relayCount,
+      goodputBps: this.receiveRate,
       service: this.route.offerKey.service,
       nodeAlias: this.peer.instanceId,
       path: this.route.path,
@@ -899,6 +1106,16 @@ interface PublishedService {
 }
 
 export class TandemNetwork {
+  private readonly transit: Transit;
+  private readonly adaptive: Adaptive;
+  private readonly relaySets = new Map<string, RelaySet>();
+  private negotiated = false;
+  private mayServe = true;
+  private policyWrites: Promise<void> = Promise.resolve();
+  private readonly pendingOpens = new Set<AbortController>();
+  get capabilities() {
+    return this.lib.capabilities;
+  }
   private readonly lib: TandemNativeLibrary;
   private readonly appId: string;
   private readonly profile: NetworkProfile;
@@ -906,7 +1123,21 @@ export class TandemNetwork {
   private readonly policy: Required<
     Pick<
       NetworkPolicy,
-      "allowLocal" | "allowLan" | "allowIpv6" | "allowUdp" | "allowRelay" | "allowOfflineDirect" | "offlineGrantTtlMs" | "maxParallelProbes" | "connectTimeoutMs"
+      | "allowLocal"
+      | "allowLan"
+      | "allowIpv6"
+      | "allowUdp"
+      | "allowRelay"
+      | "allowOfflineDirect"
+      | "offlineGrantTtlMs"
+      | "maxParallelProbes"
+      | "connectTimeoutMs"
+      | "serveRelay"
+      | "suspended"
+      | "routingMode"
+      | "relayMaxFlows"
+      | "relayByteLimit"
+      | "relayEgressBytesPerSecond"
     >
   > &
     Pick<NetworkPolicy, "authorizeOpen">;
@@ -940,7 +1171,17 @@ export class TandemNetwork {
   private readonly revokedDevices = new Set<string>();
   private readonly seenOpenIds = new Map<string, number>();
   private readonly cachedOffersByService = new Map<string, Offer[]>();
-  private readonly watchSubscribers = new Set<{ service: string; major: number; push: (ev: WatchEvent) => void }>();
+  private leaseDelta = false;
+  private readonly leaseIndex = new Map<string, { service: string; index: number; cursor: number }>();
+  private readonly pendingRenewals = new Map<string, { until: number; cursor: number }>();
+  private readonly serviceCursors = new Map<string, number>();
+  private readonly snapshotCursors = new Map<string, number>();
+  private readonly watchSubscribers = new Set<{
+    service: string;
+    major: number;
+    push: (ev: WatchEvent) => void;
+    close: () => void;
+  }>();
   private closed = false;
 
   private constructor(params: {
@@ -964,6 +1205,12 @@ export class TandemNetwork {
       allowIpv6: params.policy.allowIpv6 ?? true,
       allowUdp: params.policy.allowUdp ?? true,
       allowRelay: params.policy.allowRelay ?? true,
+      serveRelay: params.policy.serveRelay ?? true,
+      suspended: params.policy.suspended ?? false,
+      routingMode: params.policy.routingMode ?? "observe",
+      relayMaxFlows: params.policy.relayMaxFlows ?? 32,
+      relayByteLimit: params.policy.relayByteLimit ?? 1073741824,
+      relayEgressBytesPerSecond: params.policy.relayEgressBytesPerSecond ?? 134217728,
       allowOfflineDirect: params.policy.allowOfflineDirect ?? true,
       offlineGrantTtlMs: params.policy.offlineGrantTtlMs ?? 300_000,
       maxParallelProbes: params.policy.maxParallelProbes ?? 2,
@@ -982,6 +1229,98 @@ export class TandemNetwork {
       allowRelay: this.policy.allowRelay,
       allowOfflineDirect: this.policy.allowOfflineDirect,
     });
+    this.adaptive = new Adaptive((req) => this.lib.networkOp(this.netHandle, req), params.profile.monotonicNow);
+    this.transit = new Transit({
+      lib: this.lib,
+      handle: this.netHandle,
+      self: () => this.self,
+      available: () => this.relayStatus().available,
+      sign: (m) => this.signAuthMessage(m),
+      revoked: (id) => this.revokedDevices.has(id),
+      limit: () => this.policy.relayMaxFlows,
+      timeout: () => this.policy.connectTimeoutMs,
+      byteLimit: () => this.policy.relayByteLimit,
+      egressLimit: () => this.policy.relayEgressBytesPerSecond,
+      invite: (ticket, adjacency) => {
+        if (this.eventWs?.readyState !== WebSocket.OPEN || !this.negotiated) return false;
+        try {
+          this.eventWs.send(JSON.stringify({ type: "reserve", ticket, adjacency }));
+          return true;
+        } catch {
+          return false;
+        }
+      },
+      connect: async (ep, signal) => {
+        const addr = parseEndpointHostPort(ep.address);
+        if (
+          !addr ||
+          !(
+            (ep.path === "lan" && this.policy.allowLan && classifyIpv4(addr.host) !== "excluded") ||
+            (ep.path === "ipv6" && this.policy.allowIpv6 && classifyIpv6(addr.host) !== "excluded")
+          )
+        )
+          throw new TandemError("denied", "Relay address blocked");
+        return this.connectTcp(addr, signal);
+      },
+    });
+  }
+
+  private announcement(): Announcement {
+    const allowed = this.policy.allowRelay && !this.policy.suspended && this.isAuthenticatedActive();
+    return {
+      generation: this.transit.generation,
+      allowed,
+      chain: !!(this.capabilities & 256n),
+      multiplex: true,
+      lan: this.policy.allowLan,
+      ipv6: this.policy.allowIpv6,
+      endpoint:
+        allowed && this.policy.serveRelay
+          ? this.getDirectEndpoints().find((e) => e.path === "lan" || e.path === "ipv6")
+          : undefined,
+    };
+  }
+
+  relayStatus() {
+    const { allowRelay, serveRelay, suspended, relayMaxFlows } = this.policy;
+    const stats = this.transit.status;
+    const reason =
+      !allowRelay || !serveRelay || !this.mayServe
+        ? "policy_denied"
+        : suspended
+          ? "suspended"
+          : !this.isAuthenticatedActive()
+            ? "unauthorized"
+            : !this.negotiated
+              ? "unsupported"
+              : !this.announcement().endpoint
+                ? "no_exit"
+                : stats.activeFlows >= relayMaxFlows
+                  ? "over_quota"
+                  : "available";
+    return { allowRelay, serveRelay, available: reason === "available", reason, ...stats };
+  }
+
+  private invalidateRoutes() {
+    this.adaptive.clear();
+    this.transit.invalidate();
+    this.relaySets.clear();
+    for (const ac of this.pendingOpens) ac.abort();
+  }
+
+  private commitPolicy(previous: string, persist: boolean) {
+    const relay = this.announcement();
+    const { allowRelay, serveRelay } = this.policy;
+    const key = `tandem:relay:${this.appId}:${this.profile.issuerId}:${this.profile.instanceId}`;
+    const ws = this.eventWs;
+    const run = async () => {
+      if (persist) await this.keyStore.set(key, te.encode(JSON.stringify({ allowRelay, serveRelay })));
+      if (this.negotiated && this.isAuthenticatedActive() && ws === this.eventWs) {
+        const res = await this.postDir({ op: "advertise", ...this.self, previous, relay });
+        if (!res.ok) throw new TandemError("unavailable", "Relay announcement rejected");
+      }
+    };
+    return (this.policyWrites = this.policyWrites.then(run, run));
   }
 
   static async open(
@@ -993,7 +1332,34 @@ export class TandemNetwork {
     if (!appId || !profile.directoryUrl || !profile.issuerId || !profile.instanceId) {
       throw new TandemError("invalid_arg", "appId, directoryUrl, issuerId, and instanceId are required");
     }
+    if (
+      profile.directListenPort !== undefined &&
+      (!Number.isInteger(profile.directListenPort) || profile.directListenPort < 1 || profile.directListenPort > 65535)
+    )
+      throw new TandemError("invalid_arg", "Invalid service port");
     const lib = getNativeLibrary(profile.nativeLibPath);
+    const prefKey = `tandem:relay:${appId}:${profile.issuerId}:${profile.instanceId}`;
+    const saved = await keyStore.get(prefKey);
+    const prefs = saved ? JSON.parse(td.decode(saved)) : {};
+    if (
+      !prefs ||
+      typeof prefs !== "object" ||
+      (saved &&
+        (typeof prefs.allowRelay !== "boolean" ||
+          (prefs.serveRelay !== undefined && typeof prefs.serveRelay !== "boolean")))
+    )
+      throw new TandemError("denied", "Invalid relay preference");
+    const explicit = policy.allowRelay !== undefined || policy.serveRelay !== undefined;
+    policy = {
+      ...policy,
+      allowRelay: policy.allowRelay ?? prefs.allowRelay ?? true,
+      serveRelay: policy.serveRelay ?? prefs.serveRelay ?? true,
+    };
+    if (explicit)
+      await keyStore.set(
+        prefKey,
+        te.encode(JSON.stringify({ allowRelay: policy.allowRelay, serveRelay: policy.serveRelay })),
+      );
 
     // Load or generate persistent device Ed25519 keypair from host KeyStore
     const seedKey = `tandem:device-seed:${profile.issuerId}:${profile.instanceId}`;
@@ -1145,9 +1511,12 @@ export class TandemNetwork {
 
   async notifyNetworkChanged(): Promise<void> {
     if (this.closed) return;
+    const previous = this.transit.generation;
+    this.invalidateRoutes();
     this.lib.networkOp(this.netHandle, { op: "network_changed" });
     if (!this.isAuthenticatedActive()) return;
     const changed = this.syncDirectListeners();
+    await this.commitPolicy(previous, false);
     if (changed) {
       await this.refreshPublishedEndpoints();
     }
@@ -1160,6 +1529,17 @@ export class TandemNetwork {
   async updatePolicy(patch: Partial<NetworkPolicy>): Promise<void> {
     if (this.closed) return;
     const prevRelay = this.policy.allowRelay;
+    const previous = this.transit.generation;
+    const changed = (
+      ["allowRelay", "serveRelay", "suspended", "allowLan", "allowIpv6", "allowLocal", "allowUdp"] as const
+    ).some((k) => patch[k] !== undefined && patch[k] !== this.policy[k]);
+    if (patch.serveRelay !== undefined) this.policy.serveRelay = patch.serveRelay;
+    if (patch.suspended !== undefined) this.policy.suspended = patch.suspended;
+    if (patch.routingMode !== undefined) this.policy.routingMode = patch.routingMode;
+    if (patch.relayMaxFlows !== undefined) this.policy.relayMaxFlows = patch.relayMaxFlows;
+    if (patch.relayByteLimit !== undefined) this.policy.relayByteLimit = patch.relayByteLimit;
+    if (patch.relayEgressBytesPerSecond !== undefined)
+      this.policy.relayEgressBytesPerSecond = patch.relayEgressBytesPerSecond;
     if (patch.allowLocal !== undefined) this.policy.allowLocal = patch.allowLocal;
     if (patch.allowLan !== undefined) this.policy.allowLan = patch.allowLan;
     if (patch.allowIpv6 !== undefined) this.policy.allowIpv6 = patch.allowIpv6;
@@ -1171,15 +1551,16 @@ export class TandemNetwork {
     if (patch.connectTimeoutMs !== undefined) this.policy.connectTimeoutMs = patch.connectTimeoutMs;
     if (patch.authorizeOpen !== undefined) this.policy.authorizeOpen = patch.authorizeOpen;
 
-    if (!this.isAuthenticatedActive()) return;
-    const directChanged = this.syncDirectListeners();
-    if (!this.policy.allowRelay && prevRelay) {
+    if (changed) this.invalidateRoutes();
+    const directChanged = this.isAuthenticatedActive() && this.syncDirectListeners();
+    if ((!this.policy.allowRelay && prevRelay) || this.policy.suspended) {
       for (const s of this.activeStreams.values()) {
         if (s.route.path === "relay") {
           s.cancel("relay_disabled").catch(() => {});
         }
       }
     }
+    if (changed) await this.commitPolicy(previous, patch.allowRelay !== undefined || patch.serveRelay !== undefined);
     if (directChanged || prevRelay !== this.policy.allowRelay) {
       await this.refreshPublishedEndpoints();
     }
@@ -1302,7 +1683,7 @@ export class TandemNetwork {
         const pathKind = target.path;
         const listener = Bun.listen<TcpLegCtx>({
           hostname: target.host,
-          port: 0,
+          port: target.path === "local" ? 0 : (this.profile.directListenPort ?? 0),
           socket: {
             open: (sock) => {
               const leg = new TcpFramedLeg(this.lib);
@@ -1313,6 +1694,7 @@ export class TandemNetwork {
             data: (sock, data) => {
               sock.data.leg.feed(new Uint8Array(data.buffer, data.byteOffset, data.byteLength));
             },
+            drain: (sock) => sock.data.leg.drain(),
             close: (sock) => {
               sock.data.leg.handleClosed("tcp_closed");
             },
@@ -1436,11 +1818,16 @@ export class TandemNetwork {
   }
 
   private closeRealtimeConnections(): void {
+    this.negotiated = false;
+    this.leaseDelta = false;
+    this.invalidateRoutes();
     this.connectedAuthKey = "";
     const ews = this.eventWs;
     this.eventWs = undefined;
     if (ews) {
-      try { ews.close(); } catch {}
+      try {
+        ews.close();
+      } catch {}
     }
   }
 
@@ -1459,7 +1846,20 @@ export class TandemNetwork {
   }
 
   private handleSelfRevokedLocal(): void {
+    if (this.selfRevoked) return;
     this.selfRevoked = true;
+    for (const sub of this.watchSubscribers) {
+      sub.push({
+        type: "stale",
+        reason: "revoked",
+        lastCursor: this.serviceCursors.get(`${sub.service}:${sub.major}`) ?? 0,
+      });
+    }
+    this.cachedOffersByService.clear();
+    this.leaseIndex.clear();
+    this.pendingRenewals.clear();
+    this.serviceCursors.clear();
+    this.snapshotCursors.clear();
     this.revokedDevices.add(this.devicePkHex);
     this.appGrant = "";
     this.stopTimers();
@@ -1494,59 +1894,137 @@ export class TandemNetwork {
       this.eventWs = ws;
       ws.addEventListener("open", () => {
         if (this.closed || this.eventWs !== ws) {
-          try { ws.close(); } catch {}
+          try {
+            ws.close();
+          } catch {}
           done();
           return;
         }
         try {
-          ws.send(this.buildWsAuthFrame("events"));
+          ws.send(
+            this.buildWsAuthFrame(
+              "events",
+              this.capabilities & 128n
+                ? {
+                    sessionId: `relaySet/1:${JSON.stringify({
+                      ...this.announcement(),
+                      leaseDelta: 1,
+                      watches: [...new Set([...this.watchSubscribers].map((s) => s.service))].slice(0, 64),
+                    })}`,
+                  }
+                : {},
+            ),
+          );
         } catch {
           done();
         }
       });
       ws.addEventListener("error", done, { once: true });
-      ws.addEventListener("close", (ev) => {
-        if (ev.code === 4003) {
-          this.handleSelfRevokedLocal();
-        }
-        done();
-      }, { once: true });
+      ws.addEventListener(
+        "close",
+        (ev) => {
+          if (this.eventWs !== ws) {
+            done();
+            return;
+          }
+          this.negotiated = false;
+          this.leaseDelta = false;
+          if (ev.code === 4003) {
+            this.handleSelfRevokedLocal();
+          }
+          done();
+        },
+        { once: true },
+      );
       ws.addEventListener("message", (ev) => {
-        if (this.closed || typeof ev.data !== "string") return;
+        if (this.closed || this.eventWs !== ws || typeof ev.data !== "string") return;
         try {
           const msg = JSON.parse(ev.data) as {
             type?: string;
+            relaySet?: number;
+            leaseDelta?: number;
+            ref?: string;
+            cursor?: number;
+            until?: number;
+            service?: string;
+            mayServe?: boolean;
+            ticket?: Ticket;
             accountId?: string;
             revokedDeviceId?: string;
             membershipEpoch?: number;
           };
-          if (msg.type === "incoming_link" && this.eventWs === ws && this.policy.allowRelay) {
-            const link = msg as Record<string,unknown>;
+          if (msg.type === "attach" && msg.ticket && this.negotiated && this.announcement().allowed) {
+            const t = msg.ticket,
+              p = t.permit,
+              last = p.path.length - 1;
+            const pub = this.published.get(`${p.key.service}|${p.key.offerId}`);
+            if (
+              !pub ||
+              pub.withdrawn ||
+              pub.offer.generation !== p.generation ||
+              pub.offer.revision !== p.revision ||
+              canonicalOfferKey(p.key) !== canonicalOfferKey(pub.offer.key)
+            )
+              return;
+            void this.transit
+              .dial(t, last, last - 1)
+              .then((leg) => {
+                if (
+                  this.eventWs !== ws ||
+                  !this.announcement().allowed ||
+                  p.path[last]?.generation !== this.transit.generation
+                )
+                  leg.close();
+                else this.handleIncomingLeg(leg, "relay", p.path[0], t);
+              })
+              .catch(() => {});
+            return;
+          }
+          if (msg.type === "incoming_link" && this.eventWs === ws && this.policy.allowRelay && !this.policy.suspended) {
+            const link = msg as Record<string, unknown>;
+            const epoch = this.adaptive.epoch;
             const peer = String(link.peerPkHex);
             if (!/^[0-9a-f]{64}$/.test(peer) || this.revokedDevices.has(peer)) return;
-            void this.joinServiceLink(link, peer, false).then(leg => {
-              if (this.eventWs !== ws || !this.policy.allowRelay || this.revokedDevices.has(peer)) leg.close();
-              else this.handleIncomingLeg(leg, "relay", {deviceId:peer, instanceId:String(link.peerInstanceId)});
-            }).catch(() => {});
+            void this.joinServiceLink(link, peer, false)
+              .then((leg) => {
+                if (
+                  this.eventWs !== ws ||
+                  epoch !== this.adaptive.epoch ||
+                  !this.policy.allowRelay ||
+                  this.revokedDevices.has(peer)
+                )
+                  leg.close();
+                else this.handleIncomingLeg(leg, "relay", { deviceId: peer, instanceId: String(link.peerInstanceId) });
+              })
+              .catch(() => {});
             return;
           }
           if (msg.type === "auth_ok") {
+            this.negotiated = msg.relaySet === 1 && !!(this.capabilities & 128n);
+            this.leaseDelta = msg.leaseDelta === 1;
+            this.mayServe = msg.mayServe !== false;
             done();
+            return;
+          }
+          if (
+            msg.type === "lease" &&
+            this.leaseDelta &&
+            typeof msg.ref === "string" &&
+            Number.isSafeInteger(msg.until) &&
+            Number.isSafeInteger(msg.cursor)
+          ) {
+            this.applyRenewal(msg.ref, msg.until!, msg.cursor!);
             return;
           }
           if (msg.type === "revoked" && msg.revokedDeviceId) {
             if (msg.accountId && msg.accountId !== this.accountId) return;
             this.revokedDevices.add(msg.revokedDeviceId);
+            this.transit.invalidate(msg.revokedDeviceId);
             if (typeof msg.membershipEpoch === "number" && msg.membershipEpoch > this.membershipEpoch) {
               this.membershipEpoch = msg.membershipEpoch;
             }
             // Immediately drop revoked device's cached offers
-            for (const [svc, offers] of this.cachedOffersByService.entries()) {
-              this.cachedOffersByService.set(
-                svc,
-                offers.filter((o) => o.key.deviceId !== msg.revokedDeviceId),
-              );
-            }
+            this.removeRevokedOffers(msg.revokedDeviceId);
             // Immediately interrupt all active streams involving the revoked device!
             for (const stream of this.activeStreams.values()) {
               if (stream.peer.deviceId === msg.revokedDeviceId || msg.revokedDeviceId === this.devicePkHex) {
@@ -1564,8 +2042,24 @@ export class TandemNetwork {
               reason: "revoked",
             });
           } else if (msg.type === "directory_changed") {
+            const refreshed = new Set<string>();
             for (const sub of this.watchSubscribers) {
-              this.refreshOffers(sub.service, sub.major).catch(() => {});
+              if (msg.service && msg.service !== sub.service) continue;
+              const id = `${sub.service}:${sub.major}`;
+              if (refreshed.has(id)) continue;
+              if (msg.cursor !== undefined && msg.cursor <= (this.snapshotCursors.get(id) ?? -1)) continue;
+              refreshed.add(id);
+              this.refreshOffers(sub.service, sub.major)
+                .then((items) => {
+                  if (this.closed || this.eventWs !== ws || this.cachedOffersByService.get(id) !== items) return;
+                  const cursor = this.serviceCursors.get(id) ?? 0;
+                  for (const listener of this.watchSubscribers) {
+                    if (listener.service === sub.service && listener.major === sub.major) {
+                      listener.push({ type: "snapshot", snapshotId: `snap-${cursor}`, items, cursor });
+                    }
+                  }
+                })
+                .catch(() => {});
             }
           }
         } catch {
@@ -1885,13 +2379,9 @@ export class TandemNetwork {
         });
       }
       this.revokedDevices.add(params.targetDeviceId);
+      this.transit.invalidate(params.targetDeviceId);
       this.membershipEpoch = Number(out.membership_epoch ?? this.membershipEpoch);
-      for (const [svc, offers] of this.cachedOffersByService.entries()) {
-        this.cachedOffersByService.set(
-          svc,
-          offers.filter((o) => o.key.deviceId !== params.targetDeviceId),
-        );
-      }
+      this.removeRevokedOffers(params.targetDeviceId);
       for (const s of this.activeStreams.values()) {
         if (s.peer.deviceId === params.targetDeviceId) {
           await s.cancel("revoked");
@@ -1955,6 +2445,10 @@ export class TandemNetwork {
       this.activeStreams.clear();
       this.published.clear();
       this.cachedOffersByService.clear();
+      this.leaseIndex.clear();
+      this.pendingRenewals.clear();
+      this.serviceCursors.clear();
+      this.snapshotCursors.clear();
       this.accountId = "";
       this.networkId = "";
       this.appGrant = "";
@@ -2119,6 +2613,7 @@ export class TandemNetwork {
     initialOffer.generation = generation;
     const pubKey = `${service}|${offerId}`;
     const selfNet = this;
+    let renewalCursor = Number(out.cursor ?? 0);
 
     const entry: PublishedService = {
       offer: initialOffer,
@@ -2243,6 +2738,7 @@ export class TandemNetwork {
           throw new TandemError(selfNet.selfRevoked ? "revoked" : "cancelled", "Lease is no longer active");
         }
         const newExpiresAt = Date.now() + newTtlMs;
+        const requested = entry.offer;
         const res = await selfNet.postDir({
           op: "renew",
           requestId: `renew-${offerId}-${Date.now()}-${selfNet.makeNonce().slice(0, 8)}`,
@@ -2253,8 +2749,20 @@ export class TandemNetwork {
           expectedGeneration: generation,
           newExpiresAt,
         });
-        if (!res.ok) throw new TandemError((res.error as OpenErrorCode) ?? "stale_offer", `lease.renew failed: ${String(res.error)}`);
-        entry.offer.expiresAt = newExpiresAt;
+        if (!res.ok)
+          throw new TandemError(
+            (res.error as OpenErrorCode) ?? "stale_offer",
+            `lease.renew failed: ${String(res.error)}`,
+          );
+        if (
+          entry.withdrawn ||
+          entry.offer !== requested ||
+          Number(res.cursor) <= renewalCursor ||
+          res.renewedUntil === 0
+        )
+          return;
+        renewalCursor = Number(res.cursor ?? renewalCursor);
+        entry.offer.expiresAt = Number(res.renewedUntil ?? newExpiresAt);
         scheduleNextRenew();
       },
       async withdraw() {
@@ -2282,15 +2790,94 @@ export class TandemNetwork {
     return lease;
   }
 
+  private removeRevokedOffers(deviceId: string) {
+    for (const [id, offers] of this.cachedOffersByService) {
+      const items = offers.filter((offer) => {
+        if (offer.key.deviceId !== deviceId) return true;
+        const ref = leaseRef(offer.key, offer.generation);
+        this.leaseIndex.delete(ref);
+        this.pendingRenewals.delete(ref);
+        this.relaySets.delete(JSON.stringify(offer.key));
+        return false;
+      });
+      if (items.length === offers.length) continue;
+      this.cachedOffersByService.set(id, items);
+      for (const [index, o] of items.entries()) {
+        const location = this.leaseIndex.get(leaseRef(o.key, o.generation));
+        if (location) location.index = index;
+      }
+      const cursor = this.serviceCursors.get(id) ?? 0;
+      for (const sub of this.watchSubscribers) {
+        if (`${sub.service}:${sub.major}` === id)
+          sub.push({ type: "snapshot", snapshotId: `revoked-${this.membershipEpoch}`, items, cursor });
+      }
+    }
+  }
+
+  private cachedRouteOffer(route: Route) {
+    const location = this.leaseIndex.get(leaseRef(route.offerKey, route.generation));
+    return location && this.cachedOffersByService.get(location.service)?.[location.index];
+  }
+
+  private applyRenewal(ref: string, until: number, cursor: number) {
+    const location = this.leaseIndex.get(ref);
+    if ((location && cursor <= location.cursor) || cursor <= (this.pendingRenewals.get(ref)?.cursor ?? -1)) return;
+    // A renewal can arrive while an earlier fixed-cutpoint snapshot is in flight.
+    // Keep its authoritative value (including shortened TTLs) until the next cut.
+    if (this.pendingRenewals.size >= 2048) this.pendingRenewals.delete(this.pendingRenewals.keys().next().value!);
+    this.pendingRenewals.set(ref, { until, cursor });
+    if (!location) return;
+    const { service } = location,
+      offers = this.cachedOffersByService.get(service);
+    if (!offers) return;
+    const index = location.index;
+    const original = offers[index];
+    if (!original) return;
+    if (this.revokedDevices.has(original.key.deviceId)) return;
+    location.cursor = cursor;
+    if (original.expiresAt === until) return;
+    const offer = { ...original, expiresAt: until };
+    const updated = offers.slice();
+    updated[index] = offer;
+    this.cachedOffersByService.set(service, updated);
+    const previousCursor = this.serviceCursors.get(service) ?? 0;
+    this.serviceCursors.set(service, Math.max(previousCursor, cursor));
+    for (const sub of this.watchSubscribers)
+      if (sub.service === offer.key.service && sub.major === offer.major) {
+        sub.push({
+          type: "changed",
+          key: offer.key,
+          generation: offer.generation,
+          revision: offer.revision,
+          offer,
+          previousCursor,
+          cursor,
+          reason: "renewed",
+        });
+      }
+  }
+
   /** Fetch a fixed-cutpoint paginated snapshot via Blood WatchView (never wipes old view on mid-page disconnect!). */
   async refreshOffers(service: string, major = 1, pageSize = 32): Promise<readonly Offer[]> {
+    const sets: RelaySet[] = [];
+    const epoch = this.adaptive.epoch;
+    const scope = this.self;
+    const pages: Record<string, unknown>[] = [];
+    const snapshotKey = `${service}:${major}`;
     let page = 0;
     let snapshotId = "";
     let lastRes: Record<string, unknown> = {};
     try {
       while (true) {
+        const relaySet = this.negotiated && this.policy.allowRelay && !this.policy.suspended ? 1 : undefined;
         const snap = await this.postDir({
           op: "snapshot",
+          leaseWatch:
+            this.leaseDelta && [...this.watchSubscribers].some((s) => s.service === service && s.major === major)
+              ? 1
+              : undefined,
+          relaySet,
+          relayPathRefs: relaySet,
           networkId: this.networkId,
           appId: this.appId,
           deviceId: this.devicePkHex,
@@ -2302,21 +2889,72 @@ export class TandemNetwork {
           snapshotId,
           page,
         });
+        if (this.closed || this.selfRevoked || !sameScope(scope, this.self))
+          throw new TandemError("cancelled", "Directory scope changed");
         if (!snap.ok) {
-          this.lib.networkOp(this.netHandle, { op: "watch_abort_snapshot", reason: String(snap.error ?? "disconnected") });
-          throw new TandemError((snap.error as OpenErrorCode) ?? "unavailable", `snapshot failed: ${String(snap.error)}`);
+          this.lib.networkOp(this.netHandle, {
+            op: "watch_abort_snapshot",
+            reason: String(snap.error ?? "disconnected"),
+          });
+          throw new TandemError(
+            (snap.error as OpenErrorCode) ?? "unavailable",
+            `snapshot failed: ${String(snap.error)}`,
+          );
         }
+        if (Number(snap.cursor) < (this.snapshotCursors.get(snapshotKey) ?? 0))
+          return this.getCachedOffers(service, major);
+        if (Array.isArray(snap.relayCandidates)) {
+          const entries = snap.relayCandidates;
+          for (let i = 0; i < entries.length; i++) {
+            const entry = entries[i];
+            const ref = entry.pathsFrom;
+            if (ref !== undefined) {
+              if (!Number.isInteger(ref) || ref < 0 || ref >= i || entries[ref].pathsFrom !== undefined)
+                throw new TandemError("protocol_error", "Invalid relay path reference");
+              entry.paths = entries[ref].paths;
+            }
+            if (!Array.isArray(entry.paths)) throw new TandemError("protocol_error", "Missing relay paths");
+            sets.push(entry);
+          }
+        }
+        delete snap.relayCandidates;
         snapshotId = String(snap.snapshotId ?? "");
-        lastRes = this.lib.networkOp(this.netHandle, { op: "watch_apply_snapshot", snapshotPage: snap });
+        pages.push(snap);
         if (!snap.next) break;
         page += 1;
       }
+      // WatchView owns one staging slot. Commit the fixed cut in a single turn
+      // so concurrent services cannot interleave staging pages on the handle.
+      for (const snapshotPage of pages) {
+        lastRes = this.lib.networkOp(this.netHandle, { op: "watch_apply_snapshot", snapshotPage });
+      }
+      if (!lastRes.swapped) throw new TandemError("unavailable", "Directory snapshot incomplete");
     } catch (err) {
-      this.lib.networkOp(this.netHandle, { op: "watch_abort_snapshot", reason: "disconnected" });
+      if (!this.closed) this.lib.networkOp(this.netHandle, { op: "watch_abort_snapshot", reason: "disconnected" });
       throw err;
     }
     const offers = ((lastRes.offers as Offer[]) ?? []).filter((o) => !this.revokedDevices.has(o.key.deviceId));
-    this.cachedOffersByService.set(service, offers);
+    const cursor = Number(lastRes.cursor ?? 0);
+    this.snapshotCursors.set(snapshotKey, cursor);
+    let applied = cursor;
+    for (const o of this.cachedOffersByService.get(snapshotKey) ?? [])
+      this.leaseIndex.delete(leaseRef(o.key, o.generation));
+    for (const [index, offer] of offers.entries()) {
+      const ref = leaseRef(offer.key, offer.generation),
+        renewal = this.pendingRenewals.get(ref);
+      if (renewal && renewal.cursor > cursor) {
+        offer.expiresAt = renewal.until;
+        applied = Math.max(applied, renewal.cursor);
+      } else this.pendingRenewals.delete(ref);
+      this.leaseIndex.set(ref, { service: snapshotKey, index, cursor: Math.max(cursor, renewal?.cursor ?? 0) });
+    }
+    this.serviceCursors.set(snapshotKey, applied);
+    if (epoch === this.adaptive.epoch) {
+      for (const old of this.cachedOffersByService.get(snapshotKey) ?? [])
+        this.relaySets.delete(JSON.stringify(old.key));
+      for (const s of sets) this.relaySets.set(JSON.stringify(s.key), s);
+    }
+    this.cachedOffersByService.set(snapshotKey, offers);
     return offers;
   }
 
@@ -2324,21 +2962,32 @@ export class TandemNetwork {
     try {
       return await this.refreshOffers(service, major);
     } catch {
-      return this.cachedOffersByService.get(service) ?? [];
+      return this.getCachedOffers(service, major);
     }
   }
 
-  getCachedOffers(service: string): readonly Offer[] {
-    return (this.cachedOffersByService.get(service) ?? []).filter((o) => !this.revokedDevices.has(o.key.deviceId));
+  getCachedOffers(service: string, major = 1): readonly Offer[] {
+    return this.cachedOffersByService.get(`${service}:${major}`) ?? [];
   }
 
   watch(service: string, major = 1): Subscription<WatchEvent> {
     const queue: WatchEvent[] = [];
     const waiters: Array<(ev: WatchEvent | null) => void> = [];
     let closed = false;
+    let snapshotCursor = -1;
 
     const push = (ev: WatchEvent) => {
       if (closed) return;
+      // The initial pull and a delayed publish notification can return the
+      // same cut. A revocation, however, is authoritative even at that cut.
+      if (ev.type === "snapshot") {
+        if (ev.snapshotId.startsWith("revoked-")) queue.length = 0;
+        else if (snapshotCursor >= ev.cursor) return;
+        snapshotCursor = ev.cursor;
+      } else if (ev.type === "stale") {
+        snapshotCursor = -1;
+        if (ev.reason === "revoked") queue.length = 0;
+      }
       const w = waiters.shift();
       if (w) w(ev);
       else {
@@ -2347,12 +2996,34 @@ export class TandemNetwork {
       }
     };
 
-    const subEntry = { service, major, push };
+    const close = () => {
+      if (closed) return;
+      closed = true;
+      this.watchSubscribers.delete(subEntry);
+      queue.length = 0;
+      while (waiters.length > 0) waiters.shift()!(null);
+      if (
+        !this.closed &&
+        this.leaseDelta &&
+        this.eventWs?.readyState === WebSocket.OPEN &&
+        ![...this.watchSubscribers].some((s) => s.service === service)
+      ) {
+        try {
+          this.eventWs.send(JSON.stringify({ type: "unwatch", service }));
+        } catch {}
+      }
+    };
+    const subEntry = { service, major, push, close };
     this.watchSubscribers.add(subEntry);
 
     this.refreshOffers(service, major)
       .then((items) => {
-        push({ type: "snapshot", snapshotId: `snap-${Date.now()}`, items, cursor: Date.now() });
+        push({
+          type: "snapshot",
+          snapshotId: `snap-${Date.now()}`,
+          items,
+          cursor: this.serviceCursors.get(`${service}:${major}`) ?? 0,
+        });
       })
       .catch(() => {
         push({ type: "stale", lastCursor: 0, reason: "disconnected" });
@@ -2362,12 +3033,7 @@ export class TandemNetwork {
       poll() {
         return queue.splice(0, queue.length);
       },
-      close: () => {
-        if (closed) return;
-        closed = true;
-        this.watchSubscribers.delete(subEntry);
-        while (waiters.length > 0) waiters.shift()!(null);
-      },
+      close,
       [Symbol.asyncIterator]() {
         return {
           async next(): Promise<IteratorResult<WatchEvent>> {
@@ -2376,6 +3042,10 @@ export class TandemNetwork {
             const ev = await new Promise<WatchEvent | null>((resolve) => waiters.push(resolve));
             if (ev === null) return { value: undefined as unknown as WatchEvent, done: true };
             return { value: ev, done: false };
+          },
+          async return() {
+            close();
+            return { done: true as const, value: undefined };
           },
         };
       },
@@ -2443,14 +3113,48 @@ export class TandemNetwork {
     }
   }
 
-  select(
+  estimate(eligibleOffers: readonly Offer[], intent: RouteIntent = defaultIntent): RouteEstimate[] {
+    const estimates: RouteEstimate[] = [];
+    this.plan(eligibleOffers, { intent }, estimates);
+    return estimates;
+  }
+
+  recordRouteFeedback(route: Route, sample: RouteFeedback) {
+    if (this.closed || !(this.capabilities & 64n) || this.policy.routingMode === "off") return;
+    for (const [k, v] of Object.entries(sample))
+      if (
+        typeof v === "number" &&
+        (!Number.isFinite(v) ||
+          v < 0 ||
+          (k !== "lossRatio" && !Number.isSafeInteger(v)) ||
+          (k === "lossRatio" && v > 1))
+      )
+        throw new TandemError("invalid_arg", "Invalid route feedback");
+    this.adaptive.feedback(route, sample);
+  }
+
+  private plan(
     eligibleOffers: readonly Offer[],
-    options: { preferLocal?: boolean; preferDirect?: boolean; affinity?: string } = {},
+    options: { preferLocal?: boolean; preferDirect?: boolean; affinity?: string; intent?: RouteIntent },
+    estimates?: RouteEstimate[],
   ): Route[] {
     if (this.closed) throw new TandemError("cancelled", "Network is closed");
+    // The TCP host supports reliable screen/control records but cannot satisfy
+    // an explicit low-latency datagram budget. Keep unbudgeted T4 fallback.
+    const intent = options.intent ?? defaultIntent;
+    if (intent.goal === "realtime" && (intent.bitrateBps !== undefined || intent.lossLimitMilli !== undefined))
+      return [];
+    if (
+      !["send", "receive", "duplex"].includes(intent.direction) ||
+      !["directFirst", "interactive", "bulk", "realtime"].includes(intent.goal) ||
+      ![0, 1, 2].includes(intent.maxRelays ?? 2) ||
+      (intent.expectedBytes !== undefined && (!Number.isSafeInteger(intent.expectedBytes) || intent.expectedBytes < 0))
+    )
+      throw new TandemError("invalid_arg", "Invalid route intent");
     const filtered: Offer[] = [];
+    const principal = this.self;
     for (const o of eligibleOffers) {
-      if (this.revokedDevices.has(o.key.deviceId)) continue;
+      if (!sameScope(o.key, principal) || this.revokedDevices.has(o.key.deviceId)) continue;
       const sanitized = this.sanitizeOfferEndpoints(o);
       if (sanitized) filtered.push(sanitized);
     }
@@ -2465,13 +3169,19 @@ export class TandemNetwork {
       allowLan: this.policy.allowLan,
       allowIpv6: this.policy.allowIpv6,
       allowUdp: this.policy.allowUdp,
-      allowRelay: this.policy.allowRelay,
+      allowRelay: this.policy.allowRelay && !this.policy.suspended && options.intent?.maxRelays !== 0,
       nowMs: Date.now(),
     });
-    if (!res.ok) {
-      throw new TandemError((res.error as OpenErrorCode) ?? "unavailable", `No eligible route available`);
-    }
-    const routes = (res.routes as Route[]) ?? [];
+    if (!res.ok) return [];
+    return this.adaptive.plan((res.routes as Route[]) ?? [], this.relaySets, intent, this.policy.routingMode, estimates);
+  }
+
+  select(
+    eligibleOffers: readonly Offer[],
+    options: { preferLocal?: boolean; preferDirect?: boolean; affinity?: string; intent?: RouteIntent } = {},
+  ) {
+    const routes = this.plan(eligibleOffers, options);
+    if (!routes.length) throw new TandemError("unavailable", "No eligible route available");
     if (routes.length > 0) {
       this.recordObserve({
         kind: "selected",
@@ -2494,15 +3204,63 @@ export class TandemNetwork {
         throw new TandemError("transportFailedBeforeDispatch", "Relay unavailable while coordinator is offline");
       }
       if (!this.policy.allowRelay) throw new TandemError("denied", "Relay disabled");
-      const match = await this.postDir({
-        op: "open_link", ...this.self, appGrant: this.appGrant,
-        targetDeviceId: route.offerKey.deviceId, targetInstanceId: route.offerKey.instanceId,
-      }, signal);
-      if (!match.ok) throw new TandemError(match.error === "denied" ? "denied" : "transportFailedBeforeDispatch", "Native link unavailable");
+      const choice = this.adaptive.choice(route);
+      if (this.policy.suspended || (choice && choice.epoch !== this.adaptive.epoch))
+        throw new TandemError("denied", "Stale relay route");
+      const match = await this.postDir(
+        {
+          op: "open_link",
+          ...this.self,
+          appGrant: this.appGrant,
+          ...(choice?.candidate
+            ? {
+                candidate: choice.candidate,
+                key: route.offerKey,
+                generation: route.generation,
+                revision: route.revision,
+                direction: choice.intent.direction,
+                goal: choice.intent.goal,
+              }
+            : {}),
+          targetDeviceId: route.offerKey.deviceId,
+          targetInstanceId: route.offerKey.instanceId,
+        },
+        signal,
+      );
+      if (!match.ok)
+        throw new TandemError(
+          match.error === "denied"
+            ? "denied"
+            : match.error === "stale_offer"
+              ? "stale_offer"
+              : "transportFailedBeforeDispatch",
+          "Native link unavailable",
+          { reason: match.reason },
+        );
+      if (choice?.candidate) {
+        const ticket = match.ticket as Ticket;
+        if (
+          !ticket ||
+          canonicalOfferKey(ticket.permit.key) !== canonicalOfferKey(route.offerKey) ||
+          ticket.permit.generation !== route.generation ||
+          ticket.permit.revision !== route.revision ||
+          ticket.permit.path.length !== choice.candidate.ids.length + 2 ||
+          !choice.candidate.ids.every((id, i) => id === ticket.permit.path[i + 1]?.deviceId)
+        )
+          throw new TandemError("denied", "Unexpected relay permit");
+        return this.transit.dial(ticket, 0, 1, signal);
+      }
       return this.joinServiceLink(match, route.offerKey.deviceId, true, signal);
     }
 
     // Direct TCP (local / lan / ipv6): ordinary app socket, ZERO VPN / ZERO TUN!
+    if (
+      (route.path === "lan" && !this.policy.allowLan) ||
+      (route.path === "ipv6" && !this.policy.allowIpv6) ||
+      (route.path === "local" && !this.policy.allowLocal) ||
+      (route.path === "udp" && !this.policy.allowUdp)
+    )
+      throw new TandemError("denied", "Direct path disabled");
     const addr =
       route.endpoint ||
       (route.path === "local" && route.offerKey.deviceId === this.devicePkHex ? this.localListenAddr : "");
@@ -2549,61 +3307,163 @@ export class TandemNetwork {
         settled = true;
         clearTimeout(timer);
         signal?.removeEventListener("abort", onAbort);
-        if (error) { leg.close(); reject(error); } else resolve(leg);
+        if (error) {
+          leg.close();
+          reject(error);
+        } else resolve(leg);
       };
       const fail = () => finish(new TandemError("transportFailedBeforeDispatch", "TCP connection failed"));
       const onAbort = () => finish(new TandemError("cancelled", "TCP open cancelled"));
       const timer = setTimeout(fail, this.policy.connectTimeoutMs);
-      signal?.addEventListener("abort", onAbort, {once:true});
-      Bun.connect<TcpLegCtx>({ hostname:hp.host, port:hp.port, data:{leg}, socket:{
-        open(s) {
-          if (settled) { s.end(); return; }
-          leg.attach(s);
-          if (!join) finish();
-        },
-        data(_s, chunk) {
-          let data = new Uint8Array(chunk.buffer, chunk.byteOffset, chunk.byteLength);
-          if (!settled && join) {
-            if (received < challenge.length) {
-              if (received + data.length > challenge.length) { fail(); return; }
-              challenge.set(data, received);
-              received += data.length;
-              if (received === challenge.length) {
-                try { leg.send(join(challenge)); } catch { fail(); }
-              }
+      signal?.addEventListener("abort", onAbort, { once: true });
+      Bun.connect<TcpLegCtx>({
+        hostname: hp.host,
+        port: hp.port,
+        data: { leg },
+        socket: {
+          open(s) {
+            if (settled) {
+              s.end();
               return;
             }
-            // link serve's '2' acknowledges a TCP-only TDP2 match.
-            if (data[0] !== 50) { fail(); return; }
-            finish();
-            data = data.subarray(1);
-          }
-          if (data.length) leg.feed(data);
+            leg.attach(s);
+            if (!join) finish();
+          },
+          data(_s, chunk) {
+            let data = new Uint8Array(chunk.buffer, chunk.byteOffset, chunk.byteLength);
+            if (!settled && join) {
+              if (received < challenge.length) {
+                if (received + data.length > challenge.length) {
+                  fail();
+                  return;
+                }
+                challenge.set(data, received);
+                received += data.length;
+                if (received === challenge.length) {
+                  try {
+                    leg.send(join(challenge));
+                  } catch {
+                    fail();
+                  }
+                }
+                return;
+              }
+              // link serve's '2' acknowledges a TCP-only TDP2 match.
+              if (data[0] !== 50) {
+                fail();
+                return;
+              }
+              finish();
+              data = data.subarray(1);
+            }
+            if (data.length) leg.feed(data);
+          },
+          close() {
+            if (!settled) fail();
+            else leg.handleClosed("tcp_closed");
+          },
+          drain() {
+            leg.drain();
+          },
+          error() {
+            if (!settled) fail();
+            else leg.handleClosed("tcp_error");
+          },
+          connectError: fail,
         },
-        close() { if (!settled) fail(); else leg.handleClosed("tcp_closed"); },
-        error() { if (!settled) fail(); else leg.handleClosed("tcp_error"); },
-        connectError:fail,
-      }}).catch(fail);
+      }).catch(fail);
     });
   }
 
-  async open(
+  async open(route: Route, purpose: string, callerGrant: string, signal?: AbortSignal): Promise<TandemStream> {
+    const ac = new AbortController(),
+      abort = () => ac.abort();
+    if (signal?.aborted) abort();
+    signal?.addEventListener("abort", abort, { once: true });
+    this.pendingOpens.add(ac);
+    const openId = `open-${crypto.randomUUID()}`,
+      streamId = `str-${openId}`;
+    const c = this.adaptive.choice(route);
+    const report = (decision: ObserveEvent["decision"], reason: string) => {
+      if (!c || this.policy.routingMode === "off" || !(this.capabilities & 64n)) return;
+      const { routeRef, relayCount, ageMs, confidence, setupMs, rttMs, queueMs, goodputBps } = c.estimate;
+      this.recordObserve({
+        kind: "route_evaluated",
+        streamId,
+        attemptRef: openId,
+        service: route.offerKey.service,
+        path: route.path,
+        routeRef,
+        relayCount,
+        decision,
+        reason,
+        goal: c.intent.goal,
+        candidateCount: c.count,
+        sampleAgeMs: ageMs,
+        confidence,
+        setupMs,
+        rttMs,
+        queueMs,
+        goodputBps,
+      });
+    };
+    try {
+      if (route.routeRef && !c && route.path !== "relay") throw new TandemError("denied", "Unrecognized direct route");
+      if (route.routeRef && (!c || c.epoch !== this.adaptive.epoch)) throw new TandemError("cancelled", "Stale route");
+      report(
+        c?.estimate.reason === "hold_down" ? "retained" : "predicted",
+        c?.estimate.reason ?? "insufficient_samples",
+      );
+      const s = await this.openAttempt(route, purpose, callerGrant, openId, streamId, ac.signal);
+      if (ac.signal.aborted) {
+        await s.close();
+        throw new TandemError("cancelled", "Open invalidated");
+      }
+      report("adopted", c?.estimate.reason ?? "insufficient_samples");
+      return s;
+    } catch (err) {
+      if (ac.signal.aborted) throw new TandemError("cancelled", "Open invalidated");
+      if (err instanceof TandemError && err.code === "transportFailedBeforeDispatch")
+        this.recordRouteFeedback(route, { failed: true });
+      const reason =
+        err instanceof TandemError
+          ? err.code === "denied"
+            ? "policy_denied"
+            : err.code === "stale_offer"
+              ? "stale"
+              : err.details?.reason
+          : undefined;
+      report(
+        "rejected",
+        typeof reason === "string" && ["policy_denied", "no_exit", "over_quota", "stale"].includes(reason)
+          ? reason
+          : "failed",
+      );
+      throw err;
+    } finally {
+      this.pendingOpens.delete(ac);
+      signal?.removeEventListener("abort", abort);
+    }
+  }
+
+  private async openAttempt(
     route: Route,
     purpose: string,
     callerGrant: string,
-    signal?: AbortSignal,
+    openId: string,
+    streamId: string,
+    signal: AbortSignal,
   ): Promise<TandemStream> {
     if (this.closed) throw new TandemError("cancelled", "Network is closed");
     if (signal?.aborted) throw new TandemError("cancelled", "Call cancelled before open");
     if (this.revokedDevices.has(route.offerKey.deviceId) || this.revokedDevices.has(this.devicePkHex)) {
       throw new TandemError("revoked", "Device membership has been revoked");
     }
+    if (!sameScope(route.offerKey, this.self)) throw new TandemError("denied", "Offer outside current scope");
 
     // Enforce T5.3 offlineDirect policy when coordinator is unreachable
     if (this.coordinatorOfflineForTest) {
-      const cached = this.cachedOffersByService
-        .get(route.offerKey.service)
-        ?.find((o) => canonicalOfferKey(o.key) === canonicalOfferKey(route.offerKey));
+      const cached = this.cachedRouteOffer(route);
       const check = this.lib.networkOp(this.netHandle, {
         op: "offline_check",
         onlineOnly: cached?.onlineOnly ?? false,
@@ -2626,13 +3486,15 @@ export class TandemNetwork {
     }
 
     const startMs = Date.now();
-    const openId = `open-${Date.now()}-${Math.random().toString(16).slice(2, 10)}`;
-    const streamId = `str-${openId}`;
     let leg: FramedLeg;
     try {
       leg = await this.dialLeg(route, signal);
+      if (signal.aborted) {
+        leg.close();
+        throw new TandemError("cancelled", "Route changed");
+      }
     } catch (err) {
-      if (err instanceof TandemError && err.code === "transportFailedBeforeDispatch") {
+      if (!signal.aborted && err instanceof TandemError && err.code === "transportFailedBeforeDispatch") {
         this.recordPathObservation(route.offerKey, route.path, route.endpoint, {
           latencyMs: Math.max(1, Date.now() - startMs),
           failureRateMilli: 1000,
@@ -2643,6 +3505,7 @@ export class TandemNetwork {
       throw err;
     }
 
+    const setupMs = Date.now() - startMs;
     const eph = this.lib.cryptoOp({ op: "ephemeral" });
     if (!eph.ok) {
       leg.close();
@@ -2677,6 +3540,7 @@ export class TandemNetwork {
       }),
     );
 
+    const sentAt = Date.now();
     let reply: Record<string, unknown>;
     try {
       reply = await new Promise<Record<string, unknown>>((resolve, reject) => {
@@ -2695,6 +3559,7 @@ export class TandemNetwork {
             clearTimeout(timer);
             signal?.removeEventListener("abort", onAbort);
             try {
+              leg.pauseFrames();
               resolve(JSON.parse(td.decode(frame)) as Record<string, unknown>);
             } catch {
               leg.close();
@@ -2707,10 +3572,17 @@ export class TandemNetwork {
             reject(new TandemError("transportFailedBeforeDispatch", `Closed before ready: ${reason}`));
           },
         );
-        leg.send(hello);
+        if (this.adaptive.choice(route)?.candidate) {
+          const sealed = this.lib.cryptoOp({ op: "seal", pkHex: route.offerKey.deviceId, message: td.decode(hello) });
+          if (!sealed.ok) {
+            onAbort();
+            return;
+          }
+          leg.send(hexToBytes(String(sealed.cipherHex)));
+        } else leg.send(hello);
       });
     } catch (err) {
-      if (err instanceof TandemError && err.code === "transportFailedBeforeDispatch") {
+      if (!signal.aborted && err instanceof TandemError && err.code === "transportFailedBeforeDispatch") {
         this.recordPathObservation(route.offerKey, route.path, route.endpoint, {
           latencyMs: Math.max(1, Date.now() - startMs),
           failureRateMilli: 1000,
@@ -2721,9 +3593,18 @@ export class TandemNetwork {
       throw err;
     }
 
+    if (
+      signal.aborted ||
+      this.closed ||
+      this.revokedDevices.has(route.offerKey.deviceId) ||
+      (route.path === "relay" && !this.announcement().allowed)
+    ) {
+      leg.close();
+      throw new TandemError("cancelled", "Open invalidated");
+    }
     if (!reply.ok) {
       leg.close();
-      const code = (String(reply.code ?? "denied") as OpenErrorCode);
+      const code = String(reply.code ?? "denied") as OpenErrorCode;
       throw new TandemError(code, `Target rejected open: ${String(reply.reason ?? code)}`);
     }
 
@@ -2762,37 +3643,28 @@ export class TandemNetwork {
       instanceId: route.offerKey.instanceId,
     };
 
-    const resolveEndpointForPath = (targetPath: RoutePath): string => {
-      if (targetPath === "relay") return this.profile.directoryUrl;
-      if (targetPath === route.path && route.endpoint) return route.endpoint;
-      const cached = this.cachedOffersByService
-        .get(route.offerKey.service)
-        ?.find((o) => canonicalOfferKey(o.key) === canonical);
-      const sanitized = cached ? this.sanitizeOfferEndpoints(cached) : null;
-      const match = sanitized?.endpoints.find((ep) => ep.path === targetPath);
-      if (match?.address) return match.address;
-      if (targetPath === "local" && route.offerKey.deviceId === this.devicePkHex && this.localListenAddr) {
-        return this.localListenAddr;
+    const rebindFn: Rebind = async (newPath, abort) => {
+      const epoch = this.adaptive.epoch;
+      const cached = this.cachedRouteOffer(route);
+      const candidates = cached ? this.plan([cached], { intent: this.adaptive.choice(route)?.intent }) : [];
+      const rebindRoute = candidates.find((r) => r.path === newPath && r.routeRef !== stream.route.routeRef);
+      if (!rebindRoute || rebindRoute.generation !== route.generation || rebindRoute.revision !== route.revision)
+        throw new TandemError("unavailable", "No valid continuation path");
+      const newOpenId = `rebind-${crypto.randomUUID()}`;
+      const newLeg = await this.dialLeg(rebindRoute, abort);
+      const position = stream.continuation();
+      if (!position || epoch !== this.adaptive.epoch || abort.aborted) {
+        newLeg.close();
+        throw new TandemError("cancelled", "Stream invalidated");
       }
-      throw new TandemError("unavailable", `No valid endpoint available for path '${targetPath}'`);
-    };
-
-    const rebindFn = async (newPath: RoutePath): Promise<FramedLeg> => {
-      const targetEndpoint = resolveEndpointForPath(newPath);
-      const rebindRoute: Route = {
-        ...route,
-        path: newPath,
-        endpoint: targetEndpoint,
-      };
-      const newOpenId = `rebind-${Date.now()}-${Math.random().toString(16).slice(2, 8)}`;
-      const newLeg = await this.dialLeg(rebindRoute);
-      const rSigBody = `Tandem/service-v1/rebind|${newOpenId}|${streamId}|${canonical}`;
+      const rSigBody = `Tandem/service-v1/rebind/2|${newOpenId}|${streamId}|${canonical}|${position.tx}|${position.rx}`;
       const rSig = this.lib.cryptoOp({ op: "sign", skHex: this.deviceSkHex, message: rSigBody });
       const rebindMsg = te.encode(
         JSON.stringify({
           v: 1,
           scope: "service-v1",
           mode: "rebind",
+          position,
           openId: newOpenId,
           streamId,
           offerKey: route.offerKey,
@@ -2805,17 +3677,36 @@ export class TandemNetwork {
         }),
       );
       await new Promise<void>((resolve, reject) => {
+        const cancel = () => {
+          clearTimeout(timer);
+          newLeg.close();
+          reject(new TandemError("cancelled", "Stream cancelled"));
+        };
         const timer = setTimeout(() => {
           newLeg.close();
           reject(new TandemError("unavailable", "Rebind timeout"));
         }, this.policy.connectTimeoutMs);
+        abort.addEventListener("abort", cancel, { once: true });
         newLeg.setHandlers(
           (frame) => {
             clearTimeout(timer);
+            abort.removeEventListener("abort", cancel);
             try {
-              const resp = JSON.parse(td.decode(frame)) as { ok?: boolean; code?: string };
-              if (resp.ok) resolve();
-              else {
+              const resp = JSON.parse(td.decode(frame)) as { ok?: boolean; code?: string; proof?: string };
+              if (
+                resp.ok &&
+                epoch === this.adaptive.epoch &&
+                stream.continuation()?.rx === position.rx &&
+                this.lib.cryptoOp({
+                  op: "verify",
+                  pkHex: route.offerKey.deviceId,
+                  message: `${rSigBody}|ready`,
+                  sigHex: resp.proof,
+                }).valid
+              ) {
+                newLeg.pauseFrames();
+                resolve();
+              } else {
                 newLeg.close();
                 reject(new TandemError((resp.code as OpenErrorCode) ?? "denied", "Route switch rejected"));
               }
@@ -2829,12 +3720,20 @@ export class TandemNetwork {
             reject(new TandemError("unavailable", `Rebind closed: ${r}`));
           },
         );
-        newLeg.send(rebindMsg);
+        if (this.adaptive.choice(rebindRoute)?.candidate) {
+          const sealed = this.lib.cryptoOp({
+            op: "seal",
+            pkHex: route.offerKey.deviceId,
+            message: td.decode(rebindMsg),
+          });
+          if (!sealed.ok) return cancel();
+          newLeg.send(hexToBytes(String(sealed.cipherHex)));
+        } else newLeg.send(rebindMsg);
       });
-      return newLeg;
+      return { leg: newLeg, route: rebindRoute };
     };
 
-    const stream = new TandemStream({
+    const stream: TandemStream = new TandemStream({
       lib: this.lib,
       streamId,
       peer: peerPrincipal,
@@ -2842,8 +3741,20 @@ export class TandemNetwork {
       txKey: hexToBytes(String(kx.txHex)),
       rxKey: hexToBytes(String(kx.rxHex)),
       leg,
-      onObserve: (ev) => this.recordObserve(ev),
-      rebindFn,
+      onObserve: (ev) => {
+        if (ev.kind === "closed" && ev.routeRef === route.routeRef) {
+          if (
+            ev.reason === "closed" &&
+            ev.goodputBps !== undefined &&
+            this.adaptive.choice(route)?.intent.direction !== "send"
+          ) {
+            this.recordRouteFeedback(route, { goodputBps: ev.goodputBps });
+          } else if (ev.reason === "delivery_unknown" || ev.reason === "transportFailedBeforeDispatch")
+            this.recordRouteFeedback(route, { failed: true });
+        }
+        this.recordObserve(ev);
+      },
+      rebindFn: reply.resume === 2 ? rebindFn : undefined,
       onClosed: () => {
         if (this.activeStreams.get(streamId) === stream) {
           this.activeStreams.delete(streamId);
@@ -2851,8 +3762,31 @@ export class TandemNetwork {
       },
     });
     this.activeStreams.set(streamId, stream);
+    this.adaptive.associate(route, stream.route);
 
     const handshakeMs = Math.max(0, Date.now() - startMs);
+    const sample = { setupMs: Math.max(0, setupMs), rttMs: Math.max(1, Date.now() - sentAt), failed: false };
+    this.recordRouteFeedback(route, sample);
+    const chosen = this.adaptive.choice(route);
+    if (chosen && this.policy.routingMode !== "off" && this.capabilities & 64n) {
+      this.recordObserve({
+        kind: "route_evaluated",
+        streamId,
+        attemptRef: openId,
+        service: route.offerKey.service,
+        path: route.path,
+        routeRef: route.routeRef,
+        relayCount: route.relayCount,
+        decision: "validated",
+        reason: chosen.estimate.reason,
+        goal: chosen.intent.goal,
+        candidateCount: chosen.count,
+        sampleAgeMs: 0,
+        confidence: Math.min(1, chosen.estimate.confidence + 1 / 3),
+        setupMs: sample.setupMs,
+        rttMs: sample.rttMs,
+      });
+    }
     this.recordPathObservation(route.offerKey, route.path, route.endpoint, {
       latencyMs: handshakeMs,
       failureRateMilli: 0,
@@ -2994,7 +3928,13 @@ export class TandemNetwork {
     });
   }
 
-  private handleIncomingLeg(leg: FramedLeg, incomingPath: RoutePath, expected?: {deviceId: string; instanceId: string}): void {
+  private handleIncomingLeg(
+    leg: FramedLeg,
+    incomingPath: RoutePath,
+    expected?: { deviceId: string; instanceId: string },
+    ticket?: Ticket,
+  ): void {
+    const epoch = this.adaptive.epoch;
     leg.setHandlers(
       (firstFrame) => {
         if (this.closed) {
@@ -3016,9 +3956,31 @@ export class TandemNetwork {
           ephPkHex?: string;
           sigHex?: string;
           browserMode?: boolean;
+          position?: { tx: string; rx: string };
         };
         try {
-          msg = JSON.parse(td.decode(firstFrame));
+          if (ticket) {
+            if (epoch !== this.adaptive.epoch || ticket.permit.expiry <= Date.now() || !this.announcement().allowed)
+              return leg.close();
+            const opened = this.lib.cryptoOp({
+              op: "unseal",
+              skHex: this.deviceSkHex,
+              cipherHex: bytesToHex(firstFrame),
+            });
+            if (!opened.ok) return leg.close();
+            msg = JSON.parse(String(opened.plaintext));
+            if (
+              !msg.offerKey ||
+              canonicalOfferKey(msg.offerKey) !== canonicalOfferKey(ticket.permit.key) ||
+              msg.generation !== ticket.permit.generation ||
+              msg.revision !== ticket.permit.revision
+            )
+              return leg.close();
+          } else {
+            const parsed = JSON.parse(td.decode(firstFrame));
+            if (parsed?.scope === "relaySet/1" && incomingPath !== "relay") return this.transit.accept(leg, parsed);
+            msg = parsed;
+          }
         } catch {
           leg.close();
           return;
@@ -3107,11 +4069,34 @@ export class TandemNetwork {
           ) {
             return rejectOpen("denied", "stream_not_found");
           }
-          const rSigBody = `Tandem/service-v1/rebind|${msg.openId}|${msg.streamId}|${canonical}`;
-          const v = this.lib.cryptoOp({ op: "verify", pkHex: msg.caller.deviceId, message: rSigBody, sigHex: msg.sigHex ?? "" });
+          const position = existing.continuation();
+          const service = this.published.get(`${msg.offerKey.service}|${msg.offerKey.offerId}`);
+          if (
+            !service ||
+            service.withdrawn ||
+            service.offer.expiresAt <= nowMs ||
+            service.offer.generation !== msg.generation ||
+            service.offer.revision !== msg.revision ||
+            !position ||
+            position.rx !== msg.position?.tx ||
+            position.tx !== msg.position?.rx
+          )
+            return rejectOpen("denied", "unconfirmed_position");
+          const rSigBody = `Tandem/service-v1/rebind/2|${msg.openId}|${msg.streamId}|${canonical}|${position.rx}|${position.tx}`;
+          const v = this.lib.cryptoOp({
+            op: "verify",
+            pkHex: msg.caller.deviceId,
+            message: rSigBody,
+            sigHex: msg.sigHex ?? "",
+          });
           if (!v.ok || !v.valid) return rejectOpen("denied", "invalid_rebind_sig");
-          leg.send(te.encode(JSON.stringify({ ok: true, streamId: msg.streamId })));
-          existing.attachNewLeg(leg, incomingPath);
+          const proof = this.signAuthMessage(`${rSigBody}|ready`);
+          leg.send(te.encode(JSON.stringify({ ok: true, streamId: msg.streamId, proof })));
+          existing.attachNewLeg(leg, incomingPath, {
+            ...existing.route,
+            path: incomingPath,
+            relayCount: ticket ? ((ticket.permit.path.length - 2) as 1 | 2) : incomingPath === "relay" ? 1 : 0,
+          });
           return;
         }
 
@@ -3150,9 +4135,21 @@ export class TandemNetwork {
         }
         if (
           this.policy.authorizeOpen &&
-          !this.policy.authorizeOpen({ principal: msg.caller, service: msg.offerKey.service, purpose: msg.purpose ?? "" })
+          !this.policy.authorizeOpen({
+            principal: msg.caller,
+            service: msg.offerKey.service,
+            purpose: msg.purpose ?? "",
+          })
         ) {
           return rejectOpen("denied", "local_policy_rejected");
+        }
+        if (
+          this.closed ||
+          !this.isAuthenticatedActive() ||
+          this.revokedDevices.has(msg.caller.deviceId) ||
+          (incomingPath === "relay" && (epoch !== this.adaptive.epoch || !this.announcement().allowed))
+        ) {
+          return rejectOpen("denied", "policy_changed");
         }
 
         // Derive X25519 session keys & sign `ready`
@@ -3178,6 +4175,7 @@ export class TandemNetwork {
           generation: pub.offer.generation,
           revision: pub.offer.revision,
           path: incomingPath,
+          relayCount: ticket ? ((ticket.permit.path.length - 2) as 1 | 2) : incomingPath === "relay" ? 1 : 0,
           endpoint: "",
           observedAt: Date.now(),
           expiresAt: pub.offer.expiresAt,
@@ -3196,6 +4194,7 @@ export class TandemNetwork {
           rxKey: hexToBytes(String(kx.rxHex)),
           leg,
           onObserve: (ev) => this.recordObserve(ev),
+          onClosed: () => this.activeStreams.delete(msg.streamId!),
         });
         this.activeStreams.set(msg.streamId, stream);
 
@@ -3205,6 +4204,7 @@ export class TandemNetwork {
             JSON.stringify({
               ok: true,
               openId: msg.openId,
+              resume: 2,
               streamId: msg.streamId,
               instanceId: this.profile.instanceId,
               generation: pub.offer.generation,
@@ -3221,40 +4221,41 @@ export class TandemNetwork {
             purpose: msg.purpose ?? "",
             openId: msg.openId,
           }),
-        )
-          .catch(() => stream.cancel("handler_error"))
-          .finally(() => {
-            this.activeStreams.delete(msg.streamId);
-          });
+        ).catch(() => stream.cancel("handler_error"));
       },
       () => {},
     );
   }
 
+  private readonly observers = new Set<(ev?: ObserveEvent) => void>();
+  private readonly diagnosticQueue: ObserveEvent[] = [];
+  private sequence = 0;
   private recordObserve(ev: Partial<ObserveEvent>): void {
     if (this.closed) return;
     try {
-      this.lib.networkOp(this.netHandle, {
-        op: "observe_push",
-        event: {
-          seq: 0,
-          kind: ev.kind ?? "selected",
-          streamId: ev.streamId ?? "",
-          service: ev.service ?? "",
-          nodeAlias: ev.nodeAlias ?? "",
-          reason: ev.reason ?? "",
-          handshakeMs: ev.handshakeMs ?? 0,
-          path: ev.path ?? "",
-          oldPath: ev.oldPath ?? "",
-          appBytesTx: ev.appBytesTx ?? 0,
-          appBytesRx: ev.appBytesRx ?? 0,
-          wireBytesTx: ev.wireBytesTx ?? 0,
-          wireBytesRx: ev.wireBytesRx ?? 0,
-          retransmits: ev.retransmits ?? 0,
-          queueDepth: ev.queueDepth ?? 0,
-          atMs: Date.now(),
-        },
-      });
+      const event: ObserveEvent = {
+        ...ev,
+        seq: ++this.sequence,
+        kind: ev.kind ?? "selected",
+        streamId: diagnosticText(ev.streamId),
+        service: diagnosticText(ev.service),
+        nodeAlias: ev.nodeAlias ? this.adaptive.nodeAlias(ev.nodeAlias) : "",
+        reason: diagnosticText(ev.reason),
+        handshakeMs: ev.handshakeMs ?? 0,
+        path: ev.path ?? "",
+        oldPath: ev.oldPath ?? "",
+        appBytesTx: ev.appBytesTx ?? 0,
+        appBytesRx: ev.appBytesRx ?? 0,
+        wireBytesTx: ev.wireBytesTx ?? 0,
+        wireBytesRx: ev.wireBytesRx ?? 0,
+        retransmits: ev.retransmits ?? 0,
+        queueDepth: ev.queueDepth ?? 0,
+        atMs: Date.now(),
+      };
+      // The Bun host produces the event here. Keep one sanitized view for both
+      // pull and push without a JSON/FFI round trip per observation.
+      enqueueDiagnostic(this.diagnosticQueue, event);
+      for (const push of this.observers) push(event);
     } catch {
       // ignore if shutting down
     }
@@ -3262,29 +4263,40 @@ export class TandemNetwork {
 
   drainObserveEvents(maxCount = 64): ObserveEvent[] {
     if (this.closed) return [];
-    const res = this.lib.networkOp(this.netHandle, { op: "observe_drain", maxCount });
-    return (res.events as ObserveEvent[]) ?? [];
+    return this.diagnosticQueue.splice(0, maxCount || this.diagnosticQueue.length);
   }
 
   observe(): Subscription<ObserveEvent> {
     let closed = false;
-    const selfNet = this;
+    const queue: ObserveEvent[] = [];
+    const waiting: Array<(value: IteratorResult<ObserveEvent>) => void> = [];
+    const close = () => {
+      closed = true;
+      this.observers.delete(push);
+      queue.length = 0;
+      for (const resolve of waiting.splice(0)) resolve({ done: true, value: undefined });
+    };
+    const push = (ev?: ObserveEvent) => {
+      if (!ev) return close();
+      const waiter = waiting.shift();
+      if (waiter) return waiter({ value: { ...ev }, done: false });
+      enqueueDiagnostic(queue, { ...ev });
+    };
+    if (!this.closed) this.observers.add(push);
+    else closed = true;
     return {
-      poll() {
-        return closed ? [] : selfNet.drainObserveEvents(64);
-      },
-      close() {
-        closed = true;
-      },
+      poll: () => queue.splice(0, 64),
+      close,
       [Symbol.asyncIterator]() {
         return {
           async next(): Promise<IteratorResult<ObserveEvent>> {
-            while (!closed && !selfNet.closed) {
-              const evs = selfNet.drainObserveEvents(1);
-              if (evs.length > 0) return { value: evs[0]!, done: false };
-              await Bun.sleep(20);
-            }
-            return { value: undefined as unknown as ObserveEvent, done: true };
+            if (closed) return { done: true, value: undefined };
+            if (queue.length) return { done: false, value: queue.shift()! };
+            return new Promise((resolve) => waiting.push(resolve));
+          },
+          async return() {
+            close();
+            return { done: true as const, value: undefined };
           },
         };
       },
@@ -3295,6 +4307,9 @@ export class TandemNetwork {
   async close(): Promise<void> {
     if (this.closed) return;
     this.closed = true;
+    for (const push of this.observers) push();
+    this.diagnosticQueue.length = 0;
+    this.invalidateRoutes();
     this.stopTimers();
     this.stopAllLeaseRenewTimers();
     for (const s of this.activeStreams.values()) {
@@ -3302,7 +4317,7 @@ export class TandemNetwork {
     }
     this.activeStreams.clear();
     this.published.clear();
-    this.watchSubscribers.clear();
+    for (const sub of this.watchSubscribers) sub.close();
     this.stopDirectListeners();
     this.closeRealtimeConnections();
     this.lib.networkClose(this.netHandle);

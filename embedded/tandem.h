@@ -19,7 +19,7 @@ extern "C" {
 
 /* ABI versioning */
 #define TANDEM_ABI_MAJOR 1u
-#define TANDEM_ABI_MINOR 0u
+#define TANDEM_ABI_MINOR 1u
 
 /* Capability bitmask returned by tandem_capabilities() */
 #define TANDEM_CAP_ACCOUNT         (1ULL << 0)
@@ -28,7 +28,11 @@ extern "C" {
 #define TANDEM_CAP_OBSERVE         (1ULL << 3)
 #define TANDEM_CAP_MEDIA           (1ULL << 4)
 #define TANDEM_CAP_OFFLINE_DIRECT  (1ULL << 5)
-#define TANDEM_CAP_ALL             (0x3FULL)
+#define TANDEM_CAP_BASE            (0x3FULL)
+#define TANDEM_CAP_ADAPTIVE_ROUTING (1ULL << 6)
+#define TANDEM_CAP_RELAY_SET       (1ULL << 7)
+#define TANDEM_CAP_RELAY_CHAIN     (1ULL << 8)
+#define TANDEM_CAP_ALL             (0x1FFULL)
 
 /* Fixed-width status codes (int32_t) */
 #define TANDEM_OK                                0
@@ -115,6 +119,10 @@ extern int32_t tandem_directory_open(
     tandem_handle_t *out_handle
 );
 
+/* ABI 1.1 directory/network JSON operations: on BUFFER_TOO_SMALL, supply
+ * out_needed bytes and repeat the identical request before any other op on
+ * this handle. The continuation copies the original result without applying
+ * a mutation twice. Serialize this pair when sharing a handle across threads. */
 extern int32_t tandem_directory_op(
     tandem_handle_t handle,
     const uint8_t *req_ptr,

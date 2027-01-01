@@ -106,10 +106,12 @@ async function main(): Promise<void> {
 
   const { TandemDirectoryServer } = await import(serverModulePath);
   const server = await TandemDirectoryServer.start({
+    allowDeviceRelays: process.env.TANDEM_ALLOW_DEVICE_RELAYS !== 'false',
+    relayOperators: JSON.parse(process.env.TANDEM_RELAY_OPERATORS || '{}'),
     allowSelfRegistration: process.env.TANDEM_ALLOW_SELF_REGISTRATION === "true",
     host: internalHost,
     port: internalPort,
-    link: { binary: join(sdkRoot, 'build', 'tandem-link'), bind: internalHost, port: 8082, publicPort },
+    link: process.env.TANDEM_LEGACY_LINK === 'false' ? false : { binary: join(sdkRoot, 'build', 'tandem-link'), bind: internalHost, port: 8082, publicPort },
     dataDir,
     nativeLibPath,
   });

@@ -5,15 +5,15 @@
 ## 嵌入式网络 SDK（`tandem.network/1`）
 
 - 原生制品构建：`bash sdk/build.sh` 产出 `build/libtandem_sdk.{dylib,so,dll}`、`build/tandem.h` 与 `build/tandem-sdk-manifest.json`，使用 `--rt-prefix tandem_rt` 隔离 Blood 运行时符号（可与 `libfolio` 同进程共存），并校验不含任何 `td_tun_*` / `PacketTunnel` / `VpnService` 符号。
-- 能力位：`account | services | stream | observe | media | offlineDirect`（`0x3f`），ABI 主版本 `1.0`。
+- 0.9.0 使用 ABI 1.1。原能力 `0x3f` 保留，新增 `adaptiveRouting | relaySet | relayChain`，完整掩码 `0x1ff`。调用前读取实际能力，网络协议按双方交集启用。见 [Tandem 002](specs/002-adaptive-routing.md#七090-宿主接入契约)。
 - 验证入口：
   - Blood 核心与 CLI（含 `service-v1`）：`blood test --release embedded cli i18n routes web transport`
-  - Bun 绑定、目录/中继服务与 Yuri 适配：`bun test sdk/network.test.ts`
+  - Bun 绑定、目录与中继、时序和适配测试使用 `TANDEM_LINK_BIN="$PWD/build/tandem-link" bun test --reporter=junit --reporter-outfile=build/tr-tests.xml ./sdk/*.test.ts`，随后执行 `python3 scripts/check-routing-tests.py build/tr-tests.xml`。`scripts/test.sh` 在构建后使用同源的 `build/tandem`。
   - C11 与多 Blood 库共存（TN08）：`FOLIO_LIB_PATH=/path/to/libfolio.dylib bash bindings/c/build-c.sh`
   - Swift / Rust 绑定：`swiftc` 编译执行 `bindings/swift/Tests/standalone_test.swift`，`cargo test --manifest-path bindings/rust/Cargo.toml`
   - 兼容矩阵：嵌入式 SDK 与旧版 `host-v1` / `screen-v1` CLI 共用同一协调协议栈；`service-v1` 永不降级为 `host-v1` 或 SOCKS，旧版 CLI 与 `relay/access.py` 保持完全兼容。
 
-产品源码使用 Blood 0.0.26。根 workspace 中的 `cli/` 和 `desktop/` 共用 `routes/` 的服务地址校验和路径重写。`lab/` 有独立的 workspace。Linux 只构建命令行、账号服务与实验程序。macOS 和 Linux 执行 `sh scripts/test.sh`，Windows x64 执行 `pwsh -File scripts/windows.ps1 -VcpkgRoot C:\vcpkg`。构建产物位于 `build/`。
+产品源码使用 `workspace.blood` 指定的 Blood 0.0.28。根 workspace 中的 `cli/` 和 `desktop/` 共用 `routes/` 的服务地址校验和路径重写。`lab/` 有独立的 workspace。Linux 只构建命令行、账号服务与实验程序。macOS 和 Linux 执行 `sh scripts/test.sh`，Windows x64 执行 `pwsh -File scripts/windows.ps1 -VcpkgRoot C:\vcpkg`。构建产物位于 `build/`。
 
 ## 组件接口
 

@@ -1,5 +1,60 @@
 namespace tandem_sdk
 
+// Costs are milliseconds. A negative cost means an unusable or unmeasured path.
+@derive(std.Json)
+pub struct RouteSample {
+    pub setupMs: i64 = 0
+    pub rttMs: i64 = -1
+    pub queueMs: i64 = 0
+    pub goodputBps: i64 = 0
+    pub frameAgeMs: i64 = -1
+    pub jitterMs: i64 = -1
+    pub lossMilli: i64 = -1
+    pub media: bool = false
+    pub failed: bool = false
+}
+
+@derive(std.Json)
+pub struct RankDecision {
+    pub ok: bool = true
+    pub promote: bool = false
+    pub streak: u64 = 0
+    pub reason: str = "insufficient_samples"
+    pub costMs: i64 = -1
+}
+
+pub fn route_cost(s: RouteSample, goal: str, bytes: i64, bitrate: i64, loss_limit: i64) -> i64 {
+    if s.failed || s.setupMs < 0 || s.setupMs > 86400000 || s.queueMs < 0 || s.queueMs > 86400000 { return -1 }
+    if goal == "realtime" {
+        if !s.media || s.goodputBps < bitrate || s.lossMilli < 0 || s.lossMilli > loss_limit || s.frameAgeMs < 0 || s.frameAgeMs > 86400000 || s.jitterMs < 0 || s.jitterMs > 86400000 { return -1 }
+        return s.frameAgeMs + s.jitterMs
+    }
+    if s.rttMs < 0 || s.rttMs > 86400000 { return -1 }
+    if goal == "interactive" { return s.setupMs + s.rttMs }
+    if goal != "bulk" || s.goodputBps <= 0 || bytes < 0 || bytes > 100000000000000 { return -1 }
+    s.setupMs + s.rttMs + s.queueMs + bytes * 8000 / s.goodputBps
+}
+
+pub fn rank_window(current: RouteSample, candidate: RouteSample, goal: str, bytes: i64, streak: u64, elapsed: i64, bitrate: i64, loss_limit: i64) -> RankDecision {
+    let a = route_cost(current, goal, bytes, bitrate, loss_limit)
+    let b = route_cost(candidate, goal, bytes, bitrate, loss_limit)
+    if current.failed && !candidate.failed { return RankDecision { promote: true, costMs: b, reason: "failed" } }
+    if a < 0 || b < 0 { return RankDecision { costMs: b } }
+    if b >= a || b * 5 > a * 4 { return RankDecision { costMs: b, reason: "hold_down" } }
+    let n = if streak >= 2 { 3u64 } else { streak + 1 }
+    let promote = n == 3 && elapsed >= 30000
+    RankDecision { promote, streak: n, costMs: b, reason: if promote { "lower_cost" } else { "hold_down" } }
+}
+
+pub fn valid_relay_path(path: Vec<str>, cursor: u64, device: str, predecessor: str, successor: str) -> bool {
+    if path.len() < 3 || path.len() > 4 || cursor == 0 || cursor >= path.len() - 1 { return false }
+    for i in 0..path.len() {
+        if path[i].is_empty() { return false }
+        for j in 0..i { if path[i] == path[j] { return false } }
+    }
+    path[cursor] == device && path[cursor - 1] == predecessor && path[cursor + 1] == successor
+}
+
 // T4 · Instance Selection, Stream Phase Machine, T5 OfflineDirect & Multi-Lane Scheduler
 
 @derive(std.Json)

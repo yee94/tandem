@@ -1,5 +1,20 @@
 # 自己部署 Tandem Relay 账号服务器
 
+## 嵌入式应用的多中继
+
+`tandem.network/1` 的服务目录与下文独立客户端的账号服务器分别部署。嵌入式应用使用 [directory-host](directory-host/README.md) 和同一版本的 SDK。升级到 0.9.0 时保留签发身份、数据库和设备密钥。用可信来源核对 Linux 归档的 SHA-256，将摘要填入 `TANDEM_SDK_SHA256`。旧版固定摘要仅供旧包使用。
+
+普通设备加入已授权的应用网络后，复用已有应用监听和认证事件通道。转发资格只在设备可接入时生效。调用端和目标端可关闭直接监听，按需出站接入中继。`allowRelay:false` 同时停止使用和提供中继，`serveRelay:false` 只停止代转。挂起时调用 `updatePolicy({suspended:true})`，恢复时传 `false`。不需要系统网络权限。
+
+需要独立运行入口和出口时，在两个中继主机上分别解压 SDK。为每台设置独立的 `TANDEM_INSTANCE_ID`、私有持久目录 `TANDEM_STATE_DIR` 和可达的应用 TCP 端口 `TANDEM_SERVICE_PORT`。用现有网络资料配置 `TANDEM_DIRECTORY_URL`（HTTPS）、`TANDEM_ISSUER_ID`、`TANDEM_ACCOUNT_ID`、`TANDEM_NETWORK_ID`、`TANDEM_APP_ID`。可用 `TANDEM_LISTEN_HOST` 指定应用已有的服务地址。不要复制其他设备的身份目录。
+
+1. 在解压目录执行 `bun sdk/relay-host.ts enroll`。在已授权设备上核对请求并完成审批，不需要把签发密钥交给中继。
+2. 执行 `bun sdk/relay-host.ts serve`。若服务经已有端口映射对外提供，在目录的 `TANDEM_RELAY_OPERATORS` 中设置 JSON 对象，键为获批的设备公钥，值为可达的 `IPv4:端口` 或 `[IPv6]:端口`。只允许登记的运营中继时，设置 `TANDEM_ALLOW_DEVICE_RELAYS=false` 并重建目录容器。
+3. 新旧设备并存时保留兼容服务 `TANDEM_LEGACY_LINK=true`。仅验证设备路径时可设为 `false`。程序化部署通过 `allowRelayEdge(from,to)` 限制有向边。默认从两端可达的共同中继开始，双中继需要全路径协商成功。
+4. `SIGTERM` 先停止本地代转，再撤回资格。删除或撤权立即中断相关流。避免把转发主机作为业务服务或数据副本发布。
+
+在仓库内运行 `bun benchmarks/operators.ts pool` 和 `bun benchmarks/operators.ts chain` 可用临时账号验证两个独立进程、停机重选与双跳传输。两组均关闭目录自带中继。
+
 用户在可信电脑上生成登录信息，管理员登记账号公钥。首台设备直接加入。其他新设备粘贴同一行登录信息后，由任一已授权设备核对指纹并允许。协调服务支持加密中继。
 
 **已有账号？** 在桌面端粘贴完整的 `HTTPS地址 服务器公钥 账号名 账号密钥`，核对服务器和账号后登录。设备页每 15 秒自动发现同账号设备，也可以立即刷新。登录信息含账号密钥，只通过加密渠道交付并保存在密码管理器里。设置页只复制公开的服务器信息，不能用它添加设备。

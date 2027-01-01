@@ -1,6 +1,6 @@
 # 自托管 Tandem 账号目录与加密中继
 
-本服务为使用 `tandem.network/1` 的应用提供账号注册、设备审批、服务发现与加密中继。Docker 构建会在解压前检查 [SDK 0.8.0](https://github.com/yee94/tandem/releases/tag/sdk/v0.8.0) 的归档摘要。每个实例使用独立的签发身份，升级时应保留 `directory_state` 卷。部署前请确认服务的开放注册范围和流量预算。
+本服务为使用 `tandem.network/1` 的应用提供账号注册、设备审批、服务发现与加密中继。Docker 构建会在解压前核验归档摘要。每个实例使用独立的签发身份，升级时应保留 `directory_state` 卷。部署前请确认服务的开放注册范围和流量预算。独立运营中继的登记与退役见[多中继部署](../SELF_HOSTING.md#嵌入式应用的多中继)。
 
 原生 SDK 从受信目录获取同一主机的 TCP 端口和中继公钥。部署时须同时转发 HTTPS 和 `TANDEM_LINK_PUBLIC_PORT`（默认 `8082/tcp`），TCP 入口按字节透传。`/v1/events` 传递设备通知。受限浏览器的 `/v1/relay/service-v1` WebSocket 只转换消息边界，配对和转发由同一 `tandem-link` 进程完成。客户端无须安装守护进程。
 
@@ -48,17 +48,18 @@
 
 自助开户默认关闭。仅当 `TANDEM_ALLOW_SELF_REGISTRATION=true` 时，远程客户端才能创建账号。关闭后，已有账号仍可申请加入新设备并审批。嵌入式宿主可通过受信任的进程内 `handleOp` 开户，请勿将它直接暴露给远程调用方。
 
-请保留完整仓库目录并在 `directory-host/` 下执行以下命令。镜像使用校验过的 0.8.0 SDK 内的 `sdk/server.ts` 和原生库。已有部署需要重新构建并重建目录容器，单独重启旧镜像不会启用新策略。
+请保留完整仓库目录并在 `directory-host/` 下执行以下命令。镜像使用校验过的 SDK 内的 `sdk/server.ts` 和原生库。升级到 0.9.0 需要重新构建并重建目录容器。原有 0.8.0 部署可继续使用镜像中固定的旧版摘要。
 
-1. 从 GitHub Release `sdk/v0.8.0` 下载目标架构正式包与 `.sha256` 到本目录并校验：
+1. 发布后下载 `sdk/v0.9.0` 对应架构的归档与 `.sha256`，同已核验的发布清单比对。
    ```bash
-   curl -fsSLO https://github.com/yee94/tandem/releases/download/sdk/v0.8.0/Tandem-SDK-linux-x86_64.tar.gz
-   curl -fsSLO https://github.com/yee94/tandem/releases/download/sdk/v0.8.0/Tandem-SDK-linux-x86_64.tar.gz.sha256
+   curl -fsSLO https://github.com/yee94/tandem/releases/download/sdk/v0.9.0/Tandem-SDK-linux-x86_64.tar.gz
+   curl -fsSLO https://github.com/yee94/tandem/releases/download/sdk/v0.9.0/Tandem-SDK-linux-x86_64.tar.gz.sha256
    sha256sum -c Tandem-SDK-linux-x86_64.tar.gz.sha256
    ```
 2. 准备配置文件与 TLS 证书：
    ```bash
    cp .env.example .env
+   # 将核验过的 64 位十六进制摘要填入 TANDEM_SDK_SHA256。
    # 编辑 .env：填写公开 https:// 与 wss:// 地址、TANDEM_TRUSTED_PROXY_CIDR、TANDEM_SDK_ARCHIVE
    # 将 TLS 证书与私钥放置于 ${TANDEM_TLS_DIR}/tls.crt 与 ${TANDEM_TLS_DIR}/tls.key（权限需允许 uid=101 只读）
    ```

@@ -1,5 +1,31 @@
 namespace tandem_sdk
 
+test "TR06: event windows, cooldown boundaries, directional cost and failure bypass" {
+    let direct = RouteSample { rttMs: 100, goodputBps: 100000000 }
+    let relay = RouteSample { rttMs: 80, goodputBps: 1000000 }
+    for elapsed in [29999i64, 30000i64, 30001i64] {
+        for rtt in [81i64, 80i64, 79i64] {
+            let sample = RouteSample { rttMs: rtt }
+            for n in 0..3 {
+                let d = rank_window(direct, sample, "interactive", 0, n, elapsed, 0, 1000)
+                assert d.promote == (rtt <= 80 && elapsed >= 30000 && n == 2)
+                if rtt > 80 { assert d.streak == 0 }
+            }
+        }
+    }
+    assert !rank_window(direct, relay, "bulk", 1000000, 2, 30000, 0, 1000).promote
+    assert rank_window(relay, direct, "bulk", 1000000, 2, 30000, 0, 1000).promote
+    assert rank_window(RouteSample { failed: true }, relay, "interactive", 0, 0, 0, 0, 1000).promote
+    assert route_cost(relay, "realtime", 0, 0, 1000) == -1
+}
+
+test "TR04: both relay positions require exact distinct neighbors" {
+    assert valid_relay_path(["a", "r1", "r2", "b"], 2, "r2", "r1", "b")
+    assert !valid_relay_path(["a", "r1", "r2", "b"], 2, "r2", "a", "b")
+    assert !valid_relay_path(["a", "r1", "r1", "b"], 1, "r1", "a", "r1")
+    assert !valid_relay_path(["a", "r1", "r2", "r3", "b"], 1, "r1", "a", "r2")
+}
+
 test "T4/TN03: select orders local > lan > ipv6 > udp > relay, honors eligibleOffers and network invalidation" {
     let r = RouterState.new()
     // Empty eligible offers -> unavailable

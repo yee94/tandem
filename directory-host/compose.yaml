@@ -7,6 +7,7 @@ services:
       dockerfile: directory-host/Dockerfile
       args:
         SDK_ARCHIVE: ${TANDEM_SDK_ARCHIVE:-Tandem-SDK-linux-x86_64.tar.gz}
+        SDK_SHA256: ${TANDEM_SDK_SHA256:-}
     user: "1000:1000"
     read_only: true
     cap_drop:
@@ -17,6 +18,9 @@ services:
       - /tmp:rw,noexec,nosuid,size=64m
     environment:
       TANDEM_ALLOW_SELF_REGISTRATION: ${TANDEM_ALLOW_SELF_REGISTRATION:-false}
+      TANDEM_ALLOW_DEVICE_RELAYS: ${TANDEM_ALLOW_DEVICE_RELAYS:-true}
+      TANDEM_RELAY_OPERATORS: ${TANDEM_RELAY_OPERATORS:-}
+      TANDEM_LEGACY_LINK: ${TANDEM_LEGACY_LINK:-true}
       TANDEM_PUBLIC_DIRECTORY_URL: ${TANDEM_PUBLIC_DIRECTORY_URL:?TANDEM_PUBLIC_DIRECTORY_URL must be set to https://...}
       TANDEM_PUBLIC_RELAY_URL: ${TANDEM_PUBLIC_RELAY_URL:-}
       TANDEM_INTERNAL_HOST: ${TANDEM_INTERNAL_HOST:-0.0.0.0}

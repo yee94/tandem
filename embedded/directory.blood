@@ -27,6 +27,7 @@ pub struct DirectoryEvent {
 
 @derive(std.Json)
 pub struct PublishOut {
+    pub renewedUntil: i64 = 0
     pub ok: bool = false
     pub error: str = ""
     pub generation: u64 = 0
@@ -316,7 +317,7 @@ pub fn DirectoryState.renew(
     push_applied_request(mut d.applied_requests, request_id.clone())
     let stored = d.entries[idx].offer.clone()
     let cur = d.append_event("changed", stored.key.clone(), stored.generation, stored.revision.clone(), true, stored, "renewed")
-    PublishOut { ok: true, error: "", generation: d.entries[idx].lastGeneration, cursor: cur }
+    PublishOut { ok: true, error: "", generation: d.entries[idx].lastGeneration, cursor: cur, renewedUntil: new_expires_at }
 }
 
 pub fn DirectoryState.withdraw(

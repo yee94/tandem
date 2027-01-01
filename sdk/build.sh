@@ -129,8 +129,9 @@ if [ -n "$TARGET" ]; then ARGS+=(--target "$TARGET"); fi
 
 TMP_HEADER=""
 if [ "$CHECK_HEADER" -eq 1 ]; then
-  TMP_HEADER="$(mktemp "${TMPDIR:-/tmp}/tandem_check_header.XXXXXX.h")"
-  trap 'rm -f "$TMP_HEADER"' EXIT
+  HEADER_DIR="$(mktemp -d "${TMPDIR:-/tmp}/tandem_check_header.XXXXXX")"
+  TMP_HEADER="$HEADER_DIR/tandem.h"
+  trap 'rm -f "$TMP_HEADER"; rmdir "$HEADER_DIR"' EXIT
   ARGS+=(--emit-header "$TMP_HEADER")
 fi
 
@@ -224,12 +225,12 @@ mkdir -p "$(dirname -- "$MANIFEST_PATH")"
 cat > "$MANIFEST_PATH" <<EOF
 {
   "contract": "tandem.network/1",
-  "version": "0.8.0",
+  "version": "0.9.0",
   "abiMajor": 1,
-  "abiMinor": 0,
+  "abiMinor": 1,
   "rtPrefix": "${RT_PREFIX}",
-  "capabilitiesMask": "0x3f",
-  "capabilities": ["account", "services", "stream", "observe", "media", "offlineDirect"],
+  "capabilitiesMask": "0x1ff",
+  "capabilities": ["account", "services", "stream", "observe", "media", "offlineDirect", "adaptiveRouting", "relaySet", "relayChain"],
   "vpnIsolated": true,
   "artifact": "$(basename "$OUT")",
   "sha256": "${SHA}"
