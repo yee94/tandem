@@ -329,7 +329,8 @@ case "$cmd" in
         ensure_vein
         require_android_env
         do_sync
-        prepare_native --android
+        # The release workflow captures stdout as the APK path.
+        prepare_native --android >&2
         built_apk=$(cd "$src" && bin/vein build "$app" --android)
         built_apk=$(printf '%s\n' "$built_apk" | tail -1)
         [ -f "$built_apk" ] || die "missing built APK at $built_apk"
