@@ -18,6 +18,7 @@ python3 relay/access.py
 build/tandem demo
 if [ "$(uname -s)" = Darwin ]; then
     sh scripts/test-controls.sh
+    sh scripts/test-window-switch.sh
     clang -fobjc-arc -framework Foundation -framework SystemConfiguration -framework CFNetwork scripts/proxy-test.m -o build/proxy-test
     build/proxy-test
     contents=build/Tandem.app/Contents

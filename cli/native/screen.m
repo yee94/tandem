@@ -1,6 +1,7 @@
 // One authenticated link per process. Only the main thread touches AppKit.
 #import "capture.m"
 #import "screen_caret.h"
+#import "window_switch.h"
 #import <stdatomic.h>
 #import <sys/file.h>
 #import <IOKit/hidsystem/IOLLEvent.h>
@@ -554,7 +555,9 @@ static void updateStatus(void) {
 
 // Only the focused canvas routes input to the remote desktop.
 static BOOL dispatchCanvasKey(NSEvent *e) {
-    if (role!=4 || e.window!=window || !picture.width) return NO;
+    if (role!=4 || e.window!=window) return NO;
+    if (tdCycleWindow(e, YES)) return YES;
+    if (!picture.width) return NO;
     TDCanvas *canvas=(TDCanvas *)window.contentView;
     if (window.firstResponder!=canvas.input) return NO;
     switch (e.type) {

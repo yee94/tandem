@@ -1,6 +1,7 @@
 #import <AppKit/AppKit.h>
 #import <ApplicationServices/ApplicationServices.h>
 #import <UserNotifications/UserNotifications.h>
+#import "../cli/native/window_switch.h"
 
 void tandem_notify_request(const uint8_t *bytes, size_t length) {
     @autoreleasepool {
@@ -102,13 +103,14 @@ static void showQuitHint(NSWindow *window) {
     });
 }
 
-static void installQuitShortcut(void) {
+static void installWindowShortcuts(void) {
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         [NSNotificationCenter.defaultCenter addObserverForName:NSWindowDidResignKeyNotification object:nil queue:nil usingBlock:^(NSNotification *note) {
             if (note.object == quitHint.window) cancelQuit();
         }];
         [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskKeyDown handler:^NSEvent *(NSEvent *event) {
+            if (tdCycleWindow(event, NO)) { cancelQuit(); return nil; }
             NSEventModifierFlags mask = NSEventModifierFlagCommand | NSEventModifierFlagShift | NSEventModifierFlagControl | NSEventModifierFlagOption | NSEventModifierFlagFunction;
             if ((event.modifierFlags & mask) != NSEventModifierFlagCommand ||
                 (event.keyCode != 12 && ![event.charactersIgnoringModifiers.lowercaseString isEqualToString:@"q"])) {
@@ -336,7 +338,7 @@ void tandem_window_show(void) {
 }
 
 void tandem_menu_set(int32_t enabled) {
-    installQuitShortcut();
+    installWindowShortcuts();
     installWindowLifecycle();
     if (enabled != tandem_menu_enabled()) [NSUserDefaults.standardUserDefaults setBool:!enabled forKey:@"HideTandemMenu"];
     clicked = NO;
