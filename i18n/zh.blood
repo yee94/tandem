@@ -500,7 +500,7 @@ priv fn zh_catalog() -> Catalog {
             stdin_login_required: "请通过标准输入提供完整账号登录信息。"
             login_required: "请先登录账号。"
             identity_gen_failed: "设备身份生成失败。"
-            hostname_failed: "无法读取有效的本机局域网名称。"
+            hostname_failed: "请将 TANDEM_HOSTNAME 设为 1 到 63 个英文字母、数字或连字符，首尾不能是连字符。例如 office-pc。"
             logout_unconfirmed: "未能确认本机已从账号移除。请检查网络和账号服务器版本后重试。"
             logout_done: "已退出并清空本机域名与流量记录。"
             wrong_account_login: "请使用当前账号的登录信息。"

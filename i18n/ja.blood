@@ -500,7 +500,7 @@ priv fn ja_catalog() -> Catalog {
             stdin_login_required: "標準入力から完全なアカウントログイン情報を渡してください。"
             login_required: "先にサインインしてください。"
             identity_gen_failed: "デバイスIDの生成に失敗しました。"
-            hostname_failed: "有効なローカルホスト名を読み取れません。"
+            hostname_failed: "TANDEM_HOSTNAME は半角英数字とハイフンで 1～63 文字にしてください（例：office-pc）。先頭と末尾にハイフンは使えません。"
             logout_unconfirmed: "この端末がアカウントから削除されたことを確認できませんでした。ネットワークとサーバーバージョンを確認して再試行してください。"
             logout_done: "サインアウトし、ローカルのドメイン設定とトラフィック履歴を消去しました。"
             wrong_account_login: "現在サインイン中のアカウントのログイン情報を使用してください。"

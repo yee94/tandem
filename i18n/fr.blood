@@ -500,7 +500,7 @@ priv fn fr_catalog() -> Catalog {
             stdin_login_required: "Fournissez la ligne complète de connexion sur l'entrée standard."
             login_required: "Veuillez d'abord vous connecter."
             identity_gen_failed: "Échec de génération de l'identité de l'appareil."
-            hostname_failed: "Impossible de lire un nom d'hôte local valide."
+            hostname_failed: "Définissez TANDEM_HOSTNAME avec 1 à 63 lettres ASCII, chiffres ou traits d'union (ex. office-pc), sans trait d'union au début ni à la fin."
             logout_unconfirmed: "Impossible de confirmer le retrait de cet appareil du compte. Vérifiez le réseau et la version du serveur puis réessayez."
             logout_done: "Déconnecté ; domaines locaux et journaux de trafic effacés."
             wrong_account_login: "Utilisez la ligne de connexion du compte actuellement connecté."

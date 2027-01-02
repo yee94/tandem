@@ -500,7 +500,7 @@ priv fn ko_catalog() -> Catalog {
             stdin_login_required: "표준 입력으로 전체 계정 로그인 정보를 제공하세요."
             login_required: "먼저 로그인하세요."
             identity_gen_failed: "기기 ID 생성에 실패했습니다."
-            hostname_failed: "유효한 로컬 호스트 이름을 읽을 수 없습니다."
+            hostname_failed: "TANDEM_HOSTNAME에 영문자, 숫자, 하이픈으로 구성된 1~63자 이름을 지정하세요(예: office-pc). 처음과 끝에는 하이픈을 쓸 수 없습니다."
             logout_unconfirmed: "이 기기가 계정에서 제거되었는지 확인하지 못했습니다. 네트워크와 계정 서버 버전을 확인한 뒤 다시 시도하세요."
             logout_done: "로그아웃되었으며 로컬 도메인 및 트래픽 기록을 지웠습니다."
             wrong_account_login: "현재 로그인된 계정의 로그인 정보를 사용하세요."

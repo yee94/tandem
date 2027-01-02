@@ -74,7 +74,7 @@ priv fn active_devices(root: str, host: str, mut mine: str) -> Vec<str> needs { 
     let sk = Vec.filled<u8>(64, 0)
     defer Sodium.clear(mut sk)
     if Sodium.derive(mut pk, mut sk, seed) != 0 { fail refused() }
-    mine = "td1.${std.enc.hex_str(pk)}.$host"
+    mine = device_card(pk, host)
     // A temporary sync failure must not interrupt independent device discovery.
     if std.sys.Fs.exists("$root/domain-key")? {
         let _ = sync_domains(root, mine, sk) ?? DomainConfig {}
@@ -178,7 +178,7 @@ priv fn serve_devices(root: str, attached: bool, udp_enabled: bool, requests: st
             if std.sys.Fs.stat("$root/login")? != login { return 0 }
             let initial = scan == 0
             if std.perf.now_ns() >= scan {
-                if requests.try_send(local_hostname()?).is_err() { fail refused() }
+                if requests.try_send(local_hostname_candidate()?).is_err() { fail refused() }
                 scan = std.perf.now_ns()+RECHECK_NS
             }
             // Only startup needs a synchronous snapshot. Existing sockets keep

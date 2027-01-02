@@ -500,7 +500,7 @@ priv fn en_catalog() -> Catalog {
             stdin_login_required: "Provide the full account login line via stdin."
             login_required: "Please sign in first."
             identity_gen_failed: "Failed to generate device identity."
-            hostname_failed: "Could not read a valid local hostname."
+            hostname_failed: "Set TANDEM_HOSTNAME to 1–63 ASCII letters, digits or hyphens (e.g. office-pc). Do not start or end with a hyphen."
             logout_unconfirmed: "Could not confirm that this device was removed from the account. Check your network and server version and retry."
             logout_done: "Signed out and cleared local domains and traffic logs."
             wrong_account_login: "Use the login line for the currently signed-in account."

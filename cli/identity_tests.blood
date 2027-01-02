@@ -1,5 +1,17 @@
 namespace tandem
 
+test "automatic device names stay valid and stable for non-ASCII computer names" {
+    let pk = Vec.filled<u8>(32, 1)
+    let key = std.enc.hex_str(pk)
+    assert device_card(pk, "Office-PC") == "td1.$key.Office-PC"
+    let card = device_card(pk, "测试电脑")
+    assert valid_card(card)
+    for host in ["测试电脑", "", "a_b", "-pc", key.clone()] {
+        assert device_card(pk, host) == card
+    }
+    assert device_card(Vec.filled<u8>(32, 2), "测试电脑")[69..] != card[69..]
+}
+
 test "card grammar permits exactly one local host label" {
     let key = "1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef"
     assert valid_card("td1.$key.Development-Mac-1")
