@@ -76,6 +76,10 @@ priv fn query_inner(root: str, server: AccountServer, mine: str, sk: [u8], op: s
         let body = approval_body(server,peer)
         let signature = signed(sk,body)?
         "$peer:${signature[(body.len()+1)..signature.len()]}"
+    } else if op.starts_with("revoke-device:") {
+        let body = device_revocation_body(server,peer,server.retained)
+        let signature = signed(sk,body)?
+        "$peer:${signature[(body.len()+1)..signature.len()]}:${server.retained}"
     } else if server.credential.is_empty() { peer.clone() } else {
         let proof = account_proof(server.credential, "Tandem/account/v2|$pin|$mine|$op|$peer|$challenge|$now")?
         if op.starts_with("join:") { "$peer:$proof:${server.certificate}" } else {
@@ -85,7 +89,7 @@ priv fn query_inner(root: str, server: AccountServer, mine: str, sk: [u8], op: s
     }
     let request = signed(sk, "TQ1|$pin|$mine|$op|$target|$challenge|$now")?
     let encrypted = seal_for(pin, request)?
-    if encrypted.len() > 1024 && !op.starts_with("putdomains:") && !op.starts_with("revoke:") { fail refused() }
+    if encrypted.len() > 1024 && !op.starts_with("putdomains:") && !op.starts_with("revoke:") && !op.starts_with("revoke-device:") { fail refused() }
     let sample = Transfer {}
     let start = std.perf.now_ns()
     let response = try post(server.url, encrypted, mut sample)

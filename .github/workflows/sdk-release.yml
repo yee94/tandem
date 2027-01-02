@@ -7,7 +7,7 @@ on:
         description: Stable Embedded SDK version (X.Y.Z -> publishes tag sdk/vX.Y.Z without touching desktop latest)
         required: true
         type: string
-        default: '0.9.5'
+        default: '0.9.6'
 
 permissions:
   contents: read

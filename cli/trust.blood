@@ -5,6 +5,10 @@ priv fn grant_body(pin: str, action: str, card: str) -> str {
     "Tandem/device/v1|$pin|$action|$card"
 }
 
+priv fn device_revocation_body(config: AccountServer, card: str, retained: str) -> str {
+    "Tandem/revoke-device/v1|${config.pin}|${config.expected}|${config.issuer}|${config.anchor}|$card|$retained"
+}
+
 priv fn trust_text(path: str) -> str needs { Windows, std.sys.Fs } fails { std.sys.IoError } {
     if !std.sys.Fs.exists(path)? { return "" }
     let .Ok(text) = try std.text.from_utf8_slice(read_private(path, DOMAIN_REQUEST)?) else { fail refused() }
@@ -58,8 +62,18 @@ priv fn trusted_reply(root: str, config: AccountServer, mine: str, op: str, peer
     // Approval edges are appended in order. Only a previously trusted signer may extend the chain.
     let retained = Vec.new<str>()
     for row in raw.lines() {
-        if !row.starts_with("allow ") { continue }
         let f = row.split(" ")
+        if f.len() == 4 && f[0] == "revoke" {
+            let proof = f[2].split(":")
+            if proof.len() == 2 && valid_card(f[1]) && valid_retained(f[3]) && allowed.contains(proof[0]) && proof[0] != f[1][4..68] {
+                let signer_path = "$root/blocked-${config.issuer}-${proof[0]}"
+                if !std.sys.Fs.exists(signer_path)? && authentic(proof[0], device_revocation_body(config,f[1],f[3]), proof[1]) {
+                    remember_revocation(root,config,f[1],f[3])?
+                }
+            }
+            continue
+        }
+        if f.len() != 4 || f[0] != "allow" || !valid_card(f[1]) { continue }
         if !allowed.contains(f[2]) || !authentic(f[2], approval_body(config,f[1]), f[3]) { continue }
         let child = f[1][4..68]
         let path = "$root/blocked-${config.issuer}-${f[2]}"
@@ -69,6 +83,8 @@ priv fn trusted_reply(root: str, config: AccountServer, mine: str, op: str, peer
     if !allowed.contains(mine[4..68]) || !cards.contains(mine) || std.sys.Fs.exists(revoked_path(root, config, mine))? { fail refused() }
     if op == "admission" { return config.expected.clone() }
     if op == "retain" {
+        let path = revoked_path(root, config, peer)
+        if std.sys.Fs.exists(path)? { return trust_text(path)? }
         if !cards.contains(peer) || !allowed.contains(peer[4..68]) { fail refused() }
         return if retained.is_empty() { "-" } else { std.text.join(retained,",") }
     }

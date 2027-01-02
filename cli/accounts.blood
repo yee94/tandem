@@ -67,7 +67,7 @@ priv fn remove_device(root: str, rows: Vec<str>, card: str) needs { Windows, std
     std.sys.write_text("$root/accounts", std.text.join(kept, "\n"))?
 }
 
-// A device signature alone cannot add devices or revoke another device.
+// The legacy account-key operation still verifies its account proof.
 priv fn account_change(root: str, rows: Vec<str>, f: Vec<str>, intent: Intent) -> str needs { Windows, std.sys.Fs, Sodium } fails { std.sys.IoError } {
     let proof = f[4].split(":")
     if proof.len() != (if intent.op == "join" { 3u64 } else { 4u64 }) || !valid_account(intent.account) { fail refused() }
@@ -95,6 +95,27 @@ priv fn account_change(root: str, rows: Vec<str>, f: Vec<str>, intent: Intent) -
     "ok"
 }
 
+priv fn revoke_account_device(root: str, rows: Vec<str>, intent: Intent, pin: str, issuer: str) needs { Windows, std.sys.Fs, Sodium } fails { std.sys.IoError } {
+    let fields = intent.peer.split(":")
+    let card = fields[0]
+    let actor = intent.mine[4..68]
+    let file = admission_file(root, intent.account, issuer)
+    let ledger = trust_text(file)?
+    let anchor = ledger.lines().get_cloned(0) ?? ""
+    let config = AccountServer { url: "", pin: pin.clone(), expected: intent.account.clone(), issuer: issuer.clone(), anchor }
+    if !valid_key(config.anchor) || !authentic(actor, device_revocation_body(config, card, fields[2]), fields[1]) { fail refused() }
+    let record = "revoke $card $actor:${fields[1]} ${fields[2]}"
+    if !ledger.lines().contains(record) {
+        if owner(rows, card) != .Some(intent.account.clone()) || ledger.len() + record.len() + 1 > 524288 { fail refused() }
+        let discover = Intent { account: intent.account.clone(), mine: intent.mine.clone(), peer: "-", op: "discover", issued: intent.issued }
+        let snapshot = directory(root, rows, discover)?
+        if trusted_reply(root, config, intent.mine, "retain", card, snapshot)? != fields[2] { fail refused() }
+        accept_once(root, intent)?
+        std.sys.write_text(file, "$ledger$record\n")?
+    }
+    if owner(rows, card) == .Some(intent.account.clone()) { remove_device(root, rows, card)? }
+}
+
 priv fn directory(root: str, rows: Vec<str>, intent: Intent) -> str needs { Windows, std.sys.Fs, Sodium } fails { std.sys.IoError } {
     let issuer = trust_text("$root/account-${intent.account}")?
     if !valid_key(issuer) { fail refused() }
@@ -102,7 +123,7 @@ priv fn directory(root: str, rows: Vec<str>, intent: Intent) -> str needs { Wind
     let file = admission_file(root,intent.account,issuer)
     let ledger = trust_text(file)?.lines()
     let result = Vec.new<str>()
-    for row in ledger { if row.starts_with("allow ") { result.push(row.clone()) } }
+    for row in ledger { if row.starts_with("allow ") || row.starts_with("revoke ") { result.push(row.clone()) } }
     if intent.op == "inbox" { for row in trust_text("$file-wait")?.lines() { result.push(row.clone()) } }
     for row in rows {
         let parts = row.split(" ")

@@ -124,7 +124,7 @@ docker compose exec -T relay tandem server create "$ACCOUNT" "$ACCOUNT_PUBLIC_KE
 
 用 `tandem login < "$PRIVATE_LOGIN_FILE"` 登录。返回 `pending` 时，在已有设备运行 `tandem requests`，与申请机的 `tandem identity` 核对后运行 `tandem approve "$CARD"` 或 `tandem reject "$CARD"`。申请机运行 `tandem whoami` 查询并完成登录，桌面版自动查询。待审时可以用 `tandem logout` 取消。每个账号最多 256 台设备，主机名必须唯一。已批准的同一设备退出后重新登录可直接恢复。退出所有设备不会重置首台身份。
 
-`tandem server accounts` 列出账号，`tandem server list` 列出登记。优先在可信设备运行 `tandem revoke "$CARD" < "$PRIVATE_LOGIN_FILE"`。客户端保留已验签的撤销记录，恶意服务器仍可向尚未收到记录的节点隐瞒撤销。管理员执行 `tandem server remove "$ACCOUNT" "$CARD"` 只能在该服务器上禁用登记。全部可信设备丢失或密钥泄漏时，在本地重新生成登录信息并运行 `docker compose exec -T relay tandem server rotate "$ACCOUNT" "$NEW_PUBLIC_KEY"` 更换公钥，所有设备需要重新登录并审批。
+`tandem server accounts` 列出账号，`tandem server list` 列出登记。在已授权设备上运行 `tandem revoke "$CARD"` 可直接清退同账号设备。协调服务需支持设备签名的清退请求。客户端保留已验签的撤销记录，恶意服务器仍可向尚未收到记录的节点隐瞒撤销。管理员执行 `tandem server remove "$ACCOUNT" "$CARD"` 只能在该服务器上禁用登记。全部可信设备丢失或密钥泄漏时，在本地重新生成登录信息并运行 `docker compose exec -T relay tandem server rotate "$ACCOUNT" "$NEW_PUBLIC_KEY"` 更换公钥，所有设备需要重新登录并审批。
 
 ### 备份与升级
 

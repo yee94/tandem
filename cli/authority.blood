@@ -74,7 +74,8 @@ priv fn decide(rows: Vec<str>, pin: str, request: str, now: i64) -> Option<str> 
     if request.len() > DOMAIN_REQUEST { return .None }
     let f = request.split("|")
     let action = f.get_cloned(3) ?? ""
-    if request.len() + 48 > 1024 && !action.starts_with("putdomains:") && !(action.starts_with("revoke:") && request.len() <= 131072) { return .None }
+    let revocation = action.starts_with("revoke:") || action.starts_with("revoke-device:")
+    if request.len() + 48 > 1024 && !action.starts_with("putdomains:") && !(revocation && request.len() <= 131072) { return .None }
     if f.len() != 8 || f[0] != "TQ1" || f[1] != pin || !valid_card(f[2]) || f[5].len() != 64 { return .None }
     if (std.enc.hex_decode_vec(f[5]) ?? []).len() != 32 { return .None }
     let when = std.num.parse_i64(f[6]) ?? 0
@@ -100,6 +101,9 @@ priv fn decide(rows: Vec<str>, pin: str, request: str, now: i64) -> Option<str> 
         if !valid_snapshot(f[4], scope[0] == "putdomains") { return .None }
     } else if scope[0] == "approve" || scope[0] == "reject" {
         if !valid_card(f[4].split(":")[0]) { return .None }
+    } else if scope[0] == "revoke-device" {
+        let target = f[4].split(":")
+        if target.len() != 3 || !valid_card(target[0]) || target[0][4..68] == f[2][4..68] || !valid_retained(target[2]) { return .None }
     } else if f[3] == "login" {
         if f[4] != "-" { return .None }
     } else if scope[0] == "discover" || scope[0] == "inbox" {
@@ -132,11 +136,15 @@ priv fn answer(root: str, ciphertext: [u8]) -> str needs { Windows, std.sys.Fs, 
     if !valid_key(issuer) { fail refused() }
     let waiting = intent.op == "admission" && owner(rows, intent.mine) != .Some(account.clone())
     if intent.op != "join" && intent.op != "leave" && !waiting {
+        if std.sys.Fs.exists("$root/revoked-${intent.mine[4..68]}")? { fail refused() }
         let cert = trust_text("$root/cert-${intent.mine[4..68]}")?
         if !authentic(issuer, grant_body(f[1], "join:$account", intent.mine), cert) { fail refused() }
     }
     let state = if intent.op == "join" || intent.op == "revoke" {
         account_change(root, rows, f, intent)?
+    } else if intent.op == "revoke-device" {
+        revoke_account_device(root, rows, intent, f[1], issuer)?
+        "ok"
     } else if waiting {
         let file = admission_file(root, account, issuer)
         if trust_text("$file-wait")?.contains("pending ${intent.mine} ") { "pending" } else { "rejected" }

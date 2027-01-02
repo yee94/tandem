@@ -808,6 +808,29 @@ test "approving a pending device sends Ed25519 approval signature to authority a
     assert !t.has("pending-card")
 }
 
+test "mobile directory remembers a revocation signed by an approved device" {
+    let t = open_logged_in_app(IOS_PHONE)
+    let s = t.state().auth.session.clone()
+    let mine = t.state().auth.my_card.clone()
+    let (peer_pk, _) = test_keypair_hex(TEST_PEER_SEED_HEX)
+    let peer = "td1.$peer_pk.macbook"
+    let .Some(my_cert) = account_proof_hex(TEST_ACC_SEED_HEX, grant_body(s.pin, "join:${s.account}", mine)) else { assert false; return }
+    let .Some(peer_cert) = account_proof_hex(TEST_ACC_SEED_HEX, grant_body(s.pin, "join:${s.account}", peer)) else { assert false; return }
+    let key = t.state().auth.sk_hex.clone()
+    let .Some(approval) = sign_detached_hex(key, approval_body(s, peer)) else { assert false; return }
+    let body = "Tandem/revoke-device/v1|${s.pin}|${s.account}|${s.issuer}|${s.anchor}|$peer|-"
+    let .Some(signature) = sign_detached_hex(key, body) else { assert false; return }
+    let allowed = "allow $peer ${s.anchor} $approval"
+    let grants = "join $mine $my_cert\njoin $peer $peer_cert"
+    let blocked: Map<str, str> = Map.new<str, str>()
+    let .Some(tampered) = verify_trust_ledger(s, mine, "inbox", "$allowed\nrevoke $peer ${s.anchor}:$signature $peer_pk\n$grants", mut blocked) else { assert false; return }
+    assert tampered.ready_cards.contains(peer)
+    let .Some(revoked) = verify_trust_ledger(s, mine, "inbox", "$allowed\nrevoke $peer ${s.anchor}:$signature -\n$grants", mut blocked) else { assert false; return }
+    assert revoked.blocked_updated && revoked.ready_cards.is_empty()
+    let .Some(stale) = verify_trust_ledger(s, mine, "inbox", "$allowed\n$grants", mut blocked) else { assert false; return }
+    assert stale.ready_cards.is_empty()
+}
+
 test "theme, Liquid Glass, and zh/en language switching update visible UI" {
     let t = open_logged_in_app(IOS_PHONE)
     t.tap("open-settings")

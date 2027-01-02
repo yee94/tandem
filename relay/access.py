@@ -140,6 +140,7 @@ with contextlib.ExitStack() as stack:
     denied('Bob', 'discover')
     denied('Bob', 'domain', 'list')
     denied('Bob', 'approve', bob)
+    denied('Bob', 'revoke', run('Alice', 'identity'))
     # Even with a genuine login certificate and server signature, membership needs an approval.
     queue = next(registry.glob('admission-*-wait'))
     cert = queue.read_text().split()[2]
@@ -168,7 +169,9 @@ with contextlib.ExitStack() as stack:
     run('Member', 'login', data=spare)
     run('Founder', 'approve', run('Member', 'identity'))
     assert run('Member', 'whoami') == 'spare'
-    run('Member', 'revoke', run('Founder', 'identity'), data=spare)
+    denied('Member', 'revoke', bob)
+    denied('Member', 'revoke', run('Member', 'identity'))
+    run('Member', 'revoke', run('Founder', 'identity'))
     assert not run('Member', 'discover')
     (base / 'Successor').mkdir()
     assert run('Successor', 'login', data=spare) == 'pending spare'
@@ -249,18 +252,21 @@ with contextlib.ExitStack() as stack:
     assert f'bob.tandem {bob}' in run('Alice', 'domain', 'machines').splitlines()
     assert f'bob.tandem {bob}' in run('Bob', 'domain', 'machines').splitlines()
     before = (registry / 'accounts').read_bytes()
-    run('Alice', 'revoke', offline, data=line)
+    run('Alice', 'revoke', offline)
+    run('Alice', 'revoke', offline)
     assert offline not in run('Alice', 'discover')
     assert offline not in run('Bob', 'discover')
     after = (registry / 'accounts').read_bytes()
-    revocations = next(registry.glob('denied-lab-*'))
-    records = revocations.read_bytes()
+    issuer = (registry / 'account-lab').read_text()
+    ledger = registry / f'admission-lab-{issuer}'
+    records = ledger.read_text()
+    record = next(row for row in records.splitlines() if row.startswith(f'revoke {offline} '))
     (registry / 'accounts').write_bytes(before)
-    revocations.write_bytes(b'')
+    ledger.write_text(records.replace(f'{record}\n', ''))
     assert offline not in run('Bob', 'discover')
     denied('Bob', 'status', offline)
     (registry / 'accounts').write_bytes(after)
-    revocations.write_bytes(records)
+    ledger.write_text(records)
     for args, data in [(('status', bob), None), (('domain', 'list'), None), (('login',), line)]:
         try:
             run('Offline', *args, data=data)
@@ -448,7 +454,7 @@ with contextlib.ExitStack() as stack:
             with socket.socket() as stale:
                 stale.settimeout(2)
                 assert stale.connect_ex(old) != 0, f'Old endpoint still listening: {old}'
-    run('admin', 'server', 'remove', 'lab', bob)
+    run('Alice', 'revoke', bob)
     assert not run('Alice', 'discover')
     for sock, stream in streams:
         sock.settimeout(22)

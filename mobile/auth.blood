@@ -627,9 +627,22 @@ pub fn verify_trust_ledger(
 
     // Walk ordered approval edges from anchor
     for row in raw_ledger.lines() {
-        if !row.starts_with("allow ") { continue }
         let f = row.split(" ")
         if f.len() != 4 || !valid_device_card(f[1]) { continue }
+        if f[0] == "revoke" {
+            let proof = f[2].split(":")
+            if proof.len() == 2 && valid_retained_list(f[3]) && allowed.contains(proof[0]) && proof[0] != card_pk(f[1]) {
+                let signer = "${session.issuer}:${proof[0]}"
+                let target = "${session.issuer}:${card_pk(f[1])}"
+                let body = "Tandem/revoke-device/v1|${session.pin}|${session.account}|${session.issuer}|${session.anchor}|${f[1]}|${f[3]}"
+                if blocked.get_view(signer).is_none() && blocked.get_view(target).is_none() && authentic_sig(proof[0], body, proof[1]) {
+                    blocked.insert(target, f[3].clone())
+                    blocked_updated = true
+                }
+            }
+            continue
+        }
+        if f[0] != "allow" { continue }
         if !allowed.contains(f[2]) || !authentic_sig(f[2], approval_body(session, f[1]), f[3]) { continue }
         let child = card_pk(f[1])
         let signer_bkey = "${session.issuer}:${f[2]}"

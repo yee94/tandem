@@ -78,7 +78,7 @@ priv fn traffic_diagnostics(root: str) -> bool needs { std.sys.Fs } {
 priv fn record_transfer(root: str, op: str, at: i64, sample: Transfer, micros: u64, ok: bool) needs { Windows, std.sys.Fs } fails { std.sys.IoError } {
     let kind = op.split(":")[0]
     if !traffic_diagnostics(root) {
-        if !ok || kind == "login" || kind == "join" || kind == "admission" || kind == "leave" || kind == "approve" || kind == "reject" || kind == "revoke" || kind == "pair" || kind == "forget" || kind == "desktop" {
+        if !ok || kind == "login" || kind == "join" || kind == "admission" || kind == "leave" || kind == "approve" || kind == "reject" || kind == "revoke" || kind == "revoke-device" || kind == "pair" || kind == "forget" || kind == "desktop" {
             save_traffic(root, [traffic_line(kind, at, Transfer {}, 0, ok)])?
         }
         return
@@ -89,7 +89,7 @@ priv fn record_transfer(root: str, op: str, at: i64, sample: Transfer, micros: u
 priv fn traffic_line(op: str, at: i64, sample: Transfer, micros: u64, ok: bool) -> str {
     let kind = op.split(":")[0]
     // The protocol's relay operation only checks consent. No payload is relayed.
-    let action = match kind { "relay" => "status", "join" | "admission" => "login", "approve" => "pair", "reject" | "revoke" => "forget", _ => kind.clone() }
+    let action = match kind { "relay" => "status", "join" | "admission" => "login", "approve" => "pair", "reject" | "revoke" | "revoke-device" => "forget", _ => kind.clone() }
     let result = if ok { "ok" } else { "failed" }
     "${at / 1000000000} $action ${sample.route} ${sample.up} ${sample.down} $micros $result"
 }

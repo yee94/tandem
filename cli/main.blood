@@ -128,7 +128,7 @@ priv fn run(args: Vec<str>, lab: bool) -> u8 needs { Windows, std.sys.Fs, std.sy
     } else if op == "traffic" {
         if args.len() != 1 && !(args.len() == 2 && (card == "clear" || card == "on" || card == "off")) { return error(t.traffic_usage) }
     } else if op != "domain" && ((simple && args.len() != 1) || (!simple && (args.len() != 2 || !valid_card(card)))) { return error(t.invalid_args_or_card) }
-    let account = (op == "login" && args.len() == 1) || op == "revoke" || unlock
+    let account = op == "login" || unlock
     let line = if account { (std.sys.Stdio.read_all_bytes(512)?.to_str() ?? "").trim().split(" ") } else { Vec.new<str>() }
     if account && (line.len() != 4 || !valid_url(line[0]) || !valid_key(line[1]) || !valid_account(line[2]) || line[3].len() != 64) { return error(t.stdin_login_required) }
     let root = client_root()?
@@ -183,14 +183,12 @@ priv fn run(args: Vec<str>, lab: bool) -> u8 needs { Windows, std.sys.Fs, std.sy
     }
     if op == "revoke" {
         let config = login_config(root)?
-        if config.url != line[0] || config.pin != line[1] || config.expected != line[2] { return error(t.wrong_account_login) }
-        config.credential = line[3].clone()
-        if account_public(config.credential)? != config.issuer || card[4..68] == mine[4..68] { fail refused() }
-        let directory = query(root,login_config(root)?,mine,sk,"discover:${config.expected}","-")?
+        if card[4..68] == mine[4..68] { fail refused() }
+        let directory = query(root,config,mine,sk,"discover:${config.expected}","-")?
         config.retained = trusted_reply(root,config,mine,"retain",card,directory.state)?
+        if query(root, config, mine, sk, "revoke-device:${config.expected}", card)?.state != "ok" { fail refused() }
         remember_revocation(root, config, card, config.retained)?
         clear_directory_cache(root)
-        if query(root, config, mine, sk, "revoke:${line[2]}", card)?.state != "ok" { fail refused() }
         return print_line(t.device_removed)?
     }
     if op == "login" || unlock {

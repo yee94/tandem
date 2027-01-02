@@ -123,9 +123,7 @@ priv fn flush_pending(
         .OpenTrial => { open_page(mut s, TRIAL_URL); true }
         .OpenBrowser { url } => { open_page(mut s, url); true }
         .Revoke { card } => {
-            let line = ""
-            let _ = r.with_window(ui.app.MAIN) { mut w => line = (w.clipboard_read() ?? "").trim() }
-            if private_action(s.cli_path ?? "", ["revoke", card], line, s.locale).is_ok() {
+            if run_cli_action(s.cli_path ?? "", cat.devices.revoke_confirm_action, ["revoke", card], CLI_TIMEOUT_NS, s.locale).is_ok() {
                 execute_refresh(mut s)
                 s.notice = .Some(Notice { tone: .Ok, title: cat.devices.revoke_ok_title, detail: cat.devices.revoke_ok_detail })
             } else { s.notice = .Some(Notice { tone: .Warn, title: cat.devices.revoke_failed_title, detail: cat.devices.revoke_failed_detail }) }
