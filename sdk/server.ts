@@ -559,6 +559,7 @@ export class TandemDirectoryServer {
       generation: r.generation,
       chain: r.chain === true && !!(this.lib.capabilities & 256n),
       ...(r.multiplex === true ? { multiplex: true } : {}),
+      ...(r.mixedIngress === true ? { mixedIngress: true } : {}),
       allowed: r.allowed === true,
       endpoint,
       lan: r.lan === true,
@@ -627,7 +628,8 @@ export class TandemDirectoryServer {
         instanceId: r.instanceId,
         endpoint: address ? { path: family, address } : d.relay.endpoint,
       };
-      if (ingress.length < 3 && source.data.relay[family] && (!edge || edge(a, r))) ingress.push(hop);
+      const mixed = this.link && source.data.relay.mixedIngress && hop.mixedIngress && target.data.relay[family];
+      if (ingress.length < 3 && (source.data.relay[family] || mixed) && (!edge || edge(a, r))) ingress.push(hop);
       if (exits.length < 3 && target.data.relay[family] && (!edge || edge(r, b))) exits.push(hop);
       if (ingress.length === 3 && exits.length === 3) break;
     }
@@ -637,6 +639,7 @@ export class TandemDirectoryServer {
         for (const s of exits)
           if (
             r.chain &&
+            source.data.relay[r.endpoint?.path === "lan" ? "lan" : "ipv6"] &&
             s.chain &&
             r.deviceId !== s.deviceId &&
             r[s.endpoint?.path === "lan" ? "lan" : "ipv6"] &&
@@ -754,6 +757,8 @@ export class TandemDirectoryServer {
       if (typeof body.goal !== "string" || !["interactive", "bulk", "directFirst", "realtime"].includes(body.goal))
         return { ok: false, error: "denied" };
       const permit: Permit = {
+        ...(this.link && hops.length === 1 && source.data.relay.mixedIngress && hops[0]?.mixedIngress
+          ? { coordinatorIngress: true } : {}),
         ref: crypto.randomUUID(),
         path,
         key: offer.key,

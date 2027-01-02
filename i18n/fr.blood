@@ -260,6 +260,7 @@ priv fn fr_catalog() -> Catalog {
             route_ipv6: "IPv6 direct"
             route_udp: "UDP direct"
             route_relay: "Relais"
+            route_transit: "Via appareil"
             route_control: "Contrôle"
             route_failed: "Échec"
             kind_login: "Auth compte"

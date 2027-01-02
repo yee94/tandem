@@ -1,7 +1,7 @@
 /// Tandem Mobile Core: TDP2 connector, background lease renewal, and split-tunnel IPv4/TCP adapter in Blood.
 Package {
     name: "tandem_mobile_core"
-    version: "0.9.3"
+    version: "0.9.4"
     deps: [
         Dep { name: "transport", caps: [] }
         Dep { name: "record", caps: [] }

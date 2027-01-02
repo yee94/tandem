@@ -252,11 +252,12 @@ async function fixture(
   chain = false,
   clock?: () => number,
   extra: Partial<NetworkProfile> = {},
+  coordinator = false,
 ) {
   const allowed = new Set(['A-R0', 'R0-R1', 'R1-B']);
   const server = await TandemDirectoryServer.start({
     allowSelfRegistration: true,
-    link: false,
+    link: coordinator ? undefined : false,
     allowRelayEdge: (a: Principal, b: Principal) => !chain || allowed.has(`${a.instanceId}-${b.instanceId}`),
   });
   const nets: TandemNetwork[] = [];
@@ -328,6 +329,22 @@ async function fixture(
     },
   };
 }
+
+test('TR01 coordinator ingress reaches a device relay with a direct exit', async () => {
+  const f = await fixture(1, {}, false, undefined, {}, true);
+  try {
+    await f.a.updatePolicy({ allowLan: false, allowIpv6: false });
+    const route = (await f.select()).find(r => r.relayCount === 1);
+    expect(route).toBeDefined();
+    const stream = await f.a.open(route!, 'invoke', f.a.currentAppGrant);
+    const payload = text.encode('mixed ingress');
+    await stream.write(payload);
+    expect(await stream.read()).toEqual(payload);
+    expect(f.relays[0]!.relayStatus().wireBytesTx).toBeGreaterThan(payload.length);
+    expect(f.received).toHaveLength(1);
+    await stream.close();
+  } finally { await f.close(); }
+});
 
 test('TR01 default device carries a single encrypted request without operator link', async () => {
   const f = await fixture();

@@ -1,3 +1,4 @@
+TR01 coordinator ingress reaches a device relay with a direct exit
 TR01 default device carries a single encrypted request without operator link
 TR01 operator registration uses the configured service port without adding a listener
 TR02 persisted disabled device is excluded until explicitly enabled

@@ -57,7 +57,7 @@ try {
     @"
 {
   "contract": "tandem.network/1",
-  "version": "0.9.0",
+  "version": "0.9.4",
   "platform": "windows-x64",
   "arch": "x86_64",
   "abiMajor": 1,

@@ -260,6 +260,7 @@ priv fn zh_catalog() -> Catalog {
             route_ipv6: "IPv6 直连"
             route_udp: "UDP 直连"
             route_relay: "中继"
+            route_transit: "设备中转"
             route_control: "控制流量"
             route_failed: "失败"
             kind_login: "账号认证"

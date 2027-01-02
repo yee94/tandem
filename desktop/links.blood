@@ -26,6 +26,7 @@ pub enum LinkPhase {
 }
 
 pub struct LinkJob {
+    pub live: Vec<str> = []
     pub system_domains: ResolutionStatus = .Checking
     pub proxy_conflict: bool = false
     pub active: bool = false
@@ -77,6 +78,7 @@ priv fn update_link(mut s: AppState, move event: LinkMsg) {
 priv fn link_job(card: PairCard, move args: Vec<str>, udp: bool) -> LinkJob {
     if udp { args.push("--udp") }
     args.push("--attached")
+    args.push("--live")
     LinkJob { active: true, peer: card.raw.clone(), host: card.host.clone(), args: move args, phase: .CheckingAccount }
 }
 
@@ -85,7 +87,8 @@ priv fn link_output(mut job: LinkJob, chunk: str) {
     let lines = job.tail.split("\n")
     for i in 0..(lines.len()-1) {
         let line = lines[i].trim()
-        if line == "ready" { job.phase = .Ready }
+        if line.starts_with("live ") && line.len() <= 256 && job.live.len() < 128 { job.live.push(line[5..line.len()].clone()) }
+        else if line == "ready" { job.phase = .Ready }
         else if line == "proxy-conflict" || line == "proxy-clear" { job.proxy_conflict = line == "proxy-conflict" }
         else if line == "system-ready" || line == "system-partial" || line == "system-off" {
             job.system_domains = if line == "system-ready" { .Ready } else if line == "system-partial" { .Partial } else { .Off }
@@ -144,7 +147,7 @@ priv fn sync_link(move current: Option<std.sys.IoChild>, mut job: LinkJob, cli: 
     if !job.active { stop_link(move current); return .None }
     let desktop = job.args.get_cloned(1) == .Some("desktop")
     if move current is .Some(child) {
-        let b = std.bytes.Bytes.with_capacity(512)
+        let b = std.bytes.Bytes.with_capacity(8192)
         let n = child.read_stdout_within(mut b, 0) ?? 0
         if n > 0 { link_output(mut job, b.to_str() ?? "") }
         if desktop {

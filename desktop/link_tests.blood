@@ -151,7 +151,7 @@ test "one click opens the account desktop without a dialog, port or host setting
     s.account = .Some("studio")
     reduce(mut s,.OpenDesktop(peer.clone()),mut cmds)
     assert s.modal is .None && s.pending is .None
-    assert s.remote_desktop.args == ["link","desktop",SAMPLE_PEER_CARD,"--attached"]
+    assert s.remote_desktop.args == ["link","desktop",SAMPLE_PEER_CARD,"--attached","--live"]
     link_output(mut s.remote_desktop,"waiting\nlan\nscreen\n")
     reduce(mut s,.OpenDesktop(peer.clone()),mut cmds)
     assert s.remote_desktop.phase is .Connected
@@ -185,6 +185,23 @@ priv fn check_route_filters(rows: Vec<TrafficItem>) {
             link_output(mut job,"$route\n")
             assert job.route_key == route
         }
+    }
+}
+
+test "live relay bytes survive log refresh and disappear on clear" {
+    provide { std.sys.Host } {
+        let s = AppState { account: .Some("studio"), nav: .Traffic, pending: .None }
+        let job = LinkJob {}
+        link_output(mut job,"ready\nlive 100 transfer tran")
+        link_output(mut job,"sit 23 456 1000 ok @0123456789ab\n")
+        collect_live(mut s.traffic,mut job)
+        apply_traffic(mut s,.Ok("101 desktop unknown 0 0 0 ok"),false)
+        s.traffic.filter = "relay"
+        let rows = traffic_matches(s)
+        assert rows.len() == 1 && rows[0].up == 23 && rows[0].down == 456
+        assert rows[0].machine == "0123456789ab" && route_title(rows[0].route,.Zh) == "设备中转"
+        apply_traffic(mut s,.Ok(""),true)
+        assert s.traffic.live.is_empty() && s.traffic.rows.is_empty()
     }
 }
 

@@ -11,6 +11,7 @@ export interface TransitLeg {
 }
 
 export interface Announcement {
+  mixedIngress?: boolean;
   lan: boolean;
   ipv6: boolean;
   generation: string;
@@ -30,6 +31,7 @@ export interface Candidate {
 }
 export type Adjacency = { setupBucket: number; pressure: number };
 export interface Permit {
+  coordinatorIngress?: boolean;
   goal: string;
   ref: string;
   path: Hop[];
@@ -110,6 +112,7 @@ export class Transit {
       revoked: (id: string) => boolean;
       limit: () => number;
       connect: (ep: OfferEndpoint, signal: AbortSignal) => Promise<TransitLeg>;
+      ingress: (hop: Hop, signal: AbortSignal) => Promise<TransitLeg>;
       timeout: () => number;
       byteLimit: () => number;
       egressLimit: () => number;
@@ -258,9 +261,10 @@ export class Transit {
     try {
       const shared = multiplex(p, from, cursor);
       const start = shared ? performance.now() : 0;
+      const mixed = p.coordinatorIngress && from === 0 && cursor === 1 && p.path.length === 3;
       const socket = (leg = await (shared
         ? this.sharedLeg(p, ac.signal)
-        : this.host.connect(next.endpoint, ac.signal)));
+        : mixed ? this.ingress(next, ac.signal) : this.host.connect(next.endpoint, ac.signal)));
       if (ac.signal.aborted) throw failed();
       const slot = socket instanceof RelaySlot ? socket.id : undefined;
       // Only the first slot measures TCP establishment, before any target work.
@@ -310,6 +314,21 @@ export class Transit {
     }
   }
   private readonly proofs = new WeakMap<TransitLeg, string>();
+  private async ingress(hop: Hop, signal: AbortSignal) {
+    const direct = new AbortController();
+    const stop = () => direct.abort();
+    signal.addEventListener('abort', stop, { once: true });
+    const timer = setTimeout(stop, Math.min(600, this.host.timeout() / 3));
+    try {
+      return await this.host.connect(hop.endpoint!, direct.signal);
+    } catch {
+      if (signal.aborted) throw failed();
+      return this.host.ingress(hop, signal);
+    } finally {
+      clearTimeout(timer);
+      signal.removeEventListener('abort', stop);
+    }
+  }
   private rejectQuota(leg: TransitLeg, proof: string) {
     leg.send(encode({ reason: 'over_quota', proof: this.host.sign(`Tandem/reject|${proof}|over_quota`) }));
     leg.close();

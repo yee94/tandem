@@ -41,7 +41,7 @@ verify_manifest_json() {
 import json, sys
 m = json.load(open(sys.argv[1], "r", encoding="utf-8"))
 assert m.get("contract") == "tandem.network/1", f"unexpected contract: {m.get('contract')}"
-assert m.get("version") == "0.9.0", f"unexpected SDK version: {m.get('version')}"
+assert m.get("version") == "0.9.4", f"unexpected SDK version: {m.get('version')}"
 assert set(m.get("capabilities", [])) == {"account", "services", "stream", "observe", "media", "offlineDirect", "adaptiveRouting", "relaySet", "relayChain"}
 assert m.get("abiMajor") == 1, f"unexpected abiMajor: {m.get('abiMajor')}"
 assert m.get("abiMinor") == 1, f"unexpected abiMinor: {m.get('abiMinor')}"

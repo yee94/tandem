@@ -37,9 +37,9 @@ public final class TandemTransit: @unchecked Sendable {
         self.seal = seal
     }
 
-    public func sessionId() throws -> String {
+    public func sessionId(mixedIngress: Bool = false) throws -> String {
         let announcement: Object = lock.withLock {
-            ["generation": generation, "allowed": active && allowed, "chain": chainCap, "lan": lan, "ipv6": ipv6]
+            ["generation": generation, "allowed": active && allowed, "chain": chainCap, "lan": lan, "ipv6": ipv6, "mixedIngress": mixedIngress]
         }
         return "relaySet/1:" + String(decoding: try JSONSerialization.data(withJSONObject: announcement), as: UTF8.self)
     }
@@ -205,14 +205,20 @@ public final class TandemTransit: @unchecked Sendable {
                 }
             }
             guard let ep = path[1]["endpoint"] as? Object, let family = ep["path"] as? String, let address = ep["address"] as? String,
-                  owner.lock.withLock({ valid && ((owner.lan && family == "lan") || (owner.ipv6 && family == "ipv6")) }) else { throw Failure.denied }
+                  family == "lan" || family == "ipv6" else { throw Failure.denied }
+            let direct = owner.lock.withLock { valid && ((owner.lan && family == "lan") || (owner.ipv6 && family == "ipv6")) }
+            var ingress: [String: String]?
+            if path.count == 3, p["coordinatorIngress"] as? Bool == true, let instance = path[1]["instanceId"] as? String {
+                ingress = ["targetDeviceId": ids[0], "targetInstanceId": instance]
+            }
+            guard direct || ingress != nil else { throw Failure.denied }
             try owner.lock.withLock {
                 let now = Int64(Date().timeIntervalSince1970 * 1000)
                 if owner.used.count >= 4096 { owner.used = owner.used.filter { $0.value > now } }
                 guard expiry > now, owner.used.count < 4096, owner.used[ref] == nil else { throw Failure.denied }
                 owner.used[ref] = expiry
             }
-            return try Admission(self, family, address, expiry, signed, signature)
+            return try Admission(self, family, address, expiry, signed, signature, direct, ingress)
         }
     }
 
@@ -241,8 +247,12 @@ public final class TandemTransit: @unchecked Sendable {
         private let route: Route, expiry: Int64, proof: String
         private var ready = false
         public let host: String, port: UInt16, attach: Data
+        /// When direct access is disabled or fails, join service-v1 for this signed peer before sending attach.
+        public let coordinatorIngress: [String: String]?
+        public let directAllowed: Bool
 
-        fileprivate init(_ route: Route, _ family: String, _ address: String, _ expiry: Int64, _ permit: String, _ signature: String) throws {
+        fileprivate init(_ route: Route, _ family: String, _ address: String, _ expiry: Int64, _ permit: String, _ signature: String, _ direct: Bool, _ ingress: [String: String]?) throws {
+            directAllowed = direct; coordinatorIngress = ingress
             self.route = route; self.expiry = expiry
             guard let colon = address.lastIndex(of: ":"), let port = UInt16(address[address.index(after: colon)...]), port > 0,
                   !address.utf8.contains(0) else { throw Failure.denied }

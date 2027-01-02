@@ -269,6 +269,7 @@ pub struct TrafficStrings {
     pub route_ipv6: str
     pub route_udp: str
     pub route_relay: str
+    pub route_transit: str
     pub route_control: str
     pub route_failed: str
     pub kind_login: str

@@ -1,6 +1,11 @@
 namespace tandem
 
+priv fn ingress_domain(card: str) -> str {
+    "${card[4..36]}.${card[36..68]}.ingress.invalid"
+}
+
 priv struct ChannelState {
+    ingress: bool = false
     id: u32
     port: u16 = 0
     sent_fin: bool = false
@@ -105,14 +110,15 @@ priv fn deliver(mut l: Link, fd: std.os.Fd, udp: Option<std.os.Fd>, lan: Vec<std
             port = local_port(s.service)?.port().to_u64()
         }
         if rows.len() < transport.STREAMS {
-            let attempt: std.Result<std.os.Fd,std.sys.IoError> = if remote_host.is_empty() {
+            let ingress = remote_host == "ingress.invalid" && port >= 1024
+            let attempt: std.Result<std.os.Fd,std.sys.IoError> = if remote_host.is_empty() || ingress {
                 try dial(local_port("$port")?)
             } else if host_allows_remote(s, sk, remote_host, port, mut domain_sync_at) {
                 try dial_remote(remote_host, port)
             } else { .Err(refused()) }
             if move attempt is .Ok(app) {
                 apps.push_linear(move app)
-                rows.push(ChannelState { id, port: port.to_u16() })
+                rows.push(ChannelState { id, ingress, port: port.to_u16() })
                 if s.service == "host-v1" { emit(mut l, fd, udp, lan, transport.OPEN, id, "")? }
                 return
             }
@@ -136,7 +142,7 @@ priv fn deliver(mut l: Link, fd: std.os.Fd, udp: Option<std.os.Fd>, lan: Vec<std
     if (try flush_channel(mut rows[i], apps.view_linear()[i])).is_err() {
         rows[i].closed = true
         emit(mut l, fd, udp, lan, transport.RESET, id, "")?
-    } else { count_service(mut l, rows[i].port, 0, body.len-9) }
+    } else if !rows[i].ingress { count_service(mut l, rows[i].port, 0, body.len-9) }
 }
 
 priv fn receive_packet(mut l: Link, udp: Option<std.os.Fd>, mut buf: std.bytes.Bytes) -> Option<std.sys.SocketAddr> needs { std.sys.Net, std.sys.Stdio, Sodium } fails { std.sys.IoError } {
@@ -157,14 +163,14 @@ priv fn count_service(mut l: Link, port: u16, up: u64, down: u64) {
             return
         }
     }
-    l.services.push(Transfer { port, up, down, route: l.measure.route.clone() })
+    l.services.push(Transfer { port, up, down, route: l.measure.route.clone(), via: l.measure.via.clone() })
 }
 
 priv struct LinkSample { samples: Vec<Transfer>, at: i64, micros: u64 }
 
 priv const RECHECK_NS: u64 = 15_000_000_000
 
-priv fn maintain_link(s: PeerSession, sk: [u8], queue: std.sync.Channel<LinkSample>, verified: std.sync.Atomic<u64>) needs { Windows, std.sys.Fs, std.sys.Clock, std.sys.Process, Sodium } {
+priv fn maintain_link(s: PeerSession, sk: [u8], queue: std.sync.Channel<LinkSample>, verified: std.sync.Atomic<u64>) needs { std.sys.Stdio, Windows, std.sys.Fs, std.sys.Clock, std.sys.Process, Sodium } {
     let next = verified.load(.Acquire) + RECHECK_NS
     loop {
         let now = std.perf.now_ns()
@@ -192,11 +198,11 @@ priv fn flush_link(mut l: Link, queue: std.sync.Channel<LinkSample>, now: u64) n
         let _ = queue.try_send(move batch)
     }
     l.started = now
-    l.measure = Transfer { route: link_route(l) }
+    l.measure = Transfer { route: link_route(l), via: if l.via_device { l.via_tag.clone() } else { "" } }
 }
 
 priv fn link_route(l: Link) -> str {
-    if l.via_device { return "relay" }
+    if l.via_device { return "transit" }
     if l.lan_active { if l.ipv6 { "ipv6" } else { "lan" } } else if l.direct.is_some() { "udp" } else { "relay" }
 }
 
@@ -289,7 +295,8 @@ priv fn pump_link(fd: std.os.Fd, server: std.sys.SocketAddr, listener: std.os.Fd
             if ready || s.screen == 0 { next_ipv6 = screen_route_tick(retries,mut l,mut lan) }
             else if !l.lan_candidates.is_empty() { next_ipv6 = lan_connect(mut l,mut lan) }
         }
-        let switching = adaptive && transit_tick(mut selection,jobs,s.sending,fd,mut l,mut lan,now)?
+        let carrying = rows.any { row => row.ingress }
+        let switching = adaptive && !carrying && transit_tick(mut selection,jobs,s.sending,fd,mut l,mut lan,now)?
         if switching { next_ipv6 = false }
         if lan.len_linear() > (if l.lan_active { 1u64 } else { 0u64 }) {
             if l.lan_active { close_at(mut lan,0) }
@@ -310,7 +317,7 @@ priv fn pump_link(fd: std.os.Fd, server: std.sys.SocketAddr, listener: std.os.Fd
             l.ipv6 = next_ipv6
             l.direct = .None
             while listeners.len_linear() > 0 { close_at(mut listeners,0) }
-            std.sys.Stdio.write_out(if switching { "relay\n" } else if l.ipv6 { "ipv6\n" } else { "lan\n" })?
+            std.sys.Stdio.write_out(if switching { "transit\n" } else if l.ipv6 { "ipv6\n" } else { "lan\n" })?
         }
         let media_udp = l.lan_active && screen.caps != 0 && s.udp_enabled
         if !udp_started && s.udp_enabled && (media_udp || (!l.lan_active && now >= start+350000000)) {
@@ -464,6 +471,7 @@ priv fn pump_link(fd: std.os.Fd, server: std.sys.SocketAddr, listener: std.os.Fd
                 let app = std.sys.Net.accept_nonblocking(listener)?
                 let payload = std.bytes.Bytes.with_capacity(260)
                 let negotiating = s.service == "host-v1" && s.target_port == 0
+                let ingress = false
                 let port = s.target_port.to_u64()
                 let remote_host = ""
                 if s.service == "host-v1" {
@@ -477,7 +485,11 @@ priv fn pump_link(fd: std.os.Fd, server: std.sys.SocketAddr, listener: std.os.Fd
                             std.sys.Net.close_quiet(move app)
                             continue
                         }
-                        if req_host == machine_domain(s.peer, s.zone) {
+                        if req_host == ingress_domain(s.peer) && req_port >= 1024 && !l.via_device {
+                            ingress = true
+                            remote_host = "ingress.invalid"
+                            port = req_port
+                        } else if req_host == machine_domain(s.peer, s.zone) {
                             port = req_port
                         } else if resolve_peer_alias(s.root, s.peer, req_host, req_port) is .Some(alias) {
                             port = alias.port.to_u64()
@@ -492,8 +504,8 @@ priv fn pump_link(fd: std.os.Fd, server: std.sys.SocketAddr, listener: std.os.Fd
                     if !remote_host.is_empty() { payload.push_str(remote_host) }
                 }
                 apps.push_linear(move app)
-                rows.push(ChannelState { id: next, negotiating, port: port.to_u16() })
-                if adaptive && now >= selection.next { l.open_at = std.perf.now_ns(); l.open_id = next }
+                rows.push(ChannelState { id: next, negotiating, ingress, port: port.to_u16() })
+                if adaptive && !ingress && !carrying && now >= selection.next { l.open_at = std.perf.now_ns(); l.open_id = next }
                 emit(mut l, fd, udp, lan, transport.OPEN, next, payload)?
                 next += 1
                 continue
@@ -509,7 +521,7 @@ priv fn pump_link(fd: std.os.Fd, server: std.sys.SocketAddr, listener: std.os.Fd
             rows[i].sent_fin = n == 0
             next_stream = i+1
             emit(mut l, fd, udp, lan, if n==0 { transport.FIN } else { transport.DATA }, rows[i].id, buf)?
-            count_service(mut l, rows[i].port, n, 0)
+            if !rows[i].ingress { count_service(mut l, rows[i].port, n, 0) }
         }
         if using_lan && !l.lan_active { close_at(mut lan,0); advertised = 0 }
         let i = rows.len()

@@ -32,7 +32,7 @@ priv fn relay_video_full(mut r: RelayVideo, direct: bool, now: u64) -> bool {
     r.pending.len() >= r.limit
 }
 
-priv struct ScreenRoute { socket: std.os.Fd, remote: str, ipv6: bool }
+priv struct ScreenRoute { socket: std.os.Fd, remote: str, ipv6: bool, via: str = "" }
 priv struct ScreenProbes {
     requests: std.sync.Channel<Vec<std.sys.SocketAddr>> = std.sync.Channel.new<Vec<std.sys.SocketAddr>>(1)
     replies: std.sync.Channel<ScreenRoute> = std.sync.Channel.new<ScreenRoute>(1)

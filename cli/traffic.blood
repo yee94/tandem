@@ -2,6 +2,7 @@ namespace tandem
 
 // Keep only measured body byte counts and route metadata. Never store curl output.
 priv struct Transfer {
+    via: str = ""
     route: str = "unknown"
     port: u16 = 0
     up: u64 = 0
@@ -56,7 +57,7 @@ priv fn traffic_rows(root: str) -> Vec<str> needs { Windows, std.sys.Fs } fails 
         if f.len() < 7 || f.len() > 9 || !(f[1] == "login" || f[1] == "leave" || f[1] == "discover" || f[1] == "domains" || f[1] == "putdomains" || f[1] == "inbox" || f[1] == "check" || f[1] == "pair" || f[1] == "forget" || f[1] == "desktop" || f[1] == "status" || f[1] == "transfer") { fail refused() }
         if f.len() >= 8 && !traffic_address(f[7]) { fail refused() }
         if f.len() == 9 && (f[8].len() > 64 || !traffic_address(f[8])) { fail refused() }
-        if !(f[2] == "direct" || f[2] == "udp" || f[2] == "ipv6" || f[2] == "lan" || f[2] == "loopback" || f[2] == "proxy" || f[2] == "unknown" || f[2] == "relay") { fail refused() }
+        if !(f[2] == "direct" || f[2] == "udp" || f[2] == "ipv6" || f[2] == "lan" || f[2] == "loopback" || f[2] == "proxy" || f[2] == "unknown" || f[2] == "relay" || f[2] == "transit") { fail refused() }
         if f[6] != "ok" && f[6] != "failed" { fail refused() }
         for i in [0u64, 3u64, 4u64, 5u64] {
             let n: Option<u64> = try std.num.parse_u64(f[i])

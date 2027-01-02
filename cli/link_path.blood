@@ -14,6 +14,7 @@ priv struct Link {
     lan_active: bool = false
     lan_remote: str = ""
     via_device: bool = false
+    via_tag: str = ""
     transit_request: bool = false
     transit_offer: Vec<u8> = []
     open_at: u64 = 0

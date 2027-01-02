@@ -7,7 +7,7 @@ on:
         description: Stable Embedded SDK version (X.Y.Z -> publishes tag sdk/vX.Y.Z without touching desktop latest)
         required: true
         type: string
-        default: '0.9.0'
+        default: '0.9.4'
 
 permissions:
   contents: read
@@ -157,6 +157,7 @@ jobs:
 
           ## Routing and compatibility
 
+          - When the first device cannot reach a relay directly, it can use the directory's service link to reach it. The relay still needs a direct path to the destination. Upgrade the directory, caller and relay to enable this option.
           - Eligible listening devices can forward encrypted application streams through one or two authorized relays by default. Existing opt-outs still apply. Set `allowRelay: false` to disable relay use and forwarding, or `serveRelay: false` to decline forwarding only.
           - `routingMode` defaults to `observe`. Select `adaptive` to opt into quality-based ranking. Route estimates reuse existing measurements without background probes.
           - Upgrade the directory host to negotiate device relays and incremental lease updates. Remote self-registration remains disabled by default. Previous clients can continue using the legacy link.

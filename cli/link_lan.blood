@@ -16,6 +16,7 @@ pub extern service Interfaces {
 }
 
 priv struct LanOffers {
+    defer_send: bool = false
     interfaces: Vec<std.sys.SocketAddr> = []
     bound: Vec<std.sys.SocketAddr> = []
     addresses: std.bytes.Bytes = std.bytes.Bytes.with_capacity(320)
@@ -69,7 +70,7 @@ priv fn lan_offer(fd: std.os.Fd, mut l: Link, mut listeners: Vec<std.os.Fd>, mut
             transport.put_address(mut addresses,endpoint)
         }
     }
-    if addresses.len() > 0 { control(mut l,fd,transport.LAN,addresses)? }
+    if addresses.len() > 0 && !offers.defer_send { control(mut l,fd,transport.LAN,addresses)? }
     if listeners.len_linear() == candidates.len() { offers.interfaces = move candidates } else { offers.interfaces.clear() }
     offers.addresses = move addresses
     offers.local = local

@@ -7,6 +7,43 @@ pub const TRANSIT: u8 = 21
 pub const TRANSIT_LIMIT: u64 = 3
 pub const SLOW_MS: u64 = 80
 
+// Seven address slots with invalid ports let v1 readers skip the signed
+// invitation while still using every ordinary address before it.
+pub const INGRESS_SIZE: u64 = 140
+pub struct Ingress { pub port: u64, pub key: Vec<u8>, pub signature: Vec<u8>, pub issued: u64 }
+
+pub fn ingress_proof(target: str, port: u64, issued: u64, keys: [u8]) -> str {
+    "Tandem/ingress/1|$target|$port|$issued|${std.enc.hex_str(keys)}"
+}
+
+pub fn put_ingress(mut addresses: std.bytes.Bytes, port: u32, issued: u64, key: [u8], sig: [u8]) {
+    let data = std.bytes.Bytes.with_capacity(112)
+    data.push_str("TDI1")
+    data.push_u32_le(port)
+    data.push_u64_le(issued)
+    data.push_bytes(key)
+    data.push_bytes(sig)
+    for i in 0..7u64 {
+        addresses.push_bytes(data.view_of()[16*i..16*i+16])
+        addresses.push_u32_le(0)
+    }
+}
+
+pub fn ingress(invite: [u8], now: u64) -> Option<Ingress> {
+    if !valid_transit(invite) || invite.len < 64+ADDRESS+INGRESS_SIZE { return .None }
+    let data = std.bytes.Bytes.with_capacity(112)
+    for i in 0..7u64 {
+        let pos = invite.len-INGRESS_SIZE+20*i
+        if std.bytes.load_u32_le(invite,pos+16) != 0 { return .None }
+        data.push_bytes(invite[pos..pos+16])
+    }
+    let b = data.view_of()
+    let port = std.bytes.load_u32_le(b,4).to_u64()
+    let issued = std.bytes.load_u64_le(b,8)
+    if !std.bytes.eq(b[0..4],"TDI1") || port < 1024 || port > 65535 || issued > now+30 || now > issued+30 { return .None }
+    .Some(Ingress { port, issued, key: b[16..48].to_vec(), signature: b[48..112].to_vec() })
+}
+
 // Two single-use admission keys, then up to sixteen ordinary LAN endpoints.
 pub fn valid_transit(data: [u8]) -> bool {
     data.len >= 64 + ADDRESS && data.len <= 64 + 16 * ADDRESS && (data.len - 64) % ADDRESS == 0
@@ -22,4 +59,17 @@ test "relay admission and promotion boundaries" {
     assert !valid_transit(Vec.filled<u8>(85,0))
     assert !valid_transit(Vec.filled<u8>(404,0))
     assert improves(350,280) && !improves(350,281) && !improves(0,0) && !improves(350,-1)
+}
+
+test "mixed ingress is short lived and never interpreted as a direct endpoint" {
+    let b = std.bytes.Bytes.with_capacity(224)
+    b.push_bytes(Vec.filled<u8>(84,0))
+    put_ingress(mut b,32000,500,Vec.filled<u8>(32,7),Vec.filled<u8>(64,8))
+    let .Some(entry) = ingress(b,501) else { assert false; return }
+    assert entry.port == 32000 && entry.key.len() == 32 && entry.signature.len() == 64
+    assert ingress(b,531).is_none() && ingress(b,469).is_none()
+    for i in 0..7u64 {
+        let raw = b.view_of()[84+20*i..104+20*i]
+        assert candidate(raw,false).is_none() && candidate(raw,true).is_none()
+    }
 }

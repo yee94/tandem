@@ -1250,6 +1250,14 @@ export class TandemNetwork {
           return false;
         }
       },
+      ingress: async (hop, signal) => {
+        if (!this.announcement().allowed || signal.aborted || this.revokedDevices.has(hop.deviceId))
+          throw new TandemError("denied", "Relay ingress unavailable");
+        const match = await this.postDir({ op: "open_link", ...this.self, appGrant: this.appGrant,
+          targetDeviceId: hop.deviceId, targetInstanceId: hop.instanceId }, signal);
+        if (!match.ok) throw new TandemError("unavailable", "Relay ingress unavailable");
+        return this.joinServiceLink(match, hop.deviceId, true, signal);
+      },
       connect: async (ep, signal) => {
         const addr = parseEndpointHostPort(ep.address);
         if (
@@ -1272,6 +1280,7 @@ export class TandemNetwork {
       allowed,
       chain: !!(this.capabilities & 256n),
       multiplex: true,
+      mixedIngress: true,
       lan: this.policy.allowLan,
       ipv6: this.policy.allowIpv6,
       endpoint:
@@ -3978,7 +3987,16 @@ export class TandemNetwork {
               return leg.close();
           } else {
             const parsed = JSON.parse(td.decode(firstFrame));
-            if (parsed?.scope === "relaySet/1" && incomingPath !== "relay") return this.transit.accept(leg, parsed);
+            if (parsed?.scope === "relaySet/1") {
+              if (incomingPath === "relay") {
+                const path = parsed.permit?.path;
+                if (epoch !== this.adaptive.epoch || !this.announcement().allowed || !expected ||
+                    parsed.permit?.coordinatorIngress !== true || path?.length !== 3 ||
+                    parsed.from !== 0 || parsed.cursor !== 1 || path[0].deviceId !== expected.deviceId ||
+                    path[0].instanceId !== expected.instanceId) return leg.close();
+              }
+              return this.transit.accept(leg, parsed);
+            }
             msg = parsed;
           }
         } catch {

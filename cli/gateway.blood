@@ -66,27 +66,28 @@ priv fn warm_peers(config: DomainConfig, running: Vec<HostWorker>, outlets: Vec<
     move peers
 }
 
-priv fn start_outlet(cli: str, card: str, udp: bool) -> std.sys.IoChild from {} needs { std.sys.Process } fails { std.sys.IoError } {
+priv fn start_outlet(cli: str, card: str, udp: bool, live: bool) -> std.sys.IoChild from {} needs { std.sys.Process } fails { std.sys.IoError } {
     let cmd = std.sys.command(cli)
     cmd.args = ["link", "socks", card.clone(), "0", "--attached"]
+    if live { cmd.args.push("--live") }
     if udp { cmd.args.push("--udp") }
     let opts = std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Null, own_group: false, reset_sigpipe: true }
     std.sys.spawn_io(cmd, opts)?
 }
 
 // The port comes from the authenticated channel worker, never from a network peer.
-priv fn poll_outlet(mut child: std.sys.IoChild, mut item: Outlet) {
-    let chunk = std.bytes.Bytes.with_capacity(256)
+priv fn poll_outlet(mut child: std.sys.IoChild, mut item: Outlet) needs { std.sys.Stdio } {
+    let chunk = std.bytes.Bytes.with_capacity(8192)
     if (child.read_stdout_within(mut chunk, 0) ?? 0) == 0 { return }
-    if !item.port.is_empty() { return }
     item.log.push(chunk.to_str() ?? "")
     let lines = item.log.split("\n")
     for i in 0..(lines.len()-1) {
-        if !lines[i].starts_with("local ") { continue }
+        if lines[i].starts_with("live ") { std.sys.Stdio.write_out("${lines[i]}\n") ?? (); continue }
+        if !item.port.is_empty() || !lines[i].starts_with("local ") { continue }
         let port = lines[i][6..lines[i].len()].clone()
         if (try local_port(port)).is_ok() { item.port = move port }
     }
-    item.log = if !item.port.is_empty() || lines[lines.len()-1].len() > 256 { "" } else { lines[lines.len()-1].clone() }
+    item.log = if lines[lines.len()-1].len() > 256 { "" } else { lines[lines.len()-1].clone() }
 }
 
 // A request waits here while its device channel starts. Other sockets keep
@@ -106,6 +107,14 @@ priv fn dispatch_socks(app: std.os.Fd, target: [u8], config: DomainConfig, mine:
         let host=socks_request(app,mut request)?
         requested=std.bytes.load_u16_be(request,request.len()-2).to_u64()
         move host
+    }
+    if !system && domain.ends_with(".ingress.invalid") && requested >= 1024 {
+        for card in cards {
+            if card != mine && domain == ingress_domain(card) {
+                return Waiting { card: card.clone(), zone: config.zone.clone(), domain: domain.clone(), host: domain.clone(), incoming: requested, port: requested, system, until: std.perf.now_ns()+2500000000 }
+            }
+        }
+        fail refused()
     }
     let .Some(route) = lookup_route(config, mine, cards, domain, requested) else { if !system { socks_reply(app, 2)? }; fail refused() }
     Waiting { card: route.card.clone(), zone: config.zone.clone(), domain: route.domain.clone(), host: route.host.clone(), incoming: route.incoming, port: route.port, system, until: std.perf.now_ns()+OUTLET_LIMIT }

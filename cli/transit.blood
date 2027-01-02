@@ -23,12 +23,9 @@ priv fn admit_transit(listeners: Vec<std.os.Fd>, mut auth: Link) -> std.os.Fd fr
 priv fn serve_transit(fd: std.os.Fd, s: PeerSession, sk: [u8], mut l: Link, attached: bool) needs { Interfaces, Windows, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, Sodium, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
     let listeners = Vec.new_linear<std.os.Fd>()
     defer Vec.drain_with<std.os.Fd>(move listeners, |move f: std.os.Fd| { std.sys.Net.close_quiet(move f) })
-    let offers = LanOffers {}
+    let offers = LanOffers { defer_send: true }
     let _ = lan_offer(fd,mut l,mut listeners,mut offers)?
     if listeners.len_linear() == 0 { fail refused() }
-    std.sys.Stdio.write_out("connected\n")?
-    let exit = admit_transit(listeners,mut l)?
-    defer std.sys.Net.close_quiet(move exit)
     let auth = Link { rx: Vec.filled<u8>(32,0), tx: Vec.filled<u8>(32,0) }
     defer Sodium.clear(mut auth.rx)
     defer Sodium.clear(mut auth.tx)
@@ -37,6 +34,27 @@ priv fn serve_transit(fd: std.os.Fd, s: PeerSession, sk: [u8], mut l: Link, atta
     let invite = std.bytes.Bytes.with_capacity(384)
     invite.push_bytes(auth.rx)
     invite.push_bytes(auth.tx)
+    let ingress = Vec.new_linear<std.os.Fd>()
+    defer Vec.drain_with<std.os.Fd>(move ingress, |move f: std.os.Fd| { std.sys.Net.close_quiet(move f) })
+    if offers.addresses.len()+transport.INGRESS_SIZE <= 320 {
+        let bind: std.sys.SocketAddr = .V4 { ip: std.sys.Ipv4Addr { addr: 0x7f000001 }, port: 0 }
+        let attempt: std.Result<std.os.Fd,std.sys.IoError> = try std.sys.Net.listen(bind,std.sys.ListenOptions { backlog: 2 })
+        if move attempt is .Ok(local) {
+            ingress.push_linear(move local)
+            let port = std.sys.Net.local_port(ingress.view_linear()[0])?
+            let issued = (std.sys.Clock.wall().ns/1000000000).to_u64()
+            let proof = transport.ingress_proof(s.peer,port.to_u64(),issued,invite)
+            let sig = Vec.filled<u8>(64,0)
+            let n = 0u64
+            if Sodium.sign(mut sig,mut n,proof,sk) != 0 || n != 64 { fail refused() }
+            transport.put_ingress(mut offers.addresses,port.to_u32(),issued,std.enc.hex_decode_vec(s.mine[4..68]) ?? [],sig)
+        }
+    }
+    control(mut l,fd,transport.LAN,offers.addresses)?
+    std.sys.Stdio.write_out("connected\n")?
+    let exit = admit_transit(listeners,mut l)?
+    defer std.sys.Net.close_quiet(move exit)
+    if ingress.len_linear() != 0 { listeners.push_linear(ingress.swap_remove(0) catch { _ => fail refused() }) }
     invite.push_bytes(offers.addresses)
     let size = pack(mut l,transport.TRANSIT,0,1,invite)?
     write_all(fd,l.wire[0..size],std.perf.now_ns()+HELLO_LIMIT)?
@@ -48,8 +66,19 @@ priv fn serve_transit(fd: std.os.Fd, s: PeerSession, sk: [u8], mut l: Link, atta
     let events = Vec.new<std.sys.PollEvent>()
     let checked = std.perf.now_ns()
     let next = checked+RECHECK_NS
+    let sampled = checked
+    let forwarded = Transfer { route: "transit" }
     loop {
         let now = std.perf.now_ns()
+        if s.live && now >= sampled+1000000000 {
+            if forwarded.up != 0 || forwarded.down != 0 {
+                let line = traffic_line("transfer",std.sys.Clock.wall().ns,forwarded,(now-sampled)/1000,true)
+                std.sys.Stdio.write_out("live $line\n")?
+                forwarded.up = 0
+                forwarded.down = 0
+            }
+            sampled = now
+        }
         if now >= next {
             match recheck_session(s,sk) {
                 .Valid => { checked = std.perf.now_ns(); next = checked+RECHECK_NS }
@@ -71,10 +100,10 @@ priv fn serve_transit(fd: std.os.Fd, s: PeerSession, sk: [u8], mut l: Link, atta
             if event.token.raw == 3 { return }
             if event.token.raw == 1 {
                 if event.writable { splice_flush(mut pipe,entry,0)? }
-                if event.readable || event.hangup || event.error { splice_read(mut pipe,entry,exit,0,mut buf)? }
+                if event.readable || event.hangup || event.error { splice_read(mut pipe,entry,exit,0,mut buf)?; forwarded.up += buf.len() }
             } else {
                 if event.writable { splice_flush(mut pipe,exit,1)? }
-                if event.readable || event.hangup || event.error { splice_read(mut pipe,exit,entry,1,mut buf)? }
+                if event.readable || event.hangup || event.error { splice_read(mut pipe,exit,entry,1,mut buf)?; forwarded.down += buf.len() }
             }
             if pipe.ended[0] || pipe.ended[1] { return }
         }
@@ -143,7 +172,8 @@ priv fn transit_tick(mut state: TransitSelection, jobs: TransitJobs, sending: bo
     if jobs.offers.try_recv() is .Ok(invite) { control(mut l,fd,transport.TRANSIT,invite)? }
     let result = jobs.routes.try_recv()
     if move result is .Ok(route) {
-        let ScreenRoute { socket, remote, .. } = move route
+        let ScreenRoute { socket, remote, via, .. } = move route
+        l.via_tag = move via
         while lan.len_linear() > (if l.lan_active { 1u64 } else { 0u64 }) { close_at(mut lan,lan.len_linear()-1) }
         lan.push_linear(move socket)
         l.lan_remote = move remote
@@ -190,19 +220,43 @@ priv fn offer_transit(s: PeerSession, sk: [u8], server: std.sys.SocketAddr, card
     if !std.bytes.eq(invite[64..invite.len()],addresses) || jobs.offers.try_send(move invite).is_err() { fail refused() }
     wait_socket(sock,.Readable,std.perf.now_ns()+HELLO_LIMIT)?
     for _i in 0..3u64 { lan_auth(sock,mut inner,false)? }
-    ScreenRoute { socket: move sock, remote: outer.lan_remote.clone(), ipv6: false }
+    ScreenRoute { socket: move sock, remote: outer.lan_remote.clone(), ipv6: false, via: card[4..16].clone() }
 }
 
-priv fn take_transit(job: TransitJob, mut inner: Link) -> ScreenRoute from {} needs { Sodium, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+priv fn mixed_entry(s: PeerSession, sk: [u8], invite: [u8], mut auth: Link) -> std.os.Fd from {} needs { Windows, std.sys.Fs, std.sys.Process, std.sys.Clock, Sodium, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    let .Some(entry) = transport.ingress(invite,(std.sys.Clock.wall().ns/1000000000).to_u64()) else { fail refused() }
+    let key = std.enc.hex_str(entry.key)
+    if !authentic(key,transport.ingress_proof(s.peer,entry.port,entry.issued,invite[0..64]),std.enc.hex_str(entry.signature)) { fail refused() }
+    for card in transit_peers(s,sk)? {
+        if card == s.mine || card == s.peer || card[4..68] != key { continue }
+        let port = s.gateway.clone()
+        let host = ingress_domain(card)
+        let sock = open_outlet(port,Waiting { card: card.clone(), zone: s.zone.clone(), host: host.clone(), domain: host.clone(), incoming: entry.port, port: entry.port, system: false, until: 0 })?
+        errdefer std.sys.Net.close_quiet(move sock)
+        let reply = std.bytes.Bytes.with_capacity(12)
+        read_exact(sock,mut reply,12,std.perf.now_ns()+2500000000)?
+        if !std.bytes.eq(reply.view_of()[0..4],[5u8,0,5,0]) { fail refused() }
+        lan_auth(sock,mut auth,true)?
+        return move sock
+    }
+    fail refused()
+}
+
+priv fn take_transit(s: PeerSession, sk: [u8], job: TransitJob, mut inner: Link) -> ScreenRoute from {} needs { Windows, std.sys.Fs, std.sys.Process, std.sys.Clock, Sodium, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
     if !transport.valid_transit(job.invite) || job.baseline < transport.SLOW_MS { fail refused() }
     let auth = Link { tx: job.invite[0..32].to_vec(), rx: job.invite[32..64].to_vec() }
     defer Sodium.clear(mut auth.tx)
     defer Sodium.clear(mut auth.rx)
-    let sock = connect_transit(mut auth,job.invite[64..job.invite.len()])?
+    let sock = connect_transit(mut auth,job.invite[64..job.invite.len()]) catch { std.sys.IoError { .. } => mixed_entry(s,sk,job.invite,mut auth)? }
     errdefer std.sys.Net.close_quiet(move sock)
     // Only commit the last confirmation after three authenticated round trips.
     for _i in 0..3u64 { checked_auth(sock,mut inner,true,job.baseline)? }
-    ScreenRoute { socket: move sock, remote: auth.lan_remote.clone(), ipv6: false }
+    let via = ""
+    if transport.ingress(job.invite,(std.sys.Clock.wall().ns/1000000000).to_u64()) is .Some(entry) {
+        let key = std.enc.hex_str(entry.key)
+        if authentic(key,transport.ingress_proof(s.peer,entry.port,entry.issued,job.invite[0..64]),std.enc.hex_str(entry.signature)) { via = key[0..12].clone() }
+    }
+    ScreenRoute { socket: move sock, remote: auth.lan_remote.clone(), ipv6: false, via }
 }
 
 priv fn transit_worker(s: PeerSession, sk: [u8], server: std.sys.SocketAddr, jobs: TransitJobs, tx: [u8], rx: [u8]) needs { Windows, std.sys.Fs, std.sys.Process, std.sys.Clock, Sodium, std.sys.Net, std.sys.Poll } {
@@ -215,7 +269,7 @@ priv fn transit_worker(s: PeerSession, sk: [u8], server: std.sys.SocketAddr, job
     loop {
         let .Ok(job) = try jobs.tasks.recv() else { return }
         if s.sending {
-            let result = try take_transit(job,mut inner)
+            let result = try take_transit(s,sk,job,mut inner)
             if move result is .Ok(route) { publish_route(jobs.routes,move route) }
             continue
         }
@@ -236,7 +290,7 @@ priv fn transit_worker(s: PeerSession, sk: [u8], server: std.sys.SocketAddr, job
 
 test "device relay traffic is not reported as direct LAN" {
     let l = Link { tx: [], rx: [], lan_active: true, via_device: true }
-    assert link_route(l) == "relay"
+    assert link_route(l) == "transit"
     l.via_device = false
     assert link_route(l) == "lan"
 }

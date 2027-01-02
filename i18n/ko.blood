@@ -260,6 +260,7 @@ priv fn ko_catalog() -> Catalog {
             route_ipv6: "IPv6 직결"
             route_udp: "UDP 직결"
             route_relay: "중계"
+            route_transit: "기기 중계"
             route_control: "제어"
             route_failed: "실패"
             kind_login: "계정 인증"

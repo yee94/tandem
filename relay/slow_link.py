@@ -10,6 +10,7 @@ import contextlib
 import http.server
 import os
 import pathlib
+import select
 import socket
 import socketserver
 import subprocess
@@ -26,6 +27,21 @@ if os.environ.get('TANDEM_TEST_TRANSIT'):
     binaries['Carol'] = os.environ.get('TANDEM_RELAY', binaries['Bob'])
 HIDE_LAN = b"""
 #include <ifaddrs.h>
+#include <stdlib.h>
+#include <errno.h>
+#include <sys/socket.h>
+#include <netinet/in.h>
+#include <string.h>
+static int limited(int fd, const struct sockaddr *a, socklen_t n) {
+    if (getenv("TANDEM_TEST_TRANSIT") && !strcmp(getenv("TANDEM_TEST_TRANSIT"),"mixed") &&
+        getenv("TANDEM_HOSTNAME") && !strcmp(getenv("TANDEM_HOSTNAME"),"Alice") &&
+        (a->sa_family == AF_INET6 || (a->sa_family == AF_INET &&
+        (ntohl(((const struct sockaddr_in *)a)->sin_addr.s_addr)>>24) != 127))) {
+        errno=ENETUNREACH; return -1;
+    }
+    return connect(fd,a,n);
+}
+__attribute__((used, section("__DATA,__interpose"))) static struct { void *a, *b; } dial_hook = { (void *)limited, (void *)connect };
 static int none(struct ifaddrs **list) { *list = 0; return 0; }
 __attribute__((used, section("__DATA,__interpose"))) static struct { void *a, *b; } hook = { (void *)none, (void *)getifaddrs };
 """
@@ -215,12 +231,15 @@ with contextlib.ExitStack() as stack:
         relay = run('Carol', 'link', 'up', '--attached', job=True)
         assert relay.stdout.readline().strip() == b'ready'
         env['DYLD_INSERT_LIBRARIES'] = str(library)
-    env['TANDEM_SOCKS_PORT'] = str(free_port())
-    run('Bob', 'link', 'up', '--attached', job=True)
     shaper = Shaper(('127.0.0.1', int(endpoint.split(':')[1])))
+    mixed = os.environ.get('TANDEM_TEST_TRANSIT') == 'mixed'
+    env['TANDEM_SOCKS_PORT'] = str(free_port())
+    if mixed:
+        env['TANDEM_LINK_ADDR'] = f'127.0.0.1:{shaper.port}'
+    run('Bob', 'link', 'up', '--attached', job=True)
     proxy = free_port()
-    env.update(TANDEM_SOCKS_PORT=str(proxy), TANDEM_LINK_ADDR=f'127.0.0.1:{shaper.port}')
-    client = run('Alice', 'link', 'up', '--attached', job=True)
+    env.update(TANDEM_SOCKS_PORT=str(proxy), TANDEM_LINK_ADDR=endpoint if mixed else f'127.0.0.1:{shaper.port}')
+    client = run('Alice', 'link', 'up', '--attached', *(['--live'] if mixed else []), job=True)
     assert client.stdout.readline().strip() == b'ready'
     until = time.monotonic() + 20
     while echo() is None:
@@ -235,6 +254,11 @@ with contextlib.ExitStack() as stack:
             assert times[0] >= DELAY, times
         else:
             assert times[len(times)//2] < DELAY, times
+        if mixed:
+            assert select.select([client.stdout], [], [], 3)[0], 'no live samples'
+            rows = os.read(client.stdout.fileno(), 8192).decode().splitlines()
+            assert any(' transfer transit ' in r and int(r.split()[5]) > 0 for r in rows), rows
+            assert ' transfer ' not in run('Alice', 'traffic')
         relay.terminate()
         relay.wait(5)
         held.sendall(b'e')

@@ -13,6 +13,7 @@ pub struct LinkEntry {
 }
 
 pub struct Registry {
+    pub revision: u64 = 0
     pub next_id: u64 = 1
     pub links: Vec<LinkEntry> = []
 }
@@ -22,6 +23,9 @@ pub struct Flight {
 }
 
 pub struct WorkerState {
+    pub ingress_config: Vec<u8> = []
+    pub ingress_revision: u64 = 0
+    pub ingress_expiry: i64 = 0
     pub id: u64
     pub app_fd: i32
     pub relay_fd: i32 = -1
@@ -183,6 +187,7 @@ pub fn refresh_links(registry: u64, config: Option<[u8]>, expires: i64) needs { 
     defer Sys.unlock()
     let now = Sys.unix_sec()
     let _ = std.hot.try_with_box_mut(registry, |mut reg: Registry| {
+        reg.revision += 1
         for i in 0..reg.links.len() {
             let keep = has_hash
                 && reg.links[i].expires > now
@@ -201,6 +206,10 @@ pub fn refresh_links(registry: u64, config: Option<[u8]>, expires: i64) needs { 
 }
 
 pub fn connect_target(registry: u64, config: [u8], peer_bytes: [u8], host_bytes: [u8], port: i32, expires: i64) -> i32 needs { Sodium, Sys } {
+    start_target(registry,config,peer_bytes,host_bytes,port,expires,.None)
+}
+
+priv fn start_target(registry: u64, config: [u8], peer_bytes: [u8], host_bytes: [u8], port: i32, expires: i64, ingress: Option<u64>) -> i32 needs { Sodium, Sys } {
     if registry == 0 || config.len == 0 || peer_bytes.len == 0 || port < 0 || port > 65535 || expires <= Sys.unix_sec() || Sodium.init() < 0 {
         return -1
     }
@@ -247,7 +256,9 @@ pub fn connect_target(registry: u64, config: [u8], peer_bytes: [u8], host_bytes:
     }
 
     Sys.lock()
+    let revision = std.hot.try_with_box(registry, |reg: Registry| { reg.revision }) ?? 0
     let id: u64 = std.hot.try_with_box_mut(registry, |mut reg: Registry| {
+        if ingress is .Some(prev) && prev != reg.revision { return 0u64 }
         let next = reg.next_id
         reg.next_id += 1
         reg.links.push(LinkEntry {
@@ -268,6 +279,9 @@ pub fn connect_target(registry: u64, config: [u8], peer_bytes: [u8], host_bytes:
     }
 
     let state = WorkerState {
+        ingress_config: if ingress.is_none() && port > 0 && f[7] != "relay" { config.to_vec() } else { [] }
+        ingress_revision: revision
+        ingress_expiry: expires
         id
         app_fd: fd_b
         port
@@ -278,7 +292,7 @@ pub fn connect_target(registry: u64, config: [u8], peer_bytes: [u8], host_bytes:
         issuer: f[3].clone()
         anchor: f[4].clone()
         my_card: f[5].clone()
-        mode: f[7].clone()
+        mode: if ingress.is_some() { "relay" } else { f[7].clone() }
         peer
         target_host
         signing: move signing
@@ -298,6 +312,7 @@ pub fn connect_target(registry: u64, config: [u8], peer_bytes: [u8], host_bytes:
         let _ = std.hot.try_with_box_mut(registry, |mut reg: Registry| { remove_entry(mut reg, id) })
         if std.hot.try_box_into_inner<WorkerState>(worker_handle) is .Some(st) {
             Sodium.clear(mut st.signing)
+            Sodium.clear(mut st.ingress_config)
         }
         Sys.unlock()
         Sys.close(fd_a)
@@ -497,7 +512,7 @@ priv fn measure_path(registry: u64, l: WorkerState, fd: i32, baseline: i64) -> b
     let nonce = Vec.filled<u8>(16, 0)
     Sodium.random(mut nonce)
     let start = Sys.monotonic_ms()
-    let until = start + 600
+    let until = start + (if baseline < 0 { 3000 } else { 600 })
     if !send_control(registry, l, fd, transport.LAN_HELLO, nonce, until) { return false }
     let .Some(msg) = unpack_frame(registry, l, fd, until) else { return false }
     if msg.seq != 0 || msg.kind != transport.LAN_REPLY || msg.id != 0 || msg.payload.len() != 32 { return false }
@@ -506,20 +521,37 @@ priv fn measure_path(registry: u64, l: WorkerState, fd: i32, baseline: i64) -> b
     send_control(registry, l, fd, transport.LAN_CONFIRM, msg.payload[16..32], until)
 }
 
+priv fn mobile_ingress(registry: u64, l: WorkerState, invite: [u8]) -> i32 needs { Sodium, Sys } {
+    let .Some(entry) = transport.ingress(invite,Sys.unix_sec().to_u64()) else { return -1 }
+    let proof = transport.ingress_proof(l.peer,entry.port,entry.issued,invite[0..64])
+    if Sodium.verify(entry.signature,std.bytes.of_str(proof),entry.key) != 0 { return -1 }
+    let n = first_line_len(l.ingress_config)
+    let .Ok(members) = try std.text.from_utf8_slice(l.ingress_config[n..l.ingress_config.len()]) else { return -1 }
+    for card in members.lines() {
+        if card == l.my_card || card == l.peer || !card.starts_with("td1.${std.enc.hex_str(entry.key)}.") { continue }
+        let fd = start_target(registry,l.ingress_config,std.bytes.of_str(card),"ingress.invalid",entry.port.to_i32(),l.ingress_expiry,.Some(l.ingress_revision))
+        if fd >= 0 && Sys.set_nonblock(fd) != 0 { Sys.close(fd); return -1 }
+        return fd
+    }
+    -1
+}
+
 priv fn accept_transit(registry: u64, mut l: WorkerState, invite: [u8]) -> bool needs { Sodium, Sys } {
     if l.offers_left == 0 || !transport.valid_transit(invite) { return true }
     l.offers_left -= 1
     let until = Sys.monotonic_ms()+600
-    for pass in 0..2u64 {
-        for i in 0..((invite.len-64)/20) {
-            if !is_live(registry,l.id) || Sys.monotonic_ms() >= until { return true }
-            let fd = dial_candidate(l,invite[64+i*20..84+i*20],pass == 1,until)
+    for pass in 0..3u64 {
+        let count = if pass == 2 { 1u64 } else { (invite.len-64)/20 }
+        for i in 0..count {
+            if !is_live(registry,l.id) { return false }
+            if pass != 2 && Sys.monotonic_ms() >= until { break }
+            let fd = if pass == 2 { mobile_ingress(registry,l,invite) } else { dial_candidate(l,invite[64+i*20..84+i*20],pass == 1,until) }
             if fd < 0 { continue }
             // Admission keys are single-use. All subsequent records, including
             // latency measurements, use the existing endpoint session keys.
             let tx = std.mem.replace(mut l.tx,invite[0..32].to_vec())
             let rx = std.mem.replace(mut l.rx,invite[32..64].to_vec())
-            let admitted = authenticate_path(registry,l,fd)
+            let admitted = if pass == 2 { measure_path(registry,l,fd,-1) } else { authenticate_path(registry,l,fd) }
             Sodium.clear(mut l.tx)
             Sodium.clear(mut l.rx)
             l.tx = move tx
@@ -802,6 +834,10 @@ priv fn pump_worker(registry: u64, mut l: WorkerState) needs { Sodium, Sys } {
     let revents: Vec<i32> = [0, 0, 0]
     while is_live(registry, l.id) && !(l.local_fin && l.remote_fin && l.pending.is_empty() && l.output_offset == l.output.len()) {
         let now = Sys.monotonic_ms()
+        if !l.ingress_config.is_empty() && (now-l.open_at > 30000 || (l.opened && l.offers_left == 0)) {
+            Sodium.clear(mut l.ingress_config)
+            l.ingress_config.clear()
+        }
         let queued = l.output.len() - l.output_offset
         if now - last > 30000 || (l.port > 0 && !l.opened && now - beat > 8000) { return }
         if queued > 0 && now - l.drained > 5000 { return }
@@ -857,4 +893,5 @@ pub fn run_worker(registry: u64, worker_handle: u64) needs { Sodium, Sys } {
     Sodium.clear(mut l.rx)
     Sodium.clear(mut l.tx)
     Sodium.clear(mut l.remote)
+    Sodium.clear(mut l.ingress_config)
 }

@@ -476,7 +476,7 @@ priv fn run_desktop() -> u8 needs { ui.WindowHost, std.sys.Process, std.sys.Fs, 
         let before_route = state.remote_desktop.route_key.clone()
         if state.remote_desktop.active && (state.account.is_none() || !has_account_device(state.peers, state.remote_desktop.peer)) { state.remote_desktop = LinkJob {} }
         let cli = state.cli_path.clone() ?? ""
-        let host_args: Vec<str> = ["link", "up", "--attached"]
+        let host_args: Vec<str> = ["link", "up", "--attached", "--live"]
         if udp_enabled { host_args.push("--udp") }
         if state.account.is_none() || hosting.args != host_args {
             stop_link(hosts.take())
@@ -486,6 +486,7 @@ priv fn run_desktop() -> u8 needs { ui.WindowHost, std.sys.Process, std.sys.Fs, 
             hosting.active = true
             hosting.args = move host_args
             hosts = sync_link(move hosts, mut hosting, cli, state.locale)
+            collect_live(mut state.traffic,mut hosting)
         }
         if hosting.system_domains != state.system_domains { state.system_domains = hosting.system_domains; changed = true }
         if hosting.proxy_conflict != state.proxy_conflict { state.proxy_conflict = hosting.proxy_conflict; changed = true }
@@ -496,6 +497,7 @@ priv fn run_desktop() -> u8 needs { ui.WindowHost, std.sys.Process, std.sys.Fs, 
         }
         let was_active = state.remote_desktop.active
         remote_desktop = sync_link(move remote_desktop, mut state.remote_desktop, cli, state.locale)
+        collect_live(mut state.traffic,mut state.remote_desktop)
         if was_active && !state.remote_desktop.active {
             changed = true
             if !state.remote_desktop.failure.is_empty() {

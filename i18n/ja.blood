@@ -260,6 +260,7 @@ priv fn ja_catalog() -> Catalog {
             route_ipv6: "IPv6 直結"
             route_udp: "UDP 直結"
             route_relay: "中継"
+            route_transit: "端末経由"
             route_control: "制御"
             route_failed: "失敗"
             kind_login: "アカウント認証"

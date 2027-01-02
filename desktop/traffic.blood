@@ -16,6 +16,7 @@ pub struct TrafficItem {
 }
 
 pub struct TrafficBoard {
+    pub live: Vec<str> = []
     pub rows: Vec<TrafficItem> = []
     pub filter: str = "all"
     pub search: ui.TextField = ui.TextField {}
@@ -69,6 +70,7 @@ priv fn route_title(route: str, locale: i18n.Locale) -> str {
         "control" => tr.route_control
         "udp" => tr.route_udp
         "relay" => tr.route_relay
+        "transit" => tr.route_transit
         _ => "—"
     }
 }
@@ -123,7 +125,7 @@ priv fn traffic_matches(s: AppState) -> Vec<TrafficItem> {
     let tr = cat.traffic
     let query = std.text.lower(b.search.value.trim())
     b.rows.filter { r =>
-        if b.filter != "all" && b.filter != r.route && !(b.filter == "failed" && !r.ok) { return false }
+        if b.filter != "all" && b.filter != r.route && !(b.filter == "relay" && r.route == "transit") && !(b.filter == "failed" && !r.ok) { return false }
         if query.is_empty() { return true }
         let outcome = if r.ok { tr.result_ok } else { tr.result_failed }
         let addr = traffic_address(r, s.locale)
@@ -180,12 +182,29 @@ priv fn load_traffic(mut s: AppState, clear: bool) needs { std.sys.Process, std.
     apply_traffic(mut s, move result, clear)
 }
 
+priv fn collect_live(mut board: TrafficBoard, mut job: LinkJob) {
+    if job.live.is_empty() { return }
+    let rows = Vec.new<str>()
+    for i in 0..job.live.len() { rows.push(job.live[job.live.len()-1-i].clone()) }
+    job.live.clear()
+    for line in board.live {
+        if rows.len() >= 128 { break }
+        rows.push(line.clone())
+    }
+    board.live = move rows
+}
+
 priv fn apply_traffic(mut s: AppState, move result: std.Result<str, CliError>, clear: bool) needs { std.sys.Clock } {
     let tr = i18n.catalog(s.locale).traffic
     match move result {
         .Ok(text) => {
-            let .Some(rows) = parse_traffic(text) else { s.traffic.problem = tr.err_format; return }
             if clear { s.traffic = TrafficBoard {} }
+            let lines = s.traffic.live.clone()
+            for line in text.lines() {
+                if lines.len() >= 128 { break }
+                lines.push(line.clone())
+            }
+            let .Some(rows) = parse_traffic(std.text.join(lines,"\n")) else { s.traffic.problem = tr.err_format; return }
             s.traffic.loaded = true
             s.traffic.problem = ""
             if traffic_locked(s.traffic) { s.traffic.latest = .Some(move rows) }
@@ -354,7 +373,7 @@ priv fn draw_transfer(s: AppState, item: Option<TrafficItem>, index: u64, compac
     let detail = traffic_address(r, s.locale)
     if !r.machine.is_empty() {
         let short = if compact { r.machine[0..8].clone() } else { r.machine.clone() }
-        let name = if label.is_empty() { short.clone() } else { "$label  $short" }
+        let name = if label.is_empty() { short.clone() } else if r.route == "transit" { label.clone() } else { "$label  $short" }
         detail = if detail.is_empty() { name.clone() } else { "$name  ·  $detail" }
     }
     let row_st = v.style(ui.Style {

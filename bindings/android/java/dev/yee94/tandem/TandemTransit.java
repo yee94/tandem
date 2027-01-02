@@ -54,9 +54,12 @@ public final class TandemTransit {
         this.json = json;
     }
     public synchronized String sessionId() {
+        return sessionId(false);
+    }
+    public synchronized String sessionId(boolean mixedIngress) {
         try {
             return "relaySet/1:" + json.encode(Map.of("generation", generation, "allowed", active && allowed, "chain", chainCap,
-                "lan", lan, "ipv6", ipv6));
+                "lan", lan, "ipv6", ipv6, "mixedIngress", mixedIngress));
         } catch (Exception failure) { throw invalid(); }
     }
     public synchronized void onEvent(Map<String,Object> event) {
@@ -183,9 +186,14 @@ public final class TandemTransit {
             }
             Map<?,?> first = object(path.get(1)), ep = object(first.get("endpoint"));
             String family = text(ep.get("path")), addr = text(ep.get("address"));
+            boolean direct;
+            Map<String,String> ingress = path.size() == 3 && Boolean.TRUE.equals(permit.get("coordinatorIngress"))
+                ? Map.of("targetDeviceId", text(first.get("deviceId")), "targetInstanceId", text(first.get("instanceId"))) : null;
             synchronized (TandemTransit.this) {
                 check();
-                require((lan && "lan".equals(family)) || (ipv6 && "ipv6".equals(family)));
+                require("lan".equals(family) || "ipv6".equals(family));
+                direct = (lan && "lan".equals(family)) || (ipv6 && "ipv6".equals(family));
+                require(direct || ingress != null);
             }
             String ref = text(permit.get("ref"));
             long expiry = number(permit.get("expiry"));
@@ -194,7 +202,7 @@ public final class TandemTransit {
                 if (used.size() >= 4096) used.values().removeIf(end -> end <= now);
                 require(expiry > now && used.size() < 4096 && used.putIfAbsent(ref, expiry) == null);
             }
-            return new Admission(this, family, addr, expiry, permit, signature);
+            return new Admission(this, family, addr, expiry, permit, signature, direct, ingress);
         }
     }
     public final class Admission {
@@ -205,7 +213,11 @@ public final class TandemTransit {
         public final String host;
         public final int port;
         public final byte[] attach;
-        private Admission(Route route, String family, String address, long expiry, Map<?,?> permit, String signature) throws Exception {
+        /** Join service-v1 for this signed peer before sending attach if direct access is disabled or fails. */
+        public final Map<String,String> coordinatorIngress;
+        public final boolean directAllowed;
+        private Admission(Route route, String family, String address, long expiry, Map<?,?> permit, String signature, boolean direct, Map<String,String> ingress) throws Exception {
+            directAllowed = direct; coordinatorIngress = ingress;
             this.route = route; this.expiry = expiry;
             int split = address.lastIndexOf(':');
             require(split > 0 && address.substring(split + 1).matches("[0-9]{1,5}"));
