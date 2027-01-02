@@ -2,8 +2,8 @@
 
 A shaping proxy sits between the accessing device and the coordinator. Set
 TANDEM_CLIENT or TANDEM_HOST to an older binary to compare or check compatibility.
-macOS only: devices run without visible network interfaces, so every byte
-crosses the relay.
+macOS only. TANDEM_TEST_TRANSIT=1 adds a third device with visible interfaces.
+Use TANDEM_TEST_TRANSIT=legacy to check fallback with an older participant.
 """
 import collections
 import contextlib
@@ -22,6 +22,8 @@ build = pathlib.Path(__file__).resolve().parents[1] / 'build'
 binaries = {'Alice': os.environ.get('TANDEM_CLIENT', build / 'tandem'),
             'Bob': os.environ.get('TANDEM_HOST', build / 'tandem'),
             'admin': build / 'tandem'}
+if os.environ.get('TANDEM_TEST_TRANSIT'):
+    binaries['Carol'] = os.environ.get('TANDEM_RELAY', binaries['Bob'])
 HIDE_LAN = b"""
 #include <ifaddrs.h>
 static int none(struct ifaddrs **list) { *list = 0; return 0; }
@@ -203,6 +205,16 @@ with contextlib.ExitStack() as stack:
     assert run('Bob', 'whoami') == 'lab'
     run('admin', 'link', 'serve', endpoint, job=True)
     time.sleep(.5)
+    if 'Carol' in binaries:
+        # Only Carol advertises interfaces. Alice and Bob must both dial in.
+        del env['DYLD_INSERT_LIBRARIES']
+        run('Carol', 'login', data=login)
+        run('Alice', 'approve', run('Carol', 'identity'))
+        assert run('Carol', 'whoami') == 'lab'
+        env['TANDEM_SOCKS_PORT'] = str(free_port())
+        relay = run('Carol', 'link', 'up', '--attached', job=True)
+        assert relay.stdout.readline().strip() == b'ready'
+        env['DYLD_INSERT_LIBRARIES'] = str(library)
     env['TANDEM_SOCKS_PORT'] = str(free_port())
     run('Bob', 'link', 'up', '--attached', job=True)
     shaper = Shaper(('127.0.0.1', int(endpoint.split(':')[1])))
@@ -213,6 +225,24 @@ with contextlib.ExitStack() as stack:
     until = time.monotonic() + 20
     while echo() is None:
         assert time.monotonic() < until, 'device never became reachable'
+
+    if 'Carol' in binaries:
+        held = connect(8)
+        times, failed = sample(8)
+        report('device relay', times, failed)
+        assert not failed and len(times) >= 3
+        if os.environ['TANDEM_TEST_TRANSIT'] == 'legacy':
+            assert times[0] >= DELAY, times
+        else:
+            assert times[len(times)//2] < DELAY, times
+        relay.terminate()
+        relay.wait(5)
+        held.sendall(b'e')
+        assert held.makefile('rb').read(100) == b'e' * 100
+        times, failed = sample(3)
+        report('after relay exit', times, failed)
+        assert not failed and times[0] >= DELAY, times
+        sys.exit(0)
 
     times, failed = sample(5)
     report('idle', times, failed)

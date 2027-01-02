@@ -1,0 +1,25 @@
+namespace transport
+
+// An authenticated BEAT with this cursor requests one round of relay offers.
+// Old host-v1 receivers ignore the BEAT cursor. Never send an unsolicited offer.
+pub const REQUEST_TRANSIT: u64 = 0x5444523100000001
+pub const TRANSIT: u8 = 21
+pub const TRANSIT_LIMIT: u64 = 3
+pub const SLOW_MS: u64 = 80
+
+// Two single-use admission keys, then up to sixteen ordinary LAN endpoints.
+pub fn valid_transit(data: [u8]) -> bool {
+    data.len >= 64 + ADDRESS && data.len <= 64 + 16 * ADDRESS && (data.len - 64) % ADDRESS == 0
+}
+
+pub fn improves(current: i64, candidate: i64) -> bool {
+    current >= 0 && candidate >= 0 && candidate < current && candidate * 5 <= current * 4
+}
+
+test "relay admission and promotion boundaries" {
+    assert !valid_transit(Vec.filled<u8>(64,0))
+    assert valid_transit(Vec.filled<u8>(84,0))
+    assert !valid_transit(Vec.filled<u8>(85,0))
+    assert !valid_transit(Vec.filled<u8>(404,0))
+    assert improves(350,280) && !improves(350,281) && !improves(0,0) && !improves(350,-1)
+}

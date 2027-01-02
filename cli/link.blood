@@ -114,6 +114,11 @@ priv fn link_command(raw: Vec<str>) -> u8 needs { std.tasks.Tasks, Interfaces, S
         return print_line(presence_line(s,"online",platform))?
     }
     if s.catalog { return port_updates(fd,s,sk,mut l,attached)? }
+    if s.transit {
+        if std.sys.Env.var("TANDEM_SERVE_RELAY") == .Some("0") { fail refused() }
+        serve_transit(fd,s,sk,mut l,attached)?
+        return 0
+    }
     l.dual = server is .V6 { .. }
     if s.sending && s.screen == 0 {
         let listener = std.sys.Net.listen(bind, std.sys.ListenOptions { backlog: 64 })?

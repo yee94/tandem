@@ -22,8 +22,14 @@ static int test_connect(int fd, const struct sockaddr *addr, socklen_t n) {
 }
 
 static atomic_bool drop;
+static atomic_bool slow_open;
+void delay_open(void) { atomic_store(&slow_open,true); }
 void drop_next_record(void) { atomic_store(&drop,true); }
 static ssize_t test_send(int fd, const void *p, size_t len, int flags) {
+    if (len==67 && !memcmp(p,"TDL1",4) && atomic_exchange(&slow_open,false)) {
+        struct timespec delay = {0, 160000000};
+        nanosleep(&delay, NULL);
+    }
     if (len>65 && !memcmp(p,"TDL1",4) && atomic_exchange(&drop,false)) {
         errno=EPIPE;
         return -1;

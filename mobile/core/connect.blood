@@ -43,7 +43,11 @@ pub struct WorkerState {
     pub tx: Vec<u8>
     pub sent: u64 = 0
     pub expected: u64 = 0
+    pub reorder: transport.Window = transport.Window {}
     pub opened: bool = false
+    pub open_at: i64 = 0
+    pub baseline_ms: i64 = 0
+    pub offers_left: u64 = 0
     pub local_fin: bool = false
     pub remote_fin: bool = false
     pub cursor_supported: bool = false
@@ -486,14 +490,55 @@ priv fn send_control(registry: u64, l: WorkerState, fd: i32, kind: u8, nonce: [u
 }
 
 priv fn authenticate_path(registry: u64, l: WorkerState, fd: i32) -> bool needs { Sodium, Sys } {
+    measure_path(registry,l,fd,0)
+}
+
+priv fn measure_path(registry: u64, l: WorkerState, fd: i32, baseline: i64) -> bool needs { Sodium, Sys } {
     let nonce = Vec.filled<u8>(16, 0)
     Sodium.random(mut nonce)
-    let until = Sys.monotonic_ms() + 600
+    let start = Sys.monotonic_ms()
+    let until = start + 600
     if !send_control(registry, l, fd, transport.LAN_HELLO, nonce, until) { return false }
     let .Some(msg) = unpack_frame(registry, l, fd, until) else { return false }
     if msg.seq != 0 || msg.kind != transport.LAN_REPLY || msg.id != 0 || msg.payload.len() != 32 { return false }
     if Sodium.memcmp(nonce, msg.payload[0..16], 16) != 0 { return false }
+    if baseline > 0 && !transport.improves(baseline,Sys.monotonic_ms()-start) { return false }
     send_control(registry, l, fd, transport.LAN_CONFIRM, msg.payload[16..32], until)
+}
+
+priv fn accept_transit(registry: u64, mut l: WorkerState, invite: [u8]) -> bool needs { Sodium, Sys } {
+    if l.offers_left == 0 || !transport.valid_transit(invite) { return true }
+    l.offers_left -= 1
+    let until = Sys.monotonic_ms()+600
+    for pass in 0..2u64 {
+        for i in 0..((invite.len-64)/20) {
+            if !is_live(registry,l.id) || Sys.monotonic_ms() >= until { return true }
+            let fd = dial_candidate(l,invite[64+i*20..84+i*20],pass == 1,until)
+            if fd < 0 { continue }
+            // Admission keys are single-use. All subsequent records, including
+            // latency measurements, use the existing endpoint session keys.
+            let tx = std.mem.replace(mut l.tx,invite[0..32].to_vec())
+            let rx = std.mem.replace(mut l.rx,invite[32..64].to_vec())
+            let admitted = authenticate_path(registry,l,fd)
+            Sodium.clear(mut l.tx)
+            Sodium.clear(mut l.rx)
+            l.tx = move tx
+            l.rx = move rx
+            if !admitted { Sys.close(fd); continue }
+            for _round in 0..3u64 {
+                if !measure_path(registry,l,fd,l.baseline_ms) { Sys.close(fd); return true }
+            }
+            if l.direct_fd >= 0 { Sys.close(l.direct_fd) }
+            l.direct_fd = fd
+            l.offers_left = 0
+            l.progress = Sys.monotonic_ms()
+            for item in l.pending {
+                if !send_exact(registry,l,fd,item.bytes,l.progress+2000) { return fallback_to_relay(registry,mut l) }
+            }
+            return true
+        }
+    }
+    true
 }
 
 priv fn dial_candidate(l: WorkerState, entry: [u8], v6: bool, until: i64) -> i32 needs { Sys } {
@@ -668,6 +713,9 @@ priv fn receive_net(registry: u64, mut l: WorkerState, fd: i32) -> bool needs { 
         return direct && fallback_to_relay(registry, mut l)
     }
     let n = msg.payload.len()
+    if msg.kind == transport.TRANSIT && !direct && msg.id == 0 {
+        return accept_transit(registry,mut l,msg.payload)
+    }
     if msg.kind == transport.LAN { return !direct && msg.id == 0 && n > 0 && n <= 320 && n % 20 == 0 }
     if msg.kind == transport.BEAT { return !direct && msg.id == 0 && n == 0 }
     if msg.kind == transport.ACK {
@@ -676,12 +724,38 @@ priv fn receive_net(registry: u64, mut l: WorkerState, fd: i32) -> bool needs { 
         if msg.seq > first { retire_flights(mut l, msg.seq - first) }
         return true
     }
-    if msg.kind < transport.OPEN || msg.kind > transport.RESET || msg.seq > l.expected { return false }
+    if msg.kind < transport.OPEN || msg.kind > transport.RESET { return false }
+    // The new socket can overtake encrypted records still in the coordinator
+    // queue. Keep only gaps, with the same bound as the desktop receiver.
+    if msg.seq > l.expected {
+        if !direct || l.port == 0 || msg.seq-l.expected >= transport.WINDOW { return false }
+        l.reorder.expected = l.expected
+        let body = transport.encode(msg.kind,msg.id,msg.payload)
+        l.reorder.hold(msg.seq,body)
+    }
+    let ack = direct
     if msg.seq == l.expected {
         if !deliver_frame(registry, mut l, msg.kind, msg.id, msg.payload) { return false }
         l.expected += 1
+        if l.expected == 1 && l.opened && l.mode != "relay" {
+            l.baseline_ms = Sys.monotonic_ms()-l.open_at
+            if l.baseline_ms >= transport.SLOW_MS.to_i64() {
+                let .Some(wire) = pack_frame(l,transport.BEAT,0,transport.REQUEST_TRANSIT,[]) else { return false }
+                if !send_exact(registry,l,l.relay_fd,wire,Sys.monotonic_ms()+2000) { return false }
+                l.offers_left = transport.TRANSIT_LIMIT
+            }
+        }
+        if !l.reorder.held.is_empty() {
+            l.reorder.expected = l.expected
+            loop {
+                let .Some(item) = l.reorder.take() else { break }
+                if !deliver_frame(registry,mut l,item.body[4],std.bytes.load_u32_le(item.body,5),item.body[9..item.body.len()]) { return false }
+                l.expected += 1
+                ack = l.direct_fd >= 0
+            }
+        }
     }
-    !direct || send_control(registry, l, fd, transport.ACK, [], Sys.monotonic_ms() + 2000) || fallback_to_relay(registry, mut l)
+    !ack || send_control(registry, l, l.direct_fd, transport.ACK, [], Sys.monotonic_ms() + 2000) || fallback_to_relay(registry, mut l)
 }
 
 priv fn read_from_app(registry: u64, mut l: WorkerState, mut input: [u8]) -> bool needs { Sodium, Sys } {
@@ -717,6 +791,7 @@ priv fn pump_worker(registry: u64, mut l: WorkerState) needs { Sodium, Sys } {
             if l.target_host.len() > 255 { return }
             open_payload.push_str(l.target_host)
         }
+        l.open_at = Sys.monotonic_ms()
         if !emit_frame(registry, mut l, transport.OPEN, 1, open_payload.view_of()) { return }
     }
     let input_buf = Vec.filled<u8>(BODY, 0)
@@ -754,6 +829,7 @@ priv fn pump_worker(registry: u64, mut l: WorkerState) needs { Sodium, Sys } {
         if n < 0 || !is_live(registry, l.id) { return }
         if revents[0] != 0 {
             if !receive_net(registry, mut l, l.relay_fd) { return }
+            if l.direct_fd != fds[1] { continue }
             last = Sys.monotonic_ms()
         }
         if revents[1] != 0 && l.direct_fd >= 0 {

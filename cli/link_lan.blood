@@ -86,7 +86,12 @@ priv fn lan_read(sock: std.os.Fd, mut l: Link, kind: u8, until: u64) needs { std
 
 // Each TCP path must prove possession of both session keys with fresh nonces.
 priv fn lan_auth(sock: std.os.Fd, mut l: Link, dialing: bool) needs { std.sys.Net, std.sys.Poll, Sodium } fails { std.sys.IoError } {
-    let until = std.perf.now_ns() + DIRECT_AUTH_NS
+    checked_auth(sock,mut l,dialing,0)?
+}
+
+priv fn checked_auth(sock: std.os.Fd, mut l: Link, dialing: bool, baseline: u64) needs { std.sys.Net, std.sys.Poll, Sodium } fails { std.sys.IoError } {
+    let start = std.perf.now_ns()
+    let until = start + DIRECT_AUTH_NS
     let nonce = Vec.filled<u8>(16,0)
     Sodium.random(mut nonce)
     if dialing {
@@ -94,6 +99,7 @@ priv fn lan_auth(sock: std.os.Fd, mut l: Link, dialing: bool) needs { std.sys.Ne
         write_all(sock,l.wire[0..n],until)?
         lan_read(sock,mut l,transport.LAN_REPLY,until)?
         if !std.bytes.eq(nonce,l.plain[9..25]) { fail refused() }
+        if baseline != 0 && !transport.improves(baseline.to_i64(),((std.perf.now_ns()-start)/1000000).to_i64()) { fail refused() }
         let echo = Vec.new<u8>()
         echo.push_bytes(l.plain[25..41])
         let size = pack(mut l,transport.LAN_CONFIRM,0,0,echo)?

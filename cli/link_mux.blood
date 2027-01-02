@@ -78,6 +78,7 @@ priv fn deliver(mut l: Link, fd: std.os.Fd, udp: Option<std.os.Fd>, lan: Vec<std
     let index = find_channel(rows, id)
     if kind == transport.OPEN {
         if s.sending && s.service == "host-v1" && body.len == 9 {
+            if l.open_at != 0 && id == l.open_id { l.open_ms = (std.perf.now_ns()-l.open_at)/1000000; l.open_at = 0 }
             let .Some(i) = index else { return }
             if rows[i].negotiating {
                 rows[i].negotiating = false
@@ -196,6 +197,7 @@ priv fn flush_link(mut l: Link, queue: std.sync.Channel<LinkSample>, server: std
 }
 
 priv fn link_route(l: Link) -> str {
+    if l.via_device { return "relay" }
     if l.lan_active { if l.ipv6 { "ipv6" } else { "lan" } } else if l.direct.is_some() { "udp" } else { "relay" }
 }
 
@@ -213,26 +215,31 @@ priv fn multiplex(fd: std.os.Fd, server: std.sys.SocketAddr, listener: std.os.Fd
     defer { let _ = std.sync.Atomic.into_inner(move verified) }
     let probes = ScreenProbes {}
     defer dispose_screen_probes(move probes)
+    let jobs = TransitJobs {}
+    defer dispose_transit(move jobs)
+    let tx = l.tx.clone()
+    let rx = l.rx.clone()
+    defer Sodium.clear(mut tx)
+    defer Sodium.clear(mut rx)
     scope {
         let worker = fork { maintain_link(s, sk, queue, verified) }
+        let router = fork { transit_worker(s,sk,server,jobs,tx,rx) }
         let result = if s.sending {
-            let tx = l.tx.clone()
-            let rx = l.rx.clone()
             let dialer = fork { probe_screen_routes(probes, tx, rx) }
-            let outcome = try pump_link(fd, server, listener, s, sk, mut l, attached, queue, verified, probes)
+            let outcome = try pump_link(fd, server, listener, s, sk, mut l, attached, queue, verified, probes,jobs)
             probes.requests.close()
             std.tasks.Task.join_ok(move dialer)
-            Sodium.clear(mut tx)
-            Sodium.clear(mut rx)
             outcome
-        } else { try pump_link(fd, server, listener, s, sk, mut l, attached, queue, verified, probes) }
+        } else { try pump_link(fd, server, listener, s, sk, mut l, attached, queue, verified, probes,jobs) }
+        jobs.tasks.close()
+        std.tasks.Task.join_ok(move router)
         queue.close()
         std.tasks.Task.join_ok(move worker)
         result?
     }
 }
 
-priv fn pump_link(fd: std.os.Fd, server: std.sys.SocketAddr, listener: std.os.Fd, s: PeerSession, sk: [u8], mut l: Link, attached: bool, queue: std.sync.Channel<LinkSample>, verified: std.sync.Atomic<u64>, retries: ScreenProbes) needs { Interfaces, Screen, Windows, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Dns, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, Sodium } fails { std.sys.IoError } {
+priv fn pump_link(fd: std.os.Fd, server: std.sys.SocketAddr, listener: std.os.Fd, s: PeerSession, sk: [u8], mut l: Link, attached: bool, queue: std.sync.Channel<LinkSample>, verified: std.sync.Atomic<u64>, retries: ScreenProbes, jobs: TransitJobs) needs { Interfaces, Screen, Windows, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Dns, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, Sodium } fails { std.sys.IoError } {
     let udp: Option<std.os.Fd> = .None
     defer { if move udp is .Some(sock) { std.sys.Net.close_quiet(move sock) } }
     let udp_started = false
@@ -257,6 +264,8 @@ priv fn pump_link(fd: std.os.Fd, server: std.sys.SocketAddr, listener: std.os.Fd
     let domain_sync_at: u64 = 0
     let heard = start
     let ready = false
+    let adaptive = s.screen == 0 && s.service == "host-v1" && std.sys.Env.var("TANDEM_ADAPTIVE_ROUTING") != .Some("0")
+    let selection = TransitSelection {}
     let screen = screen_start(s.screen, s.peer[69..s.peer.len()].clone())?
     let relay_record = RecordReader {}
     let lan_record = RecordReader {}
@@ -281,16 +290,28 @@ priv fn pump_link(fd: std.os.Fd, server: std.sys.SocketAddr, listener: std.os.Fd
             if ready || s.screen == 0 { next_ipv6 = screen_route_tick(retries,mut l,mut lan) }
             else if !l.lan_candidates.is_empty() { next_ipv6 = lan_connect(mut l,mut lan) }
         }
+        let switching = adaptive && transit_tick(mut selection,jobs,s.sending,fd,mut l,mut lan,now)?
+        if switching { next_ipv6 = false }
         if lan.len_linear() > (if l.lan_active { 1u64 } else { 0u64 }) {
             if l.lan_active { close_at(mut lan,0) }
-            if !l.window.pending.is_empty() { fallback(mut l,fd)? }
+            if switching {
+                if (try resume_transit(l,lan.view_linear()[0])).is_err() {
+                    fallback(mut l,fd)?
+                    close_at(mut lan,0)
+                    advertised = 0
+                    continue
+                }
+                l.window.tcp_min_rtt = 0
+                l.window.last_ack_progress = std.perf.now_ns()
+            } else if !l.window.pending.is_empty() { fallback(mut l,fd)? }
+            l.via_device = switching
             l.lan_active = true
             l.media_path = MediaPath {}
             lan_record = RecordReader {}
             l.ipv6 = next_ipv6
             l.direct = .None
             while listeners.len_linear() > 0 { close_at(mut listeners,0) }
-            std.sys.Stdio.write_out(if l.ipv6 { "ipv6\n" } else { "lan\n" })?
+            std.sys.Stdio.write_out(if switching { "relay\n" } else if l.ipv6 { "ipv6\n" } else { "lan\n" })?
         }
         let media_udp = l.lan_active && screen.caps != 0 && s.udp_enabled
         if !udp_started && s.udp_enabled && (media_udp || (!l.lan_active && now >= start+350000000)) {
@@ -462,6 +483,7 @@ priv fn pump_link(fd: std.os.Fd, server: std.sys.SocketAddr, listener: std.os.Fd
                 }
                 apps.push_linear(move app)
                 rows.push(ChannelState { id: next, negotiating, port: port.to_u16() })
+                if adaptive && now >= selection.next { l.open_at = std.perf.now_ns(); l.open_id = next }
                 emit(mut l, fd, udp, lan, transport.OPEN, next, payload)?
                 next += 1
                 continue

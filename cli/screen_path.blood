@@ -59,12 +59,16 @@ priv fn probe_screen_routes(p: ScreenProbes, tx: Vec<u8>, rx: Vec<u8>) needs { S
         if sockets.len_linear() == 0 { continue }
         let .Ok(socket) = try sockets.swap_remove(0) else { return }
         let route = ScreenRoute { socket: move socket, remote: probe.lan_remote.clone(), ipv6 }
-        let sent = p.replies.try_send(move route)
-        if move sent is .Err(err) {
-            match move err {
-                .Closed { item } => { close_screen_route(move item) }
-                .Full { item } => { close_screen_route(move item) }
-            }
+        publish_route(p.replies,move route)
+    }
+}
+
+priv fn publish_route(replies: std.sync.Channel<ScreenRoute>, move route: ScreenRoute) needs { std.sys.Net } {
+    let sent = replies.try_send(move route)
+    if move sent is .Err(err) {
+        match move err {
+            .Closed { item } => { close_screen_route(move item) }
+            .Full { item } => { close_screen_route(move item) }
         }
     }
 }

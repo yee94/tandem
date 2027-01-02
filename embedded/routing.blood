@@ -40,7 +40,7 @@ pub fn rank_window(current: RouteSample, candidate: RouteSample, goal: str, byte
     let b = route_cost(candidate, goal, bytes, bitrate, loss_limit)
     if current.failed && !candidate.failed { return RankDecision { promote: true, costMs: b, reason: "failed" } }
     if a < 0 || b < 0 { return RankDecision { costMs: b } }
-    if b >= a || b * 5 > a * 4 { return RankDecision { costMs: b, reason: "hold_down" } }
+    if !transport.improves(a,b) { return RankDecision { costMs: b, reason: "hold_down" } }
     let n = if streak >= 2 { 3u64 } else { streak + 1 }
     let promote = n == 3 && elapsed >= 30000
     RankDecision { promote, streak: n, costMs: b, reason: if promote { "lower_cost" } else { "hold_down" } }

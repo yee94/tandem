@@ -227,6 +227,31 @@ with contextlib.ExitStack() as stack:
         print('direct write failure, relay replay and byte ordering passed')
     s.shutdown(socket.SHUT_WR)
     assert s.recv(1)==b''
+    if route != b'relay':
+        (base/'Carol').mkdir()
+        run('Carol','login',data=login)
+        carol = run('Carol','identity')
+        run('Alice','approve',carol)
+        assert run('Carol','whoami') == 'lab'
+        assert carol in run('Bob','discover')
+        via = run('Carol','link','host',bob,job=True,cli=host)
+        assert line(via) == b'waiting'
+        proc = share()
+        lib.delay_open()
+        s = connect(config.replace(b'\trelay',b'\tsplit')+carol.encode()+b'\n',port)
+        s.sendall(b'ping')
+        assert read(s,4) == b'ping'
+        assert line(via) == b'connected'
+        assert any(line(proc) == b'relay' for _ in range(3))
+        for stage in ('transit','fallback'):
+            if stage == 'fallback':
+                via.terminate()
+                via.wait(5)
+            payload = os.urandom(160000)
+            s.sendall(payload)
+            assert read(s,len(payload)) == payload, stage
+        s.close()
+        print('mobile device relay, live fallback and byte ordering passed')
     lib.disable_lan()
     proc = share()
     s = connect(config.replace(b'\trelay',b'\tsplit'),port)

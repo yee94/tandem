@@ -13,6 +13,12 @@ priv struct Link {
     lan_start: u64 = 0
     lan_active: bool = false
     lan_remote: str = ""
+    via_device: bool = false
+    transit_request: bool = false
+    transit_offer: Vec<u8> = []
+    open_at: u64 = 0
+    open_id: u32 = 0
+    open_ms: u64 = 0
     services: Vec<Transfer> = []
     ipv6: bool = false
     dual: bool = false
@@ -86,6 +92,8 @@ priv fn fallback(mut l: Link, fd: std.os.Fd) needs { std.sys.Net, std.sys.Stdio 
         l.udp_pause = if now < l.udp_since+30_000_000_000 { std.num.min<u64>(l.udp_pause*2, 60_000_000_000) } else { 3_000_000_000 }
     }
     l.lan_active = false
+    l.via_device = false
+    l.open_ms = 0
     l.media_path = MediaPath {}
     l.direct = .None
     l.cooldown = now+l.udp_pause
@@ -137,6 +145,11 @@ priv fn ingest(mut l: Link, udp: Option<std.os.Fd>, packet: [u8], source: Option
     if !transport.valid(l.plain[0..n]) { fail refused() }
     let kind = l.plain[4]
     let now = std.perf.now_ns()
+    if kind == transport.TRANSIT {
+        if source.is_none() { l.transit_offer = l.plain[9..n].to_vec() }
+        return
+    }
+    if kind == transport.BEAT && source.is_none() && seq == transport.REQUEST_TRANSIT { l.transit_request = true }
     if kind >= transport.MEDIA {
         if source is .Some(addr) {
             if l.lan_active {

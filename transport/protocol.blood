@@ -68,6 +68,7 @@ pub fn valid(b: [u8]) -> bool {
     }
     if kind >= OPEN && kind <= RESET { return id != 0 && n == 0 }
     if id != 0 { return false }
+    if kind == TRANSIT { return valid_transit(b[HEADER..b.len]) }
     if kind == MEDIA { return n > 9 && n <= UDP_BODY }
     if kind == FEEDBACK { return n == 2 && b[9] <= 3 && b[10] <= 1 }
     if kind == INPUT { return n > 0 && n <= 64 }

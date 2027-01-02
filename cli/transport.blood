@@ -89,6 +89,7 @@ priv struct PeerSession {
     sending: bool
     zone: str = routes.DEFAULT_ZONE
     catalog: bool = false
+    transit: bool = false
     service: str = ""
     target_port: u16 = 0
     auto: bool = false
@@ -332,17 +333,19 @@ priv fn handshake(fd: std.os.Fd, mut s: PeerSession, sk: [u8], mut rx: [u8], mut
     if Sodium.ephemeral(mut pk, mut secret) != 0 { fail refused() }
     let peer_key = s.peer[4..68]
     let local = std.enc.hex_str(pk)
-    let request = if s.catalog { "$local|ports-v1" } else if s.service == "host-v1" && s.screen == screen_role("view") { "$local|screen-v1" } else { local.clone() }
+    let request = if s.transit { "$local|transit-v1" } else if s.catalog { "$local|ports-v1" } else if s.service == "host-v1" && s.screen == screen_role("view") { "$local|screen-v1" } else { local.clone() }
     send_box(fd, peer_key, request)?
     let hello = receive_box(fd, sk)?
     if hello.len() == 2 && hello[1] == "ports-v1" && s.auto && !s.sending && s.service == "host-v1" && s.screen == 0 {
         s.catalog = true
+    } else if hello.len() == 2 && hello[1] == "transit-v1" && s.auto && !s.sending && s.service == "host-v1" && s.screen == 0 {
+        s.transit = true
     } else { select_screen(mut s, hello)? }
     let remote = std.enc.hex_decode_vec(hello[0]) ?? []
     if remote.len() != 32 || std.enc.hex_str(remote) != hello[0] { fail refused() }
     let pair = if s.sending { "${s.mine}|${s.peer}|$local|${hello[0]}" } else { "${s.peer}|${s.mine}|${hello[0]}|$local" }
     let protocol = if !s.auto { "Tandem/stream/v1" } else if s.udp_enabled { "Tandem/TDP2" } else { "Tandem/TDP2/tcp" }
-    let scope = if s.catalog { "ports-v1" } else if s.screen != 0 { "screen-v1" } else { s.service.clone() }
+    let scope = if s.transit { "transit-v1" } else if s.catalog { "ports-v1" } else if s.screen != 0 { "screen-v1" } else { s.service.clone() }
     let context = "$protocol|${s.pin}|${s.account}|${s.issuer}|${s.anchor}|$scope|$pair"
     let proof = signed(sk, context)?
     send_box(fd, peer_key, proof[(context.len()+1)..proof.len()].clone())?
