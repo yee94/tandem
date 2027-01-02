@@ -292,6 +292,9 @@ priv fn draw_feedback_strip(s: AppState, t: shadcn.Theme, sc: SemanticColors, mu
                     }
                 }
             }
+            if n.copy_detail {
+                shadcn.button(mut v, "copy_diagnostic", if n.copied { cat.common.copied } else { cat.common.copy }, shadcn.ButtonProps { variant: .Ghost, size: .Sm }, t, .CopyDiagnostic)
+            }
             shadcn.button(
                 mut v,
                 "notice_close",

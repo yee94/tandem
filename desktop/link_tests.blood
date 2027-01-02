@@ -1,5 +1,58 @@
 namespace tandem_ui
 
+priv fn exited_viewer(script: str, windows_script: str) -> LinkJob needs { std.sys.Process, std.sys.Env } fails { std.sys.IoError } {
+    let shell = if std.os.windows() { std.sys.Env.var("ComSpec") ?? "C:\\Windows\\System32\\cmd.exe" } else { "/bin/sh" }
+    let cmd = std.sys.command(shell)
+    cmd.args = if std.os.windows() { ["/d", "/c", windows_script.clone()] } else { ["-c", script.clone()] }
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Capture, own_group: true, reset_sigpipe: true })?
+    let _ = child.wait_within(2000000000) ?? .None
+    let job = LinkJob { active: true, args: ["link", "desktop"], phase: .CheckingAccount }
+    if move sync_link(.Some(move child), mut job, "", .En) is .Some(left) { left.abort(); assert false }
+    move job
+}
+
+test "desktop exit preserves the last stage and safe diagnostics from the child" {
+    provide { std.sys.SystemProcess, std.sys.SystemEnv } {
+        let job = exited_viewer("echo waiting; echo 'private.example 192.0.2.1:1234' >&2; exit 17", "echo waiting & echo private.example 192.0.2.1:1234 1>&2 & exit /b 17")?
+        assert !job.active && job.phase is .Connecting
+        assert job.failure.contains("17") && job.failure.contains(i18n.catalog(.En).devices.stage_peer)
+        assert !job.failure.contains("private.example") && !job.failure.contains("192.0.2.1") && !job.failure.contains("Screen Recording")
+        let normal = exited_viewer("echo waiting; echo screen", "echo waiting & echo screen")?
+        assert normal.phase is .Connected && normal.failure.is_empty()
+        let early = exited_viewer("echo first-frame", "echo first-frame")?
+        assert early.failure.contains("0") && early.failure.contains(i18n.catalog(.En).devices.stage_frame)
+        let denied = exited_viewer("echo first-frame; echo screen-error 1; exit 1", "echo first-frame & echo screen-error 1 & exit /b 1")?
+        assert denied.failure.contains(i18n.catalog(.En).devices.desktop_permission_required)
+        let capture = exited_viewer("echo first-frame; echo screen-error 2; exit 1", "echo first-frame & echo screen-error 2 & exit /b 1")?
+        assert capture.failure.contains(i18n.catalog(.En).devices.desktop_capture_failed) && !capture.failure.contains("Screen Recording")
+        let missing = LinkJob { active: true, args: ["link", "desktop"] }
+        if move sync_link(.None, mut missing, "", .En) is .Some(left) { left.abort(); assert false }
+        assert !missing.active && missing.failure.contains(i18n.catalog(.En).desktop_cli.io_not_found)
+    }
+}
+
+test "desktop diagnostics use only localized allowlisted messages and never include host titles" {
+    for locale in i18n.ALL_LOCALES {
+        let t = i18n.catalog(locale)
+        assert desktop_error("private.example\n${t.cli.link_closed}\n",locale) == t.cli.link_closed
+        assert desktop_error("${t.cli.link_closed} secret",locale).is_empty()
+        let job = LinkJob {}
+        link_output(mut job,"dialing\nwaiting\nhand")
+        assert desktop_stage(job,locale) == t.devices.stage_peer
+        link_output(mut job,"shake\n")
+        assert desktop_stage(job,locale) == t.devices.stage_handshake
+        link_output(mut job,"viewer\nfirst-frame\n")
+        assert desktop_stage(job,locale) == t.devices.stage_frame
+    }
+    let s = AppState { pending: .None, notice: .Some(Notice { tone: .Warn, title: "private.example", detail: "safe", copy_detail: true }) }
+    let cmds = ui.Cmds.new<Msg>()
+    reduce(mut s, .CopyDiagnostic, mut cmds)
+    assert take_pending(mut s) is .CopyDiagnostic
+    reduce(mut s, .DismissNotice, mut cmds)
+    reduce(mut s, .CopyDiagnostic, mut cmds)
+    assert take_pending(mut s) is .None
+}
+
 test "custom suffix is validated before applying and used in quick access" {
     let s = AppState { account: .Some("studio"), pending: .None, nav: .Domains }
     s.domains.zone_input.set("bad.local")

@@ -130,6 +130,16 @@ priv fn flush_pending(
             true
         }
         .None => false
+        .CopyDiagnostic => {
+            let .Some(n) = s.notice else { return false }
+            if !n.copy_detail { return false }
+            let copied = false
+            let _ = r.with_window(ui.app.MAIN) { mut w => copied = w.clipboard_write(n.detail) }
+            let updated = n.clone()
+            updated.copied = copied
+            s.notice = .Some(move updated)
+            true
+        }
         .CopyAgent => {
             let .Some(path) = s.cli_path else { return false }
             if !s.agent_enabled { return false }
@@ -484,11 +494,15 @@ priv fn run_desktop() -> u8 needs { ui.WindowHost, std.sys.Process, std.sys.Fs, 
             if guide_marker is .Some(path) { let _ = try std.sys.write_text(path, "seen") }
             changed = true
         }
-        let opening = state.remote_desktop.active && !(state.remote_desktop.phase is .Connected)
+        let was_active = state.remote_desktop.active
         remote_desktop = sync_link(move remote_desktop, mut state.remote_desktop, cli, state.locale)
-        if opening && !state.remote_desktop.active {
-            let dev = i18n.catalog(state.locale).devices
-            state.notice = .Some(Notice { tone: .Warn, title: i18n.fmt1(dev.desktop_connect_failed_title, "host", state.remote_desktop.host), detail: dev.desktop_connect_failed_detail })
+        if was_active && !state.remote_desktop.active {
+            changed = true
+            if !state.remote_desktop.failure.is_empty() {
+                let dev = i18n.catalog(state.locale).devices
+                let title = if state.remote_desktop.phase is .Connected { dev.link_desktop_disconnected } else { i18n.fmt1(dev.desktop_connect_failed_title, "host", state.remote_desktop.host) }
+                state.notice = .Some(Notice { tone: .Warn, title, detail: state.remote_desktop.failure.clone(), copy_detail: true })
+            }
         }
         if before_phase != state.remote_desktop.phase || before_route != state.remote_desktop.route_key { changed = true }
         if std.os.macos() {

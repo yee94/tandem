@@ -25,6 +25,7 @@ pub const FEEDBACK: u8 = 17
 pub const INPUT: u8 = 18
 pub const SCREEN_CAPS: u8 = 19
 pub const MEDIA_ADDR: u8 = 20
+pub const SCREEN_ERROR: u8 = 22
 pub const HEADER: u64 = 9
 pub const UDP_BODY: u64 = 1200 - 56 - HEADER
 pub const TCP_BODY: u64 = 65536 - 56 - HEADER
@@ -73,6 +74,7 @@ pub fn valid(b: [u8]) -> bool {
     if kind == FEEDBACK { return n == 2 && b[9] <= 3 && b[10] <= 1 }
     if kind == INPUT { return n > 0 && n <= 64 }
     if kind == SCREEN_CAPS { return n == 1 && (b[9] == 1 || b[9] == 3) }
+    if kind == SCREEN_ERROR { return n == 1 && b[9] >= 1 && b[9] <= 3 }
     if kind == MEDIA_ADDR { return n > 0 && n <= 16*ADDRESS && n%ADDRESS == 0 }
     if kind == PLATFORM { return n == 0 || (n == 1 && b[9] >= 1 && b[9] <= 3) }
     if kind == PORTS { return n <= 6143 }

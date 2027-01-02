@@ -15,7 +15,11 @@ pub enum LinkMsg {
 pub enum LinkPhase {
     Idle
     CheckingAccount
+    Dialing
     Connecting
+    Handshake
+    Viewer
+    FirstFrame
     Connected
     LocalUnavailable
     Ready
@@ -31,6 +35,8 @@ pub struct LinkJob {
     pub phase: LinkPhase = .Idle
     pub route_key: str = ""
     pub tail: str = ""
+    pub failure: str = ""
+    pub screen_error: u8 = 0
 }
 
 priv fn open_service_editor(mut s: AppState, card: PairCard) {
@@ -87,7 +93,14 @@ priv fn link_output(mut job: LinkJob, chunk: str) {
         else if line == "lan" || line == "ipv6" || line == "udp" || line == "relay" { job.route_key = line.clone() }
         else if line == "direct" { job.route_key = "udp" }
         else if line == "screen" || (line.starts_with("local ") && job.args.get_cloned(1) == .Some("desktop")) { job.phase = .Connected }
+        else if line == "dialing" { job.phase = .Dialing }
         else if line == "waiting" { job.phase = .Connecting }
+        else if line == "handshake" { job.phase = .Handshake }
+        else if line == "viewer" { job.phase = .Viewer }
+        else if line == "first-frame" { job.phase = .FirstFrame }
+        else if line == "screen-error 1" { job.screen_error = 1 }
+        else if line == "screen-error 2" { job.screen_error = 2 }
+        else if line == "screen-error 3" { job.screen_error = 3 }
         else if line == "unavailable" { job.phase = .LocalUnavailable }
     }
     job.tail = lines[lines.len()-1].clone()
@@ -104,27 +117,89 @@ priv fn stop_link(move current: Option<std.sys.IoChild>) needs { std.sys.Process
     }
 }
 
+// Only catalog messages may reach the notice or clipboard. Never retain raw stderr.
+priv fn desktop_error(text: str, locale: i18n.Locale) -> str {
+    let t = i18n.catalog(locale).cli
+    for line in text.lines() {
+        let msg = line.trim()
+        if msg == t.link_closed || msg == t.crypto_init_failed || msg == t.link_unknown_option || msg == t.device_unavailable || msg == t.desktop_not_authorized { return msg.clone() }
+    }
+    ""
+}
+
+priv fn desktop_stage(job: LinkJob, locale: i18n.Locale) -> str {
+    let d = i18n.catalog(locale).devices
+    match job.phase {
+        .CheckingAccount => d.stage_account
+        .Dialing => d.stage_network
+        .Connecting => d.stage_peer
+        .Handshake => d.stage_handshake
+        .Viewer => d.stage_viewer
+        .FirstFrame => d.stage_frame
+        _ => d.connect_desktop
+    }
+}
+
 priv fn sync_link(move current: Option<std.sys.IoChild>, mut job: LinkJob, cli: str, locale: i18n.Locale) -> Option<std.sys.IoChild> from {} needs { std.sys.Process, std.sys.Env } {
     if !job.active { stop_link(move current); return .None }
+    let desktop = job.args.get_cloned(1) == .Some("desktop")
     if move current is .Some(child) {
         let b = std.bytes.Bytes.with_capacity(512)
         let n = child.read_stdout_within(mut b, 0) ?? 0
         if n > 0 { link_output(mut job, b.to_str() ?? "") }
-        if (child.try_wait() ?? .Some(.Unknown)).is_none() { return .Some(move child) }
-        child.abort()
+        if desktop {
+            let err = std.bytes.Bytes.with_capacity(512)
+            if (child.read_stderr_within(mut err, 0) ?? 0) > 0 && job.failure.is_empty() { job.failure = desktop_error(err.to_str() ?? "", locale) }
+        }
+        let status = child.try_wait() catch {
+            std.sys.IoError { kind, .. } => {
+                child.abort()
+                job.active = false
+                job.system_domains = .Checking
+                job.proxy_conflict = false
+                if desktop { job.failure = cli_error_message(.UnknownExit { action: desktop_stage(job, locale), detail: io_kind_label(kind, locale) }, locale) }
+                return .None
+            }
+        }
+        let .Some(exit) = status else { return .Some(move child) }
+        if desktop {
+            // The final screen notification may arrive between the read and try_wait.
+            if (try child.close()) is .Ok(out) {
+                link_output(mut job, out.stdout)
+                if job.failure.is_empty() { job.failure = desktop_error(out.stderr, locale) }
+            }
+            let action = desktop_stage(job, locale)
+            let d = i18n.catalog(locale).devices
+            let detail = match job.screen_error {
+                1 => d.desktop_permission_required
+                2 => d.desktop_capture_failed
+                3 => d.desktop_busy
+                _ => job.failure.clone()
+            }
+            job.failure = match exit {
+                .Code { code } => if code == 0 && job.phase is .Connected { "" } else if code == 0 {
+                    i18n.fmt1(i18n.catalog(locale).devices.desktop_connect_failed_detail, "stage", action)
+                } else { cli_error_message(.NonZero { action, code, detail }, locale) }
+                .Signal { number } => cli_error_message(.Signaled { action, signal: number, detail }, locale)
+                .Unknown => cli_error_message(.UnknownExit { action, detail }, locale)
+            }
+        } else { child.abort() }
     } else if std.path.is_abs(cli) {
         let cmd = std.sys.command(cli)
         cmd.args = job.args.clone()
         cmd.env = cli_env_with_lang(locale)
-        let opts = std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Null, own_group: true, reset_sigpipe: true }
+        let opts = std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: if desktop { .Capture } else { .Null }, own_group: true, reset_sigpipe: true }
         let result: std.Result<std.sys.IoChild,std.sys.IoError> = try std.sys.spawn_io(cmd, opts)
-        if move result is .Ok(child) { return .Some(move child) }
-    }
+        match move result {
+            .Ok(child) => return .Some(move child)
+            .Err(e) => if desktop { job.failure = i18n.fmt1(i18n.catalog(locale).devices.desktop_launch_failed, "reason", io_kind_label(e.kind, locale)) }
+        }
+    } else if desktop { job.failure = i18n.fmt1(i18n.catalog(locale).devices.desktop_launch_failed, "reason", i18n.catalog(locale).desktop_cli.io_not_found) }
     job.active = false
     job.system_domains = .Checking
     job.proxy_conflict = false
     job.route_key = ""
-    job.phase = .Idle
+    if !desktop { job.phase = .Idle }
     .None
 }
 

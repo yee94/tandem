@@ -10,6 +10,9 @@ static uint32_t role;
 static void *capture;
 static int displayLock = -1;
 static atomic_bool ended, ready, needSync;
+// Negative results are mapped to fixed SCREEN_ERROR values by the host.
+static atomic_int screenFailure;
+static int missingPermission = -1;
 static atomic_uchar codecReady;
 static BOOL streaming;
 static NSMutableArray<NSData *> *queue;
@@ -119,11 +122,13 @@ static void onJPEGRect(void *ctx, uint16_t x, uint16_t y, uint16_t w, uint16_t h
     }
 }
 static void onEnd(void *ctx, const char *code) {
+    if (code && !strcmp(code, "permission_required")) screenFailure = -1;
+    else if (code && (!strcmp(code, "capture_failed") || !strcmp(code, "virtual_display_unavailable") || !strcmp(code, "curtain_unavailable"))) screenFailure = -2;
     NSLog(@"Tandem: session ended");
     ended = true;
 }
 static void onReady(void *ctx, uint32_t w, uint32_t h, uint32_t lw, uint32_t lh, double scale, uint8_t codec, uint8_t virt) {
-    if (!virt) ended = true;
+    if (!virt) { screenFailure = -2; ended = true; }
     else { codecReady = codec; ready = true; }
 }
 
@@ -485,16 +490,14 @@ int32_t td_screen_open(uint32_t mode, const uint8_t *name, size_t len) {
             // Only one process may change the display topology at a time.
             NSString *directory = [NSHomeDirectory() stringByAppendingPathComponent:@".tandem"];
             displayLock = open(directory.fileSystemRepresentation,O_RDONLY|O_DIRECTORY|O_CLOEXEC|O_NOFOLLOW);
-            if (displayLock < 0 || flock(displayLock,LOCK_EX|LOCK_NB) != 0) return 0;
+            if (displayLock < 0) return 0;
+            if (flock(displayLock,LOCK_EX|LOCK_NB) != 0) return errno == EWOULDBLOCK ? -3 : 0;
             uint8_t screen=0, input=0;
             tandem_rd_check_permissions(&screen,&input);
             if (!screen || !input) {
-                tandem_rd_request_permission(screen ? 1 : 0);
-                const TandemRdStrings *s = td_strings();
-                NSAlert *alert = [NSAlert new];
-                alert.messageText = td_ns(screen ? s->perm_accessibility_title : s->perm_screen_title);
-                alert.informativeText = td_ns(s->perm_info);
-                [alert runModal]; return 0;
+                // Report the failure to the viewer before a local dialog blocks the main thread.
+                missingPermission = screen ? 1 : 0;
+                return -1;
             }
             const TandemRdStrings *s = td_strings();
             sharing = [NSStatusBar.systemStatusBar statusItemWithLength:NSVariableStatusItemLength];
@@ -576,7 +579,7 @@ int32_t td_screen_pump(void) {
             if (!dispatchCanvasKey(e)) [NSApp sendEvent:e];
         }
         [NSApp updateWindows];
-        if (ended) return 0;
+        if (ended) return screenFailure;
         if (role==4) updateStatus(); else {
             pollCopy();
             if (streaming && capture) [(__bridge TandemRemoteDesktopSession *)capture sampleCaret:&hostCaret];
@@ -720,5 +723,15 @@ void td_screen_close(void) {
         [queue removeAllObjects];
         [video removeAllObjects];
         jpegDirtyEnabled = NO;
+        if (missingPermission >= 0) {
+            int kind = missingPermission;
+            missingPermission = -1;
+            tandem_rd_request_permission(kind);
+            const TandemRdStrings *s = td_strings();
+            NSAlert *alert = [NSAlert new];
+            alert.messageText = td_ns(kind ? s->perm_accessibility_title : s->perm_screen_title);
+            alert.informativeText = td_ns(s->perm_info);
+            [alert runModal];
+        }
     }
 }

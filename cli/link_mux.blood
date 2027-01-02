@@ -265,10 +265,11 @@ priv fn pump_link(fd: std.os.Fd, server: std.sys.SocketAddr, listener: std.os.Fd
     let ready = false
     let adaptive = s.screen == 0 && s.service == "host-v1" && std.sys.Env.var("TANDEM_ADAPTIVE_ROUTING") != .Some("0")
     let selection = TransitSelection {}
-    let screen = screen_start(s.screen, s.peer[69..s.peer.len()].clone())?
+    let screen = screen_start(s.screen, s.peer[69..s.peer.len()].clone(), mut l, fd)?
+    defer screen_close(s.screen)
+    if attached && screen.viewer { std.sys.Stdio.write_out("first-frame\n")? }
     let relay_record = RecordReader {}
     let lan_record = RecordReader {}
-    defer screen_close(s.screen)
     l.started = start
     defer flush_link(mut l, queue, std.perf.now_ns())
     loop {
@@ -411,6 +412,12 @@ priv fn pump_link(fd: std.os.Fd, server: std.sys.SocketAddr, listener: std.os.Fd
                 } else if screen.viewer && screen.caps != 0 { receive_media_batch(mut screen,mut l,fd,udp,mut buf)? }
                 else { receive_packet(mut l, udp, mut buf) ?? .None }
                 if l.realtime_size != 0 {
+                    if l.plain[4] == transport.SCREEN_ERROR {
+                        if token == 1 && screen.viewer && attached {
+                            std.sys.Stdio.write_out("screen-error ${l.plain[9]}\n")?
+                        }
+                        fail refused()
+                    }
                     if s.screen == 0 || !screen.started { fail refused() }
                     if l.plain[4] == transport.MEDIA_ADDR {
                         if s.udp_enabled && screen.caps != 0 && l.lan_active { learn_media(mut l) }

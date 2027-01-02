@@ -143,6 +143,16 @@ pub struct DeviceStrings {
     pub check_peer_failed_title: str
     pub desktop_connect_failed_title: str
     pub desktop_connect_failed_detail: str
+    pub desktop_launch_failed: str
+    pub stage_account: str
+    pub stage_network: str
+    pub stage_peer: str
+    pub stage_handshake: str
+    pub stage_viewer: str
+    pub stage_frame: str
+    pub desktop_permission_required: str
+    pub desktop_capture_failed: str
+    pub desktop_busy: str
     pub link_verifying: str
     pub link_desktop_connected: str
     pub link_connecting_desktop: str

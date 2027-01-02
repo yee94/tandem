@@ -1,5 +1,31 @@
 namespace tandem
 
+test "desktop startup errors carry one authenticated reason before the first frame" {
+    assert !transport.valid(transport.encode(transport.SCREEN_ERROR, 1, [1]))
+    assert !transport.valid(transport.encode(transport.SCREEN_ERROR, 0, [4]))
+    assert !transport.valid(transport.encode(transport.SCREEN_ERROR, 0, [1,2]))
+    if std.os.windows() { return }
+    provide { std.sys.Host, Sodium } {
+        assert Sodium.init() >= 0
+        let (a,b) = std.sys.Unix.pair()?
+        defer std.sys.Net.close_quiet(move a)
+        defer std.sys.Net.close_quiet(move b)
+        std.sys.Net.set_nonblocking(b,true)?
+        let host = Link { tx: Vec.filled<u8>(32,1), rx: Vec.filled<u8>(32,2) }
+        let viewer = Link { tx: Vec.filled<u8>(32,2), rx: Vec.filled<u8>(32,1) }
+        let reader = RecordReader {}
+        let udp: Option<std.os.Fd> = .None
+        defer { if move udp is .Some(sock) { std.sys.Net.close_quiet(move sock) } }
+        report_screen_error(mut host,a,0)
+        assert !receive_record(mut reader,mut viewer,b,udp)?
+        for reason in [1u8,2u8,3u8] {
+            report_screen_error(mut host,a,-reason.to_i32())
+            assert receive_record(mut reader,mut viewer,b,udp)?
+            assert viewer.realtime_size == 10 && viewer.plain[4] == transport.SCREEN_ERROR && viewer.plain[9] == reason
+        }
+    }
+}
+
 test "partial desktop records yield to input between header and payload" {
     if std.os.windows() { return }
     provide { std.sys.Host, Sodium } {

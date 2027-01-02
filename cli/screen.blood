@@ -92,10 +92,20 @@ priv fn receive_record(mut r: RecordReader, mut l: Link, fd: std.os.Fd, udp: Opt
     true
 }
 
-priv fn screen_start(role: u32, host: str) -> ScreenSession needs { Screen } fails { std.sys.IoError } {
+priv fn report_screen_error(mut l: Link, fd: std.os.Fd, result: i32) needs { Sodium, std.sys.Net } {
+    let reason: u8 = match result { -1 => 1, -2 => 2, -3 => 3, _ => return }
+    control(mut l, fd, transport.SCREEN_ERROR, [reason]) ?? ()
+}
+
+priv fn screen_start(role: u32, host: str, mut l: Link, fd: std.os.Fd) -> ScreenSession needs { Screen, Sodium, std.sys.Net } fails { std.sys.IoError } {
     if role == 0 { return ScreenSession {} }
     if !std.os.macos() && !std.os.windows() { fail refused() }
-    if Screen.open(role,host) != 1 { fail refused() }
+    let result = Screen.open(role,host)
+    if result != 1 {
+        if role != 4 { report_screen_error(mut l,fd,result) }
+        if std.os.macos() && result < 0 { Screen.close() }
+        fail refused()
+    }
     ScreenSession { viewer: role == 4, out: Vec.filled<u8>(transport.SCREEN_MAX,0) }
 }
 
@@ -151,7 +161,11 @@ priv fn screen_receive(mut s: ScreenSession, packet: [u8]) needs { Screen } fail
 
 priv fn screen_tick(mut s: ScreenSession, mut l: Link, fd: std.os.Fd, udp: Option<std.os.Fd>, lan: Vec<std.os.Fd>) -> bool needs { Screen, std.sys.Net, std.sys.Poll, std.sys.Stdio, Sodium } fails { std.sys.IoError } {
     if !std.os.macos() && !std.os.windows() { fail refused() }
-    if Screen.pump() != 1 { return false }
+    let result = Screen.pump()
+    if result != 1 {
+        if !s.viewer { report_screen_error(mut l,fd,result) }
+        return false
+    }
     let direct = l.lan_active || l.direct.is_some()
     if std.os.macos() && !s.viewer && s.started && s.relay_hint != !direct {
         s.relay_hint = !direct
