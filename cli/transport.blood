@@ -151,11 +151,13 @@ priv fn connect_receiver(s: PeerSession, sk: [u8], addr: std.sys.SocketAddr, fal
     let listener = std.sys.Net.listen(addr, std.sys.ListenOptions { backlog: 4 })?
     defer std.sys.Net.close_quiet(move listener)
     let until = std.perf.now_ns() + MATCH_LIMIT
+    let announced = false
     if fallback is .Some(server) {
         let attempt: std.Result<std.os.Fd, std.sys.IoError> = try dial(server)
         if move attempt is .Ok(fd) {
             if (try join_bridge(fd, s, sk)).is_ok() {
                 std.sys.Stdio.eprintln("ready")
+                announced = true
                 if !(listener_ready(listener, fd, until) ?? true) && (try bridge_ready(fd, until)).is_ok() {
                     relayed = true
                     return move fd
@@ -164,7 +166,7 @@ priv fn connect_receiver(s: PeerSession, sk: [u8], addr: std.sys.SocketAddr, fal
             std.sys.Net.close_quiet(move fd)
         }
     }
-    std.sys.Stdio.eprintln("ready")
+    if !announced { std.sys.Stdio.eprintln("ready") }
     wait_socket(listener, .Readable, until)?
     std.sys.Net.accept_nonblocking(listener)?
 }
