@@ -505,7 +505,7 @@ priv fn pump_link(fd: std.os.Fd, server: std.sys.SocketAddr, listener: std.os.Fd
                 }
                 apps.push_linear(move app)
                 rows.push(ChannelState { id: next, negotiating, ingress, port: port.to_u16() })
-                if adaptive && !ingress && !carrying && now >= selection.next { l.open_at = std.perf.now_ns(); l.open_id = next }
+                if adaptive && !ingress && !carrying && !l.lan_active && l.open_at == 0 { l.open_at = std.perf.now_ns(); l.open_id = next }
                 emit(mut l, fd, udp, lan, transport.OPEN, next, payload)?
                 next += 1
                 continue
@@ -528,6 +528,7 @@ priv fn pump_link(fd: std.os.Fd, server: std.sys.SocketAddr, listener: std.os.Fd
         while i > 0 {
             i -= 1
             if rows[i].closed || (rows[i].sent_fin && rows[i].got_fin && rows[i].output.is_empty()) {
+                if l.open_at != 0 && l.open_id == rows[i].id { l.open_at = 0 }
                 close_at(mut apps, i)
                 let _ = rows.swap_remove(i) catch { _ => fail refused() }
             }

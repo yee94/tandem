@@ -76,6 +76,9 @@ class Service(socketserver.BaseRequestHandler):
             kind = self.request.recv(1)
             if kind == b'e':
                 self.request.sendall(b'e' * 100)
+            if kind == b'h':
+                while chunk := self.request.recv(8192):
+                    self.request.sendall(chunk)
             while kind == b'b':
                 self.request.sendall(bytes(65536))
 
@@ -247,6 +250,15 @@ with contextlib.ExitStack() as stack:
 
     if 'Carol' in binaries:
         held = connect(8)
+        if mixed:
+            held.sendall(b'h')
+            reader = held.makefile('rb')
+            def verify_stream(i):
+                payload = i.to_bytes(4, 'big') + bytes(range(256)) * 8
+                held.sendall(payload)
+                assert reader.read(len(payload)) == payload
+            for i in range(8):
+                verify_stream(i)
         times, failed = sample(8)
         report('device relay', times, failed)
         assert not failed and len(times) >= 3
@@ -261,8 +273,12 @@ with contextlib.ExitStack() as stack:
             assert ' transfer ' not in run('Alice', 'traffic')
         relay.terminate()
         relay.wait(5)
-        held.sendall(b'e')
-        assert held.makefile('rb').read(100) == b'e' * 100
+        if mixed:
+            for i in range(8, 12):
+                verify_stream(i)
+        else:
+            held.sendall(b'e')
+            assert held.makefile('rb').read(100) == b'e' * 100
         times, failed = sample(3)
         report('after relay exit', times, failed)
         assert not failed and times[0] >= DELAY, times

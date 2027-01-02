@@ -309,7 +309,7 @@ private final class TandemTunnelBridge {
         guard let session = manager.connection as? NETunnelProviderSession,
               let line = await sendProviderMessage(Data("stats".utf8), on: session),
               token == generation, session.status == .connected else { return false }
-        let values = line.split(separator: "\t").compactMap { UInt64($0) }
+        let values = line.split(separator: "\t", omittingEmptySubsequences: false).prefix(6).compactMap { UInt64($0) }
         guard values.count == 6 else { return false }
         stats = values
         Vein.tell("tunnel.stats", line)

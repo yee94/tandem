@@ -53,6 +53,59 @@ pub fn improves(current: i64, candidate: i64) -> bool {
     current >= 0 && candidate >= 0 && candidate < current && candidate * 5 <= current * 4
 }
 
+// Retain one peak per second so a burst of ACKs cannot dominate a window.
+pub struct RouteHistory {
+    pub peaks: Vec<u64> = []
+    pub seconds: Vec<u64> = []
+}
+
+pub fn observe_delay(mut h: RouteHistory, second: u64, delay: u64) {
+    if delay == 0 { return }
+    let n = h.peaks.len()
+    if n != 0 && h.seconds[n-1] == second {
+        h.peaks[n-1] = std.num.max<u64>(h.peaks[n-1],delay)
+        return
+    }
+    if n == 16 {
+        for i in 1..n { h.peaks[i-1] = h.peaks[i]; h.seconds[i-1] = h.seconds[i] }
+        h.peaks.truncate(n-1)
+        h.seconds.truncate(n-1)
+    }
+    h.peaks.push(delay)
+    h.seconds.push(second)
+}
+
+// Require two independent slow intervals. Bound the concession on typical
+// latency to 25%, even when a stalled relay produces multi-second outliers.
+pub fn transit_limit(h: RouteHistory, second: u64, sample: u64) -> u64 {
+    let sorted = Vec.new<u64>()
+    for i in 0..h.peaks.len() {
+        if second > h.seconds[i]+60 { continue }
+        let j = sorted.len()
+        sorted.push(h.peaks[i])
+        while j > 0 && sorted[j-1] > h.peaks[i] { sorted[j] = sorted[j-1]; j -= 1 }
+        sorted[j] = h.peaks[i]
+    }
+    let n = sorted.len()
+    if n < 5 { return sample*4/5 }
+    let typical = sorted[(n-1)/2]
+    let slow = sorted[n-2]
+    if slow < typical+80 { return typical*4/5 }
+    std.num.min<u64>(typical*5/4,slow*4/5)
+}
+
+test "a stable detour can replace a jittery relay but not a single slow open" {
+    let history = RouteHistory {}
+    for i in 0..6u64 { observe_delay(mut history,i,179) }
+    for _i in 0..100u64 { observe_delay(mut history,5,900) }
+    assert transit_limit(history,5,900) == 143
+    observe_delay(mut history,6,600)
+    assert transit_limit(history,6,179) == 223
+    assert transit_limit(history,70,179) == 143
+    for i in 70..110u64 { observe_delay(mut history,i,179) }
+    assert history.peaks.len() == 16 && transit_limit(history,110,179) == 143
+}
+
 test "relay admission and promotion boundaries" {
     assert !valid_transit(Vec.filled<u8>(64,0))
     assert valid_transit(Vec.filled<u8>(84,0))

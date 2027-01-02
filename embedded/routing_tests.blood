@@ -17,6 +17,10 @@ test "TR06: event windows, cooldown boundaries, directional cost and failure byp
     assert rank_window(relay, direct, "bulk", 1000000, 2, 30000, 0, 1000).promote
     assert rank_window(RouteSample { failed: true }, relay, "interactive", 0, 0, 0, 0, 1000).promote
     assert route_cost(relay, "realtime", 0, 0, 1000) == -1
+    let variable = RouteSample { rttMs: 179, jitterMs: 180 }
+    let steady = RouteSample { rttMs: 190, jitterMs: 5 }
+    assert rank_window(variable,steady,"interactive",0,2,30000,0,1000).promote
+    assert !rank_window(steady,variable,"interactive",0,2,30000,0,1000).promote
 }
 
 test "TR04: both relay positions require exact distinct neighbors" {

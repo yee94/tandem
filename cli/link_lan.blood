@@ -90,7 +90,7 @@ priv fn lan_auth(sock: std.os.Fd, mut l: Link, dialing: bool) needs { std.sys.Ne
     checked_auth(sock,mut l,dialing,0)?
 }
 
-priv fn checked_auth(sock: std.os.Fd, mut l: Link, dialing: bool, baseline: u64) needs { std.sys.Net, std.sys.Poll, Sodium } fails { std.sys.IoError } {
+priv fn checked_auth(sock: std.os.Fd, mut l: Link, dialing: bool, limit_ms: u64) needs { std.sys.Net, std.sys.Poll, Sodium } fails { std.sys.IoError } {
     let start = std.perf.now_ns()
     let until = start + DIRECT_AUTH_NS
     let nonce = Vec.filled<u8>(16,0)
@@ -100,7 +100,10 @@ priv fn checked_auth(sock: std.os.Fd, mut l: Link, dialing: bool, baseline: u64)
         write_all(sock,l.wire[0..n],until)?
         lan_read(sock,mut l,transport.LAN_REPLY,until)?
         if !std.bytes.eq(nonce,l.plain[9..25]) { fail refused() }
-        if baseline != 0 && !transport.improves(baseline.to_i64(),((std.perf.now_ns()-start)/1000000).to_i64()) { fail refused() }
+        if limit_ms != 0 {
+            l.probe_ms = std.num.max<u64>(l.probe_ms,(std.perf.now_ns()-start)/1000000)
+            if l.probe_ms > limit_ms { fail refused() }
+        }
         let echo = Vec.new<u8>()
         echo.push_bytes(l.plain[25..41])
         let size = pack(mut l,transport.LAN_CONFIRM,0,0,echo)?

@@ -67,6 +67,17 @@ test "the relay window opens on a clear path and yields to queueing delay" {
     assert w.limit < peak/4 && w.limit >= RELAY_WINDOW_MIN
 }
 
+test "ongoing application acknowledgements supply bounded independent path measurements" {
+    let window = RelayWindow { enabled: true }
+    for i in 0..10u64 {
+        let start = (i+1)*1000000000
+        relay_sent(mut window,i,100,start)
+        relay_acked(mut window,i+1,start+if i == 2 || i == 7 { 800000000 } else { 180000000 })
+    }
+    assert window.ack_ms == 180 && window.history.peaks.len() == 10
+    assert transport.transit_limit(window.history,11,window.ack_ms) == 225
+}
+
 test "a slow local reader keeps bytes that arrived ahead of the end of stream" {
     if std.os.windows() { return }
     provide { std.sys.Host } {

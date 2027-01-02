@@ -257,6 +257,25 @@ priv fn status_hero_card(s: State, pal: Palette, card_w: f32, mut v: vein.View<M
     }
 }
 
+priv fn path_summary(s: State, raw: str) -> str {
+    let parts = raw.split(":")
+    if parts.len() < 2 { return "" }
+    let title = match parts[1] {
+        "relay" => tr(s.lang,"公共中继","Public relay")
+        "direct" => tr(s.lang,"直连","Direct")
+        "transit" => tr(s.lang,"设备中转","Device relay")
+        _ => return ""
+    }
+    let via = ""
+    if parts[1] == "transit" && parts.len() == 3 && parts[2].len() == 12 {
+        via = parts[2].clone()
+        for device in s.devices {
+            if device.card.starts_with("td1.${parts[2]}") { via = device.name.clone(); break }
+        }
+    }
+    if via.is_empty() { "$title · ${parts[0]}" } else { "$title · $via → ${parts[0]}" }
+}
+
 /// Card 2 — 网络速度 (Clean white card, 2 airy rounded sub-tiles with big figures & corner sparklines).
 priv fn network_speed_card(s: State, pal: Palette, card_w: f32, mut v: vein.View<Msg>) {
     let tile_w = std.f32.max((card_w - 56.0) * 0.5, 120.0)
@@ -294,6 +313,12 @@ priv fn network_speed_card(s: State, pal: Palette, card_w: f32, mut v: vein.View
                 dn_val, dn_unit, dn_total
                 s.down_history, pal.download_line, pal.download_fill_top, pal.download_fill_bot
             )
+        }
+        if s.running && !s.active_paths.is_empty() {
+            for path in s.active_paths.split(",") {
+                let label = path_summary(s,path)
+                if !label.is_empty() { v.text(label,vein.Style { font: vein.font(13.0,500), fg: pal.muted }) }
+            }
         }
     }
 }

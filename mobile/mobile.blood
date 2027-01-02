@@ -126,6 +126,7 @@ pub struct State {
     aliases: Vec<AliasEntry> = []
     routes: Vec<RouteEntry> = []
     stats: StatsSnapshot = StatsSnapshot {}
+    active_paths: str = ""
     up_history: Vec<u64> = []
     down_history: Vec<u64> = []
     alias_label_draft: str = ""
@@ -379,6 +380,7 @@ priv fn clear_session_to_logged_out(mut s: State, mut c: vein.Cmds<Msg>, reason:
     s.alias_port_draft = ""
     s.alias_label_draft = ""
     s.stats = StatsSnapshot {}
+    s.active_paths = ""
     s.up_history = Vec.filled<u64>(HISTORY_LEN, 0)
     s.down_history = Vec.filled<u64>(HISTORY_LEN, 0)
     s.account = ""
@@ -1067,6 +1069,7 @@ pub fn on(mut s: State, move msg: Msg, mut c: vein.Cmds<Msg>) {
                 s.stats.up_bps = 0
                 s.stats.down_bps = 0
                 s.stats.uptime_sec = 0
+                s.active_paths = ""
                 let tsv = serialize_routes_tsv(s.routes)
                 sync_shared_config(mut c, s.zone, tsv, s.account, "stopped", s.stats)
                 system.ask_swift(mut c, "tunnel.stop", "", .TunnelStopReplied(s.tunnel_serial))
@@ -1119,6 +1122,7 @@ pub fn on(mut s: State, move msg: Msg, mut c: vein.Cmds<Msg>) {
                 if cols.len() >= 1 {
                     s.running = cols[0] == "running"
                     s.starting = cols[0] == "starting"
+                    if !s.running { s.active_paths = "" }
                     if s.running && transport_valid(s, c.env.now_ms) { open_pending_service(mut s, mut c) }
                     else if s.running { start_inbox_sync(mut s, mut c) }
                     else if !s.starting { s.pending_service = "" }
@@ -1129,6 +1133,8 @@ pub fn on(mut s: State, move msg: Msg, mut c: vein.Cmds<Msg>) {
             } else if name == "tunnel.stats" {
                 if parse_stats_tsv(text) is .Some(snap) {
                     s.stats = snap
+                    let fields = text.split("\t")
+                    s.active_paths = if fields.len() == 7 && fields[6].len() <= 512 { fields[6].clone() } else { "" }
                     system.set_shared(mut c, "tandem.stats", serialize_stats_tsv(snap))
                     push_sample(mut s.up_history, snap.up_bps)
                     push_sample(mut s.down_history, snap.down_bps)

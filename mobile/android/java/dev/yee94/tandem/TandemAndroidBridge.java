@@ -20,6 +20,7 @@ public final class TandemAndroidBridge {
     static native void input(long tun, byte[] packet, int length);
     static native int output(long tun, byte[] packet);
     static native int count(long tun);
+    static native String paths();
     static native void destroy(long tun);
 
     public interface Events { void emit(String name, String value); }

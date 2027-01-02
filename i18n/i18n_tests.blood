@@ -104,6 +104,7 @@ priv fn collect_single_line_fields(move c: Catalog) -> Vec<str> {
         c.traffic.clear_confirm_detail, c.traffic.filter_all, c.traffic.filter_lan,
         c.traffic.filter_ipv6, c.traffic.filter_udp, c.traffic.filter_relay, c.traffic.filter_failed,
         c.traffic.route_lan, c.traffic.route_ipv6, c.traffic.route_udp, c.traffic.route_relay,
+        c.traffic.route_transit, c.traffic.kind_probe, c.traffic.probe_detail, c.traffic.probe_kept, c.traffic.probe_unavailable,
         c.traffic.route_control, c.traffic.route_failed, c.traffic.kind_login, c.traffic.kind_discover,
         c.traffic.kind_domains, c.traffic.kind_putdomains, c.traffic.kind_inbox, c.traffic.kind_check,
         c.traffic.kind_pair, c.traffic.kind_forget, c.traffic.kind_desktop, c.traffic.kind_leave,

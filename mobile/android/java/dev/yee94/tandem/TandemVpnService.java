@@ -121,7 +121,7 @@ public final class TandemVpnService extends VpnService {
                 long now = SystemClock.elapsedRealtime(), ms = now - last;
                 if (ms >= 1000) {
                     String value = (up-prevUp)*1000/ms + "\t" + (down-prevDown)*1000/ms + "\t" + up + "\t" + down
-                            + "\t" + (now-start)/1000 + "\t" + count(tun);
+                            + "\t" + (now-start)/1000 + "\t" + count(tun) + "\t" + paths();
                     main.post(() -> { if (worker == self && wanted) stats(value); });
                     last = now; prevUp = up; prevDown = down;
                 }

@@ -40,7 +40,7 @@ priv fn link_command(raw: Vec<str>) -> u8 needs { std.tasks.Tasks, Interfaces, S
     for arg in raw {
         if arg == "--udp" { udp_enabled = true }
         else if arg == "--attached" { attached = true }
-        else if arg == "--live" { live = true }
+        else if arg == "--live" { live = std.os.macos() || std.os.windows() }
         else if arg == "--rdp" { rdp = true }
         else if arg.starts_with("--") { return error(t.link_unknown_option) }
         else { args.push(arg.clone()) }
@@ -82,6 +82,7 @@ priv fn link_command(raw: Vec<str>) -> u8 needs { std.tasks.Tasks, Interfaces, S
     if attached && direct_desktop { std.sys.Stdio.write_out("dialing\n")? }
     let server = bind
     let fd = link_dial(s.root, mut server)?
+    if live { s.coordinator = server.text() }
     defer std.sys.Net.close_quiet(move fd)
     join_bridge(fd,s,sk)?
     if !presence { std.sys.Stdio.write_out("waiting\n")? }

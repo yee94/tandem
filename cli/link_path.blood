@@ -20,6 +20,7 @@ priv struct Link {
     open_at: u64 = 0
     open_id: u32 = 0
     open_ms: u64 = 0
+    probe_ms: u64 = 0
     services: Vec<Transfer> = []
     ipv6: bool = false
     dual: bool = false
@@ -95,6 +96,8 @@ priv fn fallback(mut l: Link, fd: std.os.Fd) needs { std.sys.Net, std.sys.Stdio 
     l.lan_active = false
     l.via_device = false
     l.open_ms = 0
+    l.relay.history = transport.RouteHistory {}
+    l.relay.ack_ms = 0
     l.media_path = MediaPath {}
     l.direct = .None
     l.cooldown = now+l.udp_pause

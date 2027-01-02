@@ -860,8 +860,10 @@ test "native tunnel samples drive dashboard counters and uptime" {
     let t = open_logged_in_app(IOS_PHONE)
     let ev_stats = std.bytes.Bytes.new()
     vein.put_str(mut ev_stats, "tunnel.stats")
-    vein.put_str(mut ev_stats, "2400\t9600\t50000\t120000\t42\t4")
+    vein.put_str(mut ev_stats, "2400\t9600\t50000\t120000\t42\t4\tdestination:transit:0123456789ab")
     t.answer("host", 0, ev_stats.view_of())
+    assert t.state().active_paths == "destination:transit:0123456789ab"
+    assert !serialize_stats_tsv(t.state().stats).contains("destination")
     assert t.state().stats.up_bps == 2400
     assert t.state().stats.down_bps == 9600
     assert t.state().stats.uptime_sec == 42

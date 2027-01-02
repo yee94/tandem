@@ -57,7 +57,7 @@ export interface Choice {
   group: string;
 }
 export type RelaySet = { key: OfferKey; paths: Candidate[]; legacy: boolean; endpoint?: string };
-type Sample = { values: RouteFeedback; time: number; windows: number };
+type Sample = { values: RouteFeedback; time: number; windows: number; delays?: { time: number; ms: number }[] };
 type References = {
   path: Route['path'];
   endpoint: string;
@@ -130,11 +130,19 @@ export class Adaptive {
     if (!c || c.epoch !== this.epoch) return;
     const now = this.now(),
       old = this.sample(c.channel, now);
-    const next = {
+    const next: Sample = {
       values: { ...old?.values, ...values, failed: values.failed ?? false },
       time: now,
       windows: (old?.windows ?? 0) + 1,
+      delays: old?.delays,
     };
+    if (c.intent.goal === 'interactive' && values.rttMs !== undefined && values.jitterMs === undefined) {
+      const delays = (old?.delays ?? []).filter(d => now - d.time < 60000).slice(-15);
+      delays.push({ time: now, ms: values.rttMs });
+      next.delays = delays;
+      const sorted = delays.map(d => d.ms).sort((a, b) => a - b);
+      next.values.jitterMs = sorted.length < 5 ? 0 : sorted[sorted.length - 2]! - sorted[(sorted.length - 1) >> 1]!;
+    }
     put(this.samples, c.channel, next);
     const state = this.states.get(c.group);
     const current = state && (state.current === c.channel ? next : this.sample(state.current, now));

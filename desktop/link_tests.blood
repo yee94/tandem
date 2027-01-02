@@ -213,6 +213,15 @@ test "desktop status handles split output and route changes" {
     assert job.phase is .Connected && job.route_key == "relay"
 }
 
+test "relay probes include the target and measured cutoff without counting bytes" {
+    provide { std.sys.Host } {
+        let .Some(rows) = parse_traffic("1 probe transit 0 0 0 failed target 179:189:143 @0123456789ab") else { assert false; return }
+        assert rows[0].route == "transit" && rows[0].up+rows[0].down == 0
+        let detail = traffic_address(rows[0],.Zh)
+        assert detail.contains("target") && detail.contains("189 ms") && detail.contains("143 ms")
+    }
+}
+
 test "UDP preference affects new jobs only and LAN remains available" {
     let .Ok(peer) = parse_card(SAMPLE_PEER_CARD) else { assert false; return }
     let s = AppState { account: .Some("studio"), peers: [peer.clone()], nav: .Settings }

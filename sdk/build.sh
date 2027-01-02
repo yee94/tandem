@@ -225,7 +225,7 @@ mkdir -p "$(dirname -- "$MANIFEST_PATH")"
 cat > "$MANIFEST_PATH" <<EOF
 {
   "contract": "tandem.network/1",
-  "version": "0.9.7",
+  "version": "0.9.8",
   "abiMajor": 1,
   "abiMinor": 1,
   "rtPrefix": "${RT_PREFIX}",

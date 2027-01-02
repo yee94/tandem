@@ -91,6 +91,7 @@ priv struct PeerSession {
     catalog: bool = false
     transit: bool = false
     gateway: str = "17890"
+    coordinator: str = ""
     live: bool = false
     service: str = ""
     target_port: u16 = 0
@@ -252,7 +253,10 @@ priv fn save_stream(s: PeerSession, samples: Vec<Transfer>, at: i64, micros: u64
                 if sample.up == 0 && sample.down == 0 { continue }
                 let line = traffic_line("transfer",at,sample,micros,true)
                 let tag = if sample.via.is_empty() { "" } else { " @${sample.via}" }
-                std.sys.Stdio.write_out("live $line$tag\n")?
+                let peer = if valid_card(s.peer) { s.peer[69..s.peer.len()].clone() } else { "-" }
+                let endpoint = if sample.port == 0 { peer.clone() } else { "$peer:${sample.port}" }
+                let address = if sample.route == "relay" && !s.coordinator.is_empty() { " ${s.coordinator}" } else { "" }
+                std.sys.Stdio.write_out("live $line $endpoint$address$tag\n")?
             }
         }
         return

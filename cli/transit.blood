@@ -135,11 +135,12 @@ priv fn connect_transit(mut l: Link, addresses: [u8]) -> std.os.Fd from {} needs
     move sock
 }
 
-priv struct TransitJob { invite: Vec<u8> = [], baseline: u64 = 0 }
+priv struct TransitJob { invite: Vec<u8> = [], baseline: u64 = 0, limit_ms: u64 = 0 }
 @derive(Copy)
 priv struct TransitSelection {
     next: u64 = 0
     baseline: u64 = 0
+    limit_ms: u64 = 0
     left: u64 = 0
 }
 
@@ -148,14 +149,18 @@ priv fn resume_transit(l: Link, sock: std.os.Fd) needs { std.sys.Net, std.sys.Po
     for item in l.window.pending { write_all(sock,item.wire,until)? }
 }
 
-// Consume a fresh OPEN sample once. The cooldown never wakes an idle link.
+// Only fresh OPEN or ACK events wake the selector. Keep a working TCP path.
 priv fn transit_tick(mut state: TransitSelection, jobs: TransitJobs, sending: bool, fd: std.os.Fd, mut l: Link, mut lan: Vec<std.os.Fd>, now: u64) -> bool needs { Sodium, std.sys.Net } fails { std.sys.IoError } {
-    let sample = std.mem.replace(mut l.open_ms,0)
+    let opened = std.mem.replace(mut l.open_ms,0)
+    let ack = std.mem.replace(mut l.relay.ack_ms,0)
+    let sample = if opened != 0 { opened } else { ack }
+    if sending && !l.lan_active && opened != 0 { transport.observe_delay(mut l.relay.history,now/1000000000,opened) }
     let asked = std.mem.replace(mut l.transit_request,false)
-    if now >= state.next && (if sending { sample >= transport.SLOW_MS } else { asked }) {
+    if now >= state.next && (if sending { !l.lan_active && sample >= transport.SLOW_MS } else { asked }) {
         state.next = now+30_000_000_000
         state.left = transport.TRANSIT_LIMIT
         state.baseline = sample
+        state.limit_ms = if l.direct.is_some() { sample*4/5 } else { transport.transit_limit(l.relay.history,now/1000000000,sample) }
         if sending {
             let n = pack(mut l,transport.BEAT,0,transport.REQUEST_TRANSIT,"")?
             relay_send(mut l,fd,l.wire[0..n].to_vec())?
@@ -166,7 +171,7 @@ priv fn transit_tick(mut state: TransitSelection, jobs: TransitJobs, sending: bo
         let invite = std.mem.replace(mut l.transit_offer,[])
         if state.left > 0 && now < state.next {
             state.left -= 1
-            let _ = jobs.tasks.try_send(TransitJob { invite: move invite, baseline: state.baseline })
+            let _ = jobs.tasks.try_send(TransitJob { invite: move invite, baseline: state.baseline, limit_ms: state.limit_ms })
         }
     }
     if jobs.offers.try_recv() is .Ok(invite) { control(mut l,fd,transport.TRANSIT,invite)? }
@@ -243,14 +248,14 @@ priv fn mixed_entry(s: PeerSession, sk: [u8], invite: [u8], mut auth: Link) -> s
 }
 
 priv fn take_transit(s: PeerSession, sk: [u8], job: TransitJob, mut inner: Link) -> ScreenRoute from {} needs { Windows, std.sys.Fs, std.sys.Process, std.sys.Clock, Sodium, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
-    if !transport.valid_transit(job.invite) || job.baseline < transport.SLOW_MS { fail refused() }
+    if !transport.valid_transit(job.invite) || job.baseline < transport.SLOW_MS || job.limit_ms == 0 { fail refused() }
     let auth = Link { tx: job.invite[0..32].to_vec(), rx: job.invite[32..64].to_vec() }
     defer Sodium.clear(mut auth.tx)
     defer Sodium.clear(mut auth.rx)
     let sock = connect_transit(mut auth,job.invite[64..job.invite.len()]) catch { std.sys.IoError { .. } => mixed_entry(s,sk,job.invite,mut auth)? }
     errdefer std.sys.Net.close_quiet(move sock)
     // Only commit the last confirmation after three authenticated round trips.
-    for _i in 0..3u64 { checked_auth(sock,mut inner,true,job.baseline)? }
+    for _i in 0..3u64 { checked_auth(sock,mut inner,true,job.limit_ms)? }
     let via = ""
     if transport.ingress(job.invite,(std.sys.Clock.wall().ns/1000000000).to_u64()) is .Some(entry) {
         let key = std.enc.hex_str(entry.key)
@@ -259,7 +264,7 @@ priv fn take_transit(s: PeerSession, sk: [u8], job: TransitJob, mut inner: Link)
     ScreenRoute { socket: move sock, remote: auth.lan_remote.clone(), ipv6: false, via }
 }
 
-priv fn transit_worker(s: PeerSession, sk: [u8], server: std.sys.SocketAddr, jobs: TransitJobs, tx: [u8], rx: [u8]) needs { Windows, std.sys.Fs, std.sys.Process, std.sys.Clock, Sodium, std.sys.Net, std.sys.Poll } {
+priv fn transit_worker(s: PeerSession, sk: [u8], server: std.sys.SocketAddr, jobs: TransitJobs, tx: [u8], rx: [u8]) needs { std.sys.Stdio, Windows, std.sys.Fs, std.sys.Process, std.sys.Clock, Sodium, std.sys.Net, std.sys.Poll } {
     if s.screen != 0 || s.service != "host-v1" { return }
     let inner = Link { tx: tx.to_vec(), rx: rx.to_vec() }
     defer Sodium.clear(mut inner.tx)
@@ -269,7 +274,18 @@ priv fn transit_worker(s: PeerSession, sk: [u8], server: std.sys.SocketAddr, job
     loop {
         let .Ok(job) = try jobs.tasks.recv() else { return }
         if s.sending {
+            inner.probe_ms = 0
             let result = try take_transit(s,sk,job,mut inner)
+            if s.live && (std.os.macos() || std.os.windows()) {
+                let at = std.sys.Clock.wall().ns/1000000000
+                if transport.ingress(job.invite,at.to_u64()) is .Some(entry) {
+                    let key = std.enc.hex_str(entry.key)
+                    if authentic(key,transport.ingress_proof(s.peer,entry.port,entry.issued,job.invite[0..64]),std.enc.hex_str(entry.signature)) {
+                        let verdict = if result.is_ok() { "ok" } else { "failed" }
+                        std.sys.Stdio.write_out("live $at probe transit 0 0 0 $verdict ${s.peer[69..s.peer.len()]} ${job.baseline}:${inner.probe_ms}:${job.limit_ms} @${key[0..12]}\n") ?? ()
+                    }
+                }
+            }
             if move result is .Ok(route) { publish_route(jobs.routes,move route) }
             continue
         }

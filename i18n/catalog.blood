@@ -268,6 +268,10 @@ pub struct TrafficStrings {
     pub route_udp: str
     pub route_relay: str
     pub route_transit: str
+    pub kind_probe: str
+    pub probe_detail: str
+    pub probe_kept: str
+    pub probe_unavailable: str
     pub route_control: str
     pub route_failed: str
     pub kind_login: str

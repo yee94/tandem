@@ -64,6 +64,12 @@ jint JNI(output)(ARGS, jlong handle, jbyteArray data) {
     if (n > 0) (*env)->SetByteArrayRegion(env, data, 0, n, (jbyte *)packet);
     return n;
 }
+jstring JNI(paths)(ARGS) {
+    char text[512];
+    td_paths(text, sizeof(text));
+    return (*env)->NewStringUTF(env, text);
+}
+
 jint JNI(count)(ARGS, jlong handle) {
     (void)env;
     return td_tun_count(TUN);

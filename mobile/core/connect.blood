@@ -5,6 +5,8 @@ priv const BODY: u64 = WIRE - 65
 priv const WINDOW: u64 = 8
 
 pub struct LinkEntry {
+    pub route: str = ""
+    pub internal: bool = false
     pub id: u64
     pub app_fd: i32
     pub fingerprint: Vec<u8>
@@ -13,9 +15,54 @@ pub struct LinkEntry {
 }
 
 pub struct Registry {
+    pub history: Vec<PeerHistory> = []
     pub revision: u64 = 0
     pub next_id: u64 = 1
     pub links: Vec<LinkEntry> = []
+}
+
+pub struct PeerHistory { pub card: str, pub delays: transport.RouteHistory = transport.RouteHistory {} }
+
+priv fn record_mobile_path(registry: u64, id: u64, route: str, sample: u64) -> u64 needs { Sys } {
+    Sys.lock()
+    defer Sys.unlock()
+    let now = Sys.monotonic_ms().to_u64()/1000
+    std.hot.try_with_box_mut(registry, |mut reg: Registry| {
+        for i in 0..reg.links.len() {
+            if reg.links[i].id != id || reg.links[i].internal { continue }
+            reg.links[i].route = route.clone()
+            if sample == 0 { break }
+            let card = reg.links[i].peer.clone()
+            let idx = reg.history.len()
+            for j in 0..reg.history.len() { if reg.history[j].card == card { idx = j; break } }
+            if idx == reg.history.len() {
+                if idx >= 32 { reg.history.clear(); idx = 0 }
+                reg.history.push(PeerHistory { card: move card })
+            }
+            transport.observe_delay(mut reg.history[idx].delays,now,sample)
+            return transport.transit_limit(reg.history[idx].delays,now,sample)
+        }
+        0u64
+    }) ?? 0
+}
+
+pub fn mobile_paths(registry: u64, mut out: [u8]) -> i32 needs { Sys } {
+    Sys.lock()
+    defer Sys.unlock()
+    let now = Sys.unix_sec()
+    let text = std.hot.try_with_box(registry, |reg: Registry| {
+        let lines = Vec.new<str>()
+        for link in reg.links {
+            if link.expires <= now || link.route.is_empty() || link.internal || link.peer.len() < 70 { continue }
+            let line = "${link.peer[69..link.peer.len()]}:${link.route}"
+            if !lines.contains(line) { lines.push(move line) }
+            if lines.len() == 4 { break }
+        }
+        std.text.join(lines,",")
+    }) ?? ""
+    if text.len() > out.len { return 0 }
+    for i in 0..text.len() { out[i] = text.byte(i) }
+    text.len().to_i32()
 }
 
 pub struct Flight {
@@ -50,7 +97,7 @@ pub struct WorkerState {
     pub reorder: transport.Window = transport.Window {}
     pub opened: bool = false
     pub open_at: i64 = 0
-    pub baseline_ms: i64 = 0
+    pub limit_ms: i64 = 0
     pub offers_left: u64 = 0
     pub local_fin: bool = false
     pub remote_fin: bool = false
@@ -189,6 +236,7 @@ pub fn refresh_links(registry: u64, config: Option<[u8]>, expires: i64) needs { 
     let now = Sys.unix_sec()
     let _ = std.hot.try_with_box_mut(registry, |mut reg: Registry| {
         reg.revision += 1
+        if !has_hash || expires <= now { reg.history.clear() }
         for i in 0..reg.links.len() {
             let keep = has_hash
                 && reg.links[i].expires > now
@@ -263,6 +311,7 @@ priv fn start_target(registry: u64, config: [u8], peer_bytes: [u8], host_bytes: 
         let next = reg.next_id
         reg.next_id += 1
         reg.links.push(LinkEntry {
+            internal: ingress.is_some()
             id: next
             app_fd: fd_b
             fingerprint: fingerprint.clone()
@@ -518,7 +567,7 @@ priv fn measure_path(registry: u64, l: WorkerState, fd: i32, baseline: i64) -> b
     let .Some(msg) = unpack_frame(registry, l, fd, until) else { return false }
     if msg.seq != 0 || msg.kind != transport.LAN_REPLY || msg.id != 0 || msg.payload.len() != 32 { return false }
     if Sodium.memcmp(nonce, msg.payload[0..16], 16) != 0 { return false }
-    if baseline > 0 && !transport.improves(baseline,Sys.monotonic_ms()-start) { return false }
+    if baseline > 0 && Sys.monotonic_ms()-start > baseline { return false }
     send_control(registry, l, fd, transport.LAN_CONFIRM, msg.payload[16..32], until)
 }
 
@@ -559,10 +608,18 @@ priv fn accept_transit(registry: u64, mut l: WorkerState, invite: [u8]) -> bool 
             l.rx = move rx
             if !admitted { Sys.close(fd); continue }
             for _round in 0..3u64 {
-                if !measure_path(registry,l,fd,l.baseline_ms) { Sys.close(fd); return true }
+                if !measure_path(registry,l,fd,l.limit_ms) { Sys.close(fd); return true }
             }
             if l.direct_fd >= 0 { Sys.close(l.direct_fd) }
             l.direct_fd = fd
+            let via = "transit"
+            if transport.ingress(invite,Sys.unix_sec().to_u64()) is .Some(entry) {
+                let proof = transport.ingress_proof(l.peer,entry.port,entry.issued,invite[0..64])
+                if Sodium.verify(entry.signature,std.bytes.of_str(proof),entry.key) == 0 {
+                    via = "transit:${std.enc.hex_str(entry.key[0..6])}"
+                }
+            }
+            let _ = record_mobile_path(registry,l.id,via,0)
             l.offers_left = 0
             l.progress = Sys.monotonic_ms()
             for item in l.pending {
@@ -640,6 +697,7 @@ priv fn fallback_to_relay(registry: u64, mut l: WorkerState) -> bool needs { Sys
     if l.direct_fd >= 0 {
         Sys.close(l.direct_fd)
         l.direct_fd = -1
+        let _ = record_mobile_path(registry,l.id,"relay",0)
     }
     let until = Sys.monotonic_ms() + 5000
     for item in l.pending {
@@ -771,9 +829,10 @@ priv fn receive_net(registry: u64, mut l: WorkerState, fd: i32) -> bool needs { 
     if msg.seq == l.expected {
         if !deliver_frame(registry, mut l, msg.kind, msg.id, msg.payload) { return false }
         l.expected += 1
-        if l.expected == 1 && l.opened && l.mode != "relay" {
-            l.baseline_ms = Sys.monotonic_ms()-l.open_at
-            if l.baseline_ms >= transport.SLOW_MS.to_i64() {
+        if l.expected == 1 && l.opened && l.port > 0 {
+            let elapsed = (Sys.monotonic_ms()-l.open_at).to_u64()
+            l.limit_ms = record_mobile_path(registry,l.id,if direct { "direct" } else { "relay" },if direct { 0 } else { elapsed }).to_i64()
+            if l.mode != "relay" && !direct && elapsed >= transport.SLOW_MS && l.limit_ms > 0 {
                 let .Some(wire) = pack_frame(l,transport.BEAT,0,transport.REQUEST_TRANSIT,[]) else { return false }
                 if !send_exact(registry,l,l.relay_fd,wire,Sys.monotonic_ms()+2000) { return false }
                 l.offers_left = transport.TRANSIT_LIMIT

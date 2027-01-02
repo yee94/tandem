@@ -30,7 +30,10 @@ pub fn route_cost(s: RouteSample, goal: str, bytes: i64, bitrate: i64, loss_limi
         return s.frameAgeMs + s.jitterMs
     }
     if s.rttMs < 0 || s.rttMs > 86400000 { return -1 }
-    if goal == "interactive" { return s.setupMs + s.rttMs }
+    if goal == "interactive" {
+        if s.jitterMs > 86400000 { return -1 }
+        return s.setupMs + s.rttMs + std.num.max<i64>(0,s.jitterMs)
+    }
     if goal != "bulk" || s.goodputBps <= 0 || bytes < 0 || bytes > 100000000000000 { return -1 }
     s.setupMs + s.rttMs + s.queueMs + bytes * 8000 / s.goodputBps
 }

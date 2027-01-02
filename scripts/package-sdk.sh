@@ -167,7 +167,7 @@ package_ios() {
   cat > "$stage/tandem-sdk-manifest.json" <<EOF
 {
   "contract": "tandem.network/1",
-  "version": "0.9.7",
+  "version": "0.9.8",
   "platform": "ios",
   "slices": ["ios-arm64", "ios-arm64-simulator"],
   "abiMajor": 1,

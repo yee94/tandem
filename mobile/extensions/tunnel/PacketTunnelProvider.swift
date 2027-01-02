@@ -12,6 +12,7 @@ private final class NoRedirect: NSObject, URLSessionTaskDelegate {
 @_silgen_name("td_tun_config") func td_tun_config(_ tun: OpaquePointer, _ config: UnsafePointer<CChar>, _ routes: UnsafePointer<CChar>, _ expires: Int64)
 @_silgen_name("td_tun_input") func td_tun_input(_ tun: OpaquePointer, _ packet: UnsafePointer<UInt8>, _ len: Int32)
 @_silgen_name("td_tun_read") func td_tun_read(_ tun: OpaquePointer, _ packet: UnsafeMutablePointer<UInt8>, _ capacity: Int32) -> Int32
+@_silgen_name("td_paths") func td_paths(_ out: UnsafeMutablePointer<CChar>, _ capacity: Int32) -> Int32
 @_silgen_name("td_tun_count") func td_tun_count(_ tun: OpaquePointer) -> Int32
 @_silgen_name("td_tun_free") func td_tun_free(_ tun: OpaquePointer)
 
@@ -188,8 +189,10 @@ open class PacketTunnelProvider: NEPacketTunnelProvider {
                     sampled = clock
                 }
                 let uptime = Int(clock - started)
+                var paths = [CChar](repeating: 0, count: 512)
+                _ = td_paths(&paths, 512)
                 let line = messageData == Data("stats".utf8)
-                    ? "\(upRate)\t\(downRate)\t\(up)\t\(down)\t\(uptime)\t\(td_tun_count(tun))"
+                    ? "\(upRate)\t\(downRate)\t\(up)\t\(down)\t\(uptime)\t\(td_tun_count(tun))\t\(String(cString: paths))"
                     : "running\tne\t\(uptime)\t\(upRate)\t\(downRate)\t\(up)\t\(down)"
                 completionHandler?(Data(line.utf8))
                 return

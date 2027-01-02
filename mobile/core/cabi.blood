@@ -65,6 +65,11 @@ pub fn td_core_tun_read(handle: u64, mut packet: [u8]) -> i32 {
     }
 }
 
+@export("td_core_paths")
+pub fn td_core_paths(registry: u64, mut out: [u8]) -> i32 {
+    provide { Sys } { mobile_paths(registry,mut out) }
+}
+
 @export("td_core_tun_count")
 pub fn td_core_tun_count(handle: u64) -> i32 {
     provide { Sys } {

@@ -20,6 +20,8 @@ priv struct RelayFlight { seq: u64, sent: u64, size: u64 }
 // Older mobile clients treat an ACK on the relay as fatal. The access side
 // sends the first one, and only its arrival enables this window on a peer.
 priv struct RelayWindow {
+    history: transport.RouteHistory = transport.RouteHistory {}
+    ack_ms: u64 = 0
     enabled: bool = false
     flights: Vec<RelayFlight> = []
     size: u64 = 0
@@ -48,6 +50,8 @@ priv fn relay_acked(mut w: RelayWindow, cursor: u64, now: u64) {
         delay = if now > item.sent { now-item.sent } else { 0 }
     }
     if done == 0 { return }
+    w.ack_ms = delay/1000000
+    transport.observe_delay(mut w.history,now/1000000000,w.ack_ms)
     w.flights.retain { item => item.seq >= cursor }
     w.size -= bytes
     // A route change can raise the base delay, so the minimum has to age out.

@@ -23,4 +23,5 @@ void td_tun_config(td_tun *t, const char *config, const char *routes, int64_t ex
 void td_tun_input(td_tun *t, const uint8_t *packet, int len);
 int td_tun_read(td_tun *t, uint8_t *packet, int capacity); // 0 when drained
 int td_tun_count(td_tun *t);
+int td_paths(char *out, int capacity);
 void td_tun_free(td_tun *t);

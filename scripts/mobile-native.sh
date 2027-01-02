@@ -21,7 +21,7 @@ set -eu
 for arg do
     case "\$arg" in
         --version-script=*)
-            perl -0777 -pi -e 's/global:/global: td_lease; td_connect; td_connect_target; td_refresh; td_tun_new; td_tun_config; td_tun_input; td_tun_read; td_tun_count; td_tun_free;/' "\${arg#*=}"
+            perl -0777 -pi -e 's/global:/global: td_lease; td_connect; td_connect_target; td_refresh; td_tun_new; td_tun_config; td_tun_input; td_tun_read; td_tun_count; td_paths; td_tun_free;/' "\${arg#*=}"
             set -- "\$@" -Wl,-soname,libtandem_mobile.so "$tmp/td_abi.o" "$sodium/lib/libsodium.a" -Wl,-Map,"$dest/link.map"
             break ;;
     esac

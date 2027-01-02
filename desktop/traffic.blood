@@ -43,6 +43,7 @@ priv fn traffic_kind(kind: str, locale: i18n.Locale) -> str {
         "leave" => tr.kind_leave
         "status" => tr.kind_status
         "transfer" => tr.kind_transfer
+        "probe" => tr.kind_probe
         _ => tr.kind_unknown
     }
 }
@@ -77,6 +78,14 @@ priv fn route_title(route: str, locale: i18n.Locale) -> str {
 
 priv fn traffic_address(r: TrafficItem, locale: i18n.Locale) -> str {
     let tr = i18n.catalog(locale).traffic
+    if r.kind_key == "probe" {
+        let values = r.peer_addr.split(":")
+        if values.len() != 3 { return r.target.clone() }
+        let summary = if values[1] == "0" { tr.probe_unavailable } else {
+            i18n.fmt3(tr.probe_detail,"base",values[0],"trial",values[1],"limit",values[2])
+        }
+        return "${r.target} · $summary"
+    }
     let base = if r.target.is_empty() {
         ""
     } else if r.kind_key == "transfer" {
@@ -111,7 +120,7 @@ priv fn parse_traffic(text: str) -> Option<Vec<TrafficItem>> needs { std.sys.Clo
             if value > 99999999999 { return .None }
             numbers.push(value)
         }
-        let route = if f[1] == "transfer" { f[2].clone() } else { "control" }
+        let route = if f[1] == "transfer" || f[1] == "probe" { f[2].clone() } else { "control" }
         let target = if f.len() < 8 { "" } else { f[7].clone() }
         let peer_addr = if f.len() == 9 { f[8].clone() } else { "" }
         rows.push(TrafficItem { local_time: transfer_time(numbers[0]), kind_key: f[1].clone(), target, peer_addr, machine, route, up: numbers[1], down: numbers[2], micros: numbers[3], ok: f[6] == "ok" })
@@ -127,7 +136,7 @@ priv fn traffic_matches(s: AppState) -> Vec<TrafficItem> {
     b.rows.filter { r =>
         if b.filter != "all" && b.filter != r.route && !(b.filter == "relay" && r.route == "transit") && !(b.filter == "failed" && !r.ok) { return false }
         if query.is_empty() { return true }
-        let outcome = if r.ok { tr.result_ok } else { tr.result_failed }
+        let outcome = if r.kind_key == "probe" && !r.ok { tr.probe_kept } else if r.ok { tr.result_ok } else { tr.result_failed }
         let addr = traffic_address(r, s.locale)
         let fields = "${r.local_time} ${traffic_kind(r.kind_key, s.locale)} ${route_title(r.route, s.locale)} ${r.route} $outcome ${r.machine} $addr"
         if std.text.lower(fields).contains(query) { return true }
@@ -374,7 +383,7 @@ priv fn draw_transfer(s: AppState, item: Option<TrafficItem>, index: u64, compac
     if !r.machine.is_empty() {
         let short = if compact { r.machine[0..8].clone() } else { r.machine.clone() }
         let name = if label.is_empty() { short.clone() } else if r.route == "transit" { label.clone() } else { "$label  $short" }
-        detail = if detail.is_empty() { name.clone() } else { "$name  ·  $detail" }
+        detail = if detail.is_empty() { name.clone() } else if r.route == "transit" { "$name → $detail" } else { "$name  ·  $detail" }
     }
     let row_st = v.style(ui.Style {
         hover_bg: .Some(sc.surface_hover)
@@ -398,7 +407,7 @@ priv fn draw_transfer(s: AppState, item: Option<TrafficItem>, index: u64, compac
             v.text_box("elapsed", "${r.micros / 1000}.${r.micros % 1000 / 100} ms", elapsed, .Hug, mono)
             v.text_box("speed", transfer_speed(r), rate, .Hug, mono)
             let outcome = v.style(ui.Style { font, color: .Some(if r.ok { sc.teal } else { sc.warn }) })
-            v.text_box("result", if r.ok { tr.result_ok } else { tr.result_failed }, status, .Hug, outcome)
+            v.text_box("result", if r.kind_key == "probe" && !r.ok { tr.probe_kept } else if r.ok { tr.result_ok } else { tr.result_failed }, status, .Hug, outcome)
         }
         if !detail.is_empty() {
             v.row("address", ui.Box { h: .Hug, align: .Center, gap: col_gap, pad: ui.Insets { bottom: 2.0 } }) { mut v =>

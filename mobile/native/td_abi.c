@@ -35,6 +35,7 @@ extern void td_core_tun_config(uint64_t handle, const uint8_t *cfg, size_t cfg_l
 extern void td_core_tun_input(uint64_t handle, const uint8_t *pkt, size_t len);
 extern int32_t td_core_tun_read(uint64_t handle, uint8_t *pkt, size_t cap);
 extern int32_t td_core_tun_count(uint64_t handle);
+extern int32_t td_core_paths(uint64_t registry, uint8_t *out, size_t capacity);
 extern void td_core_tun_free(uint64_t handle);
 
 static pthread_mutex_t reg_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -416,6 +417,13 @@ int td_tun_read(td_tun *t, uint8_t *packet, int capacity) {
     if (!t || !packet || capacity < 40) return 0;
     ensure_rt();
     return td_core_tun_read((uint64_t)(uintptr_t)t, packet, (size_t)capacity);
+}
+
+int td_paths(char *out, int capacity) {
+    if (!out || capacity < 1) return 0;
+    int n = td_core_paths(get_registry(), (uint8_t *)out, (size_t)capacity - 1);
+    out[n] = 0;
+    return n;
 }
 
 int td_tun_count(td_tun *t) {
