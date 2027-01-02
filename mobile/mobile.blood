@@ -1208,7 +1208,7 @@ pub fn on(mut s: State, move msg: Msg, mut c: vein.Cmds<Msg>) {
         .AddAlias => {
             let label = normalize_domain(s.alias_label_draft)
             let raw_port = std.num.parse_u64(s.alias_port_draft.trim()) ?? 0
-            let port = if raw_port <= 65535 { raw_port.to_u16() } else { 0u16 }
+            let port = if raw_port <= 65535 && raw_port != 443 { raw_port.to_u16() } else { 0u16 }
             let target_card = resolve_device_card(s.alias_host_draft, s.devices, s.auth.my_card, local_device_name(s))
             if label.is_empty() || !valid_dns_name(label) || port == 0 {
                 system.haptic(mut c, .Error)

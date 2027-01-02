@@ -23,14 +23,21 @@ pub fn valid_path(path: str) -> bool {
 
 /// Numeric entries from the original five-column store refer to the selected device's loopback.
 pub fn address(value: str) -> Option<str> {
+    parse_address(value, false)
+}
+
+// Keep legacy HTTPS rows editable without activating them or downgrading them to HTTP.
+priv fn parse_address(value: str, legacy: bool) -> Option<str> {
     if value.is_empty() || value.len() > 2048 { return .None }
     if value.len() <= 5 {
         let n = std.num.parse_u64(value) ?? 0
+        if !legacy && n == 443 { return .None }
         if n >= 1 && n <= 65535 && "$n" == value { return .Some("http://127.0.0.1:$value") }
         return .None
     }
     let .Ok(url) = try std.url.parse_view(value) else { return .None }
     let scheme = std.text.lower(url.scheme)
+    if !legacy && (scheme != "http" || url.port == .Some(443)) { return .None }
     if (scheme != "http" && scheme != "https") || url.host.is_empty() || url.port == .Some(0) { return .None }
     if !url.userinfo.is_empty() || url.query.is_some() || url.fragment.is_some() || !valid_path(url.path) { return .None }
     let .Some(authority) = value.split("/").get_cloned(2) else { return .None }
@@ -52,7 +59,7 @@ pub fn Target.valid_rule(t: Target) -> bool {
 /// Old records end at the domain. Extended records append match, replacement and query policy.
 pub fn read_target(fields: Vec<str>) -> Option<Target> {
     if fields.len() != 5 && fields.len() != 8 { return .None }
-    let .Some(url) = address(fields[3]) else { return .None }
+    let .Some(url) = parse_address(fields[3], true) else { return .None }
     if fields.len() == 5 { return .Some(Target { url }) }
     if fields[7] != "keep" && fields[7] != "drop" { return .None }
     let target = Target { url, match_path: fields[5].clone(), replace_path: fields[6].clone(), keep_query: fields[7] == "keep" }

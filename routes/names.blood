@@ -63,7 +63,7 @@ priv fn valid_target_host(host: str) -> bool {
     true
 }
 
-// A service alias forwards one TCP port without terminating HTTP or TLS.
+// Service aliases expose only the HTTP port.
 pub fn alias_target(target: Target) -> Option<AliasTarget> {
     if address(target.url).is_none() { return .None }
     let .Ok(url) = try std.url.parse_view(target.url) else { return .None }
@@ -75,7 +75,7 @@ pub fn alias_target(target: Target) -> Option<AliasTarget> {
         move lower_host
     }
     if !valid_target_host(host) { return .None }
-    let incoming = if std.text.lower(url.scheme) == "https" { 443u16 } else { 80u16 }
+    let incoming = 80u16
     let port = url.port ?? incoming
     let loopback = host == "localhost" || host == "127.0.0.1"
     .Some(AliasTarget { incoming, host, port, loopback })

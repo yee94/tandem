@@ -472,6 +472,11 @@ priv fn pump_link(fd: std.os.Fd, server: std.sys.SocketAddr, listener: std.os.Fd
                             std.sys.Net.close_quiet(move app)
                             continue
                         }
+                        if req_port == 443 {
+                            socks_reply(app, 2) ?? ()
+                            std.sys.Net.close_quiet(move app)
+                            continue
+                        }
                         if req_host == machine_domain(s.peer, s.zone) {
                             port = req_port
                         } else if resolve_peer_alias(s.root, s.peer, req_host, req_port) is .Some(alias) {

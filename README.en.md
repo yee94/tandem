@@ -138,7 +138,7 @@ Regular account requests are capped at **1 KiB**, device revocations at **128 Ki
 
 ### 2. Access Devices & Manage Domains
 
-Devices start the access service automatically on login (on Linux, run `tandem link up`) and receive `hostname.tandem`. Account peers can reach all TCP services on `127.0.0.1` — keep each service's own authentication enabled.
+Devices start the access service automatically on login (on Linux, run `tandem link up`) and receive `hostname.tandem`. When you enter just a port, the destination device connects to the service on `127.0.0.1`. Tandem preserves the original `Host` and adds no proxy headers. Keep each service’s authentication enabled. For browser access, allow the alias in services that check hostnames, for example `MAGPIE_PUBLIC_URL=http://magpie.tandem` for Magpie.
 
 - **System resolution (recommended)**: Click **授权系统解析** in **Devices** on Windows or the signed macOS app (Linux glibc + systemd and Windows also support `tandem network install`; requires admin once). Then open `http://dev.tandem:3000/` or run `ssh dev.tandem`.
 - **Without system resolution**: Use local SOCKS5 or port mapping:
@@ -147,7 +147,7 @@ Devices start the access service automatically on login (on Linux, run `tandem l
   curl --noproxy '' --proxy socks5h://127.0.0.1:17890 http://dev.tandem:3000/
   tandem link access dev.tandem 3000 13000
   ```
-- **Service aliases & root suffix**: In **Domains → Assign Domain**, pick a device, short name, and port to serve on port 80 (443 for HTTPS); configs sync encrypted to every device on the account. Change the root suffix with `tandem domain root team.test`. Path rewrites are preview-only:
+- **Service aliases & root suffix**. In **Domains → Assign Domain**, pick a device, short name and port. Open `http://name.tandem` over HTTP on port 80. Device domains also block port 443. Edit old HTTPS entries to point to the service’s actual HTTP endpoint. Settings sync encrypted across your account. Change the root suffix with `tandem domain root team.test`. Path rewrites are preview-only.
   ```sh
   build/tandem domain add API "$OTHER_CARD" http://127.0.0.1:8080/api api --rewrite /api /v1
   build/tandem domain preview api '/api/users?page=1'

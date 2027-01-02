@@ -807,12 +807,13 @@ pub fn aliases_from_domain_rows(rows: Vec<str>, zone: str) -> Vec<AliasEntry> {
 pub fn extract_url_target(url: str) -> (str, u16) {
     // host-v1 forwards a loopback port or an allowlisted remote host:port. Never silently discard a path or rewrite rule.
     let numeric = std.num.parse_u64(url) ?? 0
-    if numeric > 0 && numeric <= 65535 { return ("", numeric.to_u16()) }
+    if numeric > 0 && numeric != 443 && numeric <= 65535 { return ("", numeric.to_u16()) }
     let .Ok(parsed) = try std.url.parse_view(url) else { return ("", 0) }
     if !parsed.userinfo.is_empty() || parsed.query.is_some() || parsed.fragment.is_some() || parsed.path != "/" { return ("", 0) }
     let scheme = std.text.lower(parsed.scheme)
-    let port = if scheme == "https" { parsed.port ?? 443 } else if scheme == "http" { parsed.port ?? 80 } else { 0u16 }
-    if port == 0 { return ("", 0) }
+    if scheme != "http" { return ("", 0) }
+    let port = parsed.port ?? 80
+    if port == 0 || port == 443 { return ("", 0) }
     let lower_host = std.text.lower(parsed.host)
     let host = if lower_host.starts_with("[") && lower_host.ends_with("]") && lower_host.len() > 2 {
         lower_host[1..lower_host.len() - 1].clone()
@@ -922,7 +923,7 @@ pub fn resolve_device_card(host_input: str, devices: Vec<DeviceEntry>, my_card: 
 pub fn build_domain_row(label: str, target_card: str, port: u16, zone: str, existing_rows: Vec<str>, mut rng: Drbg, entropy: u64) -> Option<str> {
     let clean_label = normalize_domain(label)
     let fqdn = qualified(clean_label, zone)
-    if fqdn.is_empty() || !valid_device_card(target_card) || port == 0 {
+    if fqdn.is_empty() || !valid_device_card(target_card) || port == 0 || port == 443 {
         return .None
     }
     let services = 0u64

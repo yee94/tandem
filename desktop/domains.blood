@@ -101,11 +101,7 @@ priv fn device_name_issue(s: AppState, card: PairCard) -> str {
     ""
 }
 
-priv fn service_scheme(row: DomainRow) -> str {
-    if routes.alias_target(row.target) is .Some(alias) && alias.incoming == 443 { "https" } else { "http" }
-}
-
-priv fn service_url(row: DomainRow) -> str { "${service_scheme(row)}://${row.name}/" }
+priv fn service_url(row: DomainRow) -> str { "http://${row.name}/" }
 
 priv fn draft_domain(board: DomainBoard) -> str {
     let prefix = board.draft.name.value.trim()
@@ -217,10 +213,10 @@ priv fn update_domain(mut s: AppState, move event: DomainMsg) {
         }
         .Page(n) => { if n <= s.domains.rows.len() && n * DOMAINS_PER_PAGE < matching_domains(s.domains).len() { s.domains.page = n } }
         .Copy(i) => {
-            if i < s.domains.rows.len() { s.pending = .CopyDomain { name: service_url(s.domains.rows[i]) } }
+            if i < s.domains.rows.len() && routes.address(s.domains.rows[i].target.url).is_some() { s.pending = .CopyDomain { name: service_url(s.domains.rows[i]) } }
         }
         .Open(i) => {
-            if i < s.domains.rows.len() { s.pending = .OpenBrowser { url: service_url(s.domains.rows[i]) } }
+            if i < s.domains.rows.len() && routes.address(s.domains.rows[i].target.url).is_some() { s.pending = .OpenBrowser { url: service_url(s.domains.rows[i]) } }
         }
         .Save => {
             if !(s.modal is .DomainDrawer) || !ready_to_save(s.domains) { return }

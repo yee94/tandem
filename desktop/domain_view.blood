@@ -162,10 +162,11 @@ priv fn draw_domain_line(s: AppState, index: Option<u64>, compact: bool, t: shad
     v.row(key, ui.Box { w: .Fill, h: .Hug, gap: if compact { 10.0 } else { 14.0 }, align: .Center, style: line }) { mut v =>
         if index is .Some(ix) {
             let r = b.rows[ix]
+            let supported = routes.address(r.target.url).is_some()
             let title = v.style(ui.Style { font: t.font(14.0, ui.FACE_MEDIUM), color: .Some(t.foreground) })
             v.text_box("service", r.service, service, .Hug, title)
             v.row("name", ui.Box { w: .Fill, h: .Hug, gap: 4.0, align: .Center }) { mut v =>
-                let display_url = "${service_scheme(r)}://${r.name}"
+                let display_url = if supported { "http://${r.name}" } else { r.name.clone() }
                 let font = t.font(13.5, ui.FACE_MEDIUM)
                 let domain = v.style(ui.Style { font, color: .Some(t.primary) })
                 v.col("address", ui.Box { w: .Fill, max_w: v.measure_text(display_url, font) + 2.0, h: .Hug }) { mut v =>
@@ -173,7 +174,9 @@ priv fn draw_domain_line(s: AppState, index: Option<u64>, compact: bool, t: shad
                 }
                 let url = service_url(r)
                 let copied = b.copied == url
-                shadcn.button(mut v, "copy", if copied { cat.common.copied } else { i18n.fmt1(dom.copy_url_a11y, "url", url) }, shadcn.ButtonProps { variant: .Ghost, size: .IconXs, icon: if copied { "checkmark" } else { "doc.on.doc" } }, t, .Domain(.Copy(ix)))
+                if supported {
+                    shadcn.button(mut v, "copy", if copied { cat.common.copied } else { i18n.fmt1(dom.copy_url_a11y, "url", url) }, shadcn.ButtonProps { variant: .Ghost, size: .IconXs, icon: if copied { "checkmark" } else { "doc.on.doc" } }, t, .Domain(.Copy(ix)))
+                }
             }
             v.row("target", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center }) { mut v =>
                 device_mark_on(mut v, "icon", s, r.device, if compact { 19.0 } else { 22.0 }, sc.surface_soft, t)
@@ -185,7 +188,9 @@ priv fn draw_domain_line(s: AppState, index: Option<u64>, compact: bool, t: shad
                 }
             }
             v.row("actions", ui.Box { w: actions, h: .Hug, gap: 2.0, align: .Center, justify: .End }) { mut v =>
-                shadcn.button(mut v, "open", i18n.fmt1(dom.open_domain_a11y, "name", r.name), shadcn.ButtonProps { variant: .Ghost, size: .IconSm, icon: "arrow.up.right" }, t, .Domain(.Open(ix)))
+                if supported {
+                    shadcn.button(mut v, "open", i18n.fmt1(dom.open_domain_a11y, "name", r.name), shadcn.ButtonProps { variant: .Ghost, size: .IconSm, icon: "arrow.up.right" }, t, .Domain(.Open(ix)))
+                }
                 shadcn.button(mut v, "edit", i18n.fmt1(dom.edit_domain_a11y, "name", r.name), shadcn.ButtonProps { variant: .Ghost, size: .IconSm, icon: "pencil" }, t, .Domain(.Edit(ix)))
             }
         } else {

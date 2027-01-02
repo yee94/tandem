@@ -138,7 +138,7 @@ Tandem
 
 ### 2. 访问设备与配置域名
 
-同账号设备登录后自动启动访问服务（Linux CLI 运行 `tandem link up`），并获得 `主机名.tandem`。同账号设备可访问彼此 `127.0.0.1` 上的 TCP 服务，请保留业务服务自身认证。
+同账号设备登录后自动启动访问服务（Linux CLI 运行 `tandem link up`），并获得 `主机名.tandem`。只填端口时，目标设备会从本机连接 `127.0.0.1` 上的服务。Tandem 保留原始 `Host`，不会添加代理请求头。请保留服务自身的认证。浏览器访问有域名限制的服务时，请在服务端允许对应的别名，例如为 Magpie 设置 `MAGPIE_PUBLIC_URL=http://magpie.tandem`。
 
 - **系统解析（推荐）**：在签名版 macOS / Windows 客户端的「设备」页点「授权系统解析」（Linux glibc + systemd 和 Windows 也可运行 `tandem network install`，首次需管理员授权）。之后可直接用浏览器打开 `http://dev.tandem:3000/` 或 `ssh dev.tandem`。
 - **免系统解析**：使用本机 SOCKS5 或端口映射：
@@ -147,7 +147,7 @@ Tandem
   curl --noproxy '' --proxy socks5h://127.0.0.1:17890 http://dev.tandem:3000/
   tandem link access dev.tandem 3000 13000
   ```
-- **服务别名与根域名**：在「域名分配 → 分配域名」选设备、填短名和端口即可用别名 80 端口（HTTPS 用 443）访问；配置会加密同步到同账号所有设备。改根后缀：`tandem domain root team.test`。路径重写规则目前仅支持预览：
+- **服务别名与根域名**。在「域名分配 → 分配域名」选设备，填短名和端口，即可通过 `http://短名.tandem` 访问。别名只开放 HTTP 80，设备域名也不开放 443。旧 HTTPS 配置需改成服务实际提供的 HTTP 地址。配置会加密同步到同账号所有设备。可用 `tandem domain root team.test` 修改根后缀。路径重写规则目前仅支持预览。
   ```sh
   build/tandem domain add API "$OTHER_CARD" http://127.0.0.1:8080/api api --rewrite /api /v1
   build/tandem domain preview api '/api/users?page=1'

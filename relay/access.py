@@ -40,8 +40,13 @@ class Echo(socketserver.BaseRequestHandler):
 
 
 class Page(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *_):
+        pass
+
     def do_GET(self):
-        assert self.headers['Host'].lower() == f'bob.tandem:{self.server.server_address[1]}'
+        assert self.client_address[0] == '127.0.0.1'
+        assert not any(self.headers.get(h) for h in ('Forwarded', 'X-Forwarded-For', 'X-Forwarded-Host', 'X-Real-IP', 'Via'))
+        assert self.headers['Host'].lower() in ('page.tandem', f'bob.tandem:{self.server.server_address[1]}')
         self.send_response(200)
         self.send_header('Content-Type', 'text/html')
         self.end_headers()
@@ -85,14 +90,14 @@ def run(host, *args, data=None, job=False):
     return child
 
 
-def connect(name, port, status=0, destination=None):
+def connect(name, port, status=0, destination=None, *, echo=True):
     sock = stack.enter_context(socket.create_connection(('127.0.0.1', proxy), 8))
     stream = stack.enter_context(sock.makefile('rb'))
     sock.sendall(bytes([5, 1, 0]))
     assert stream.read(2) == bytes([5, 0])
     sock.sendall(bytes([5, 1, 0, 3, len(name)]) + name.encode() + port.to_bytes(2, 'big'))
     assert stream.read(10)[:2] == bytes([5, status])
-    if not status:
+    if not status and echo:
         assert stream.readline() == f'{destination or port}\n'.encode()
     return sock, stream
 
@@ -333,6 +338,16 @@ with contextlib.ExitStack() as stack:
         assert time.monotonic() < until, 'background domain sync timed out'
         time.sleep(.5)
     connect('web.tandem', 81, 2)
+    connect('web.tandem', 443, 2)
+    connect('bob.tandem', 443, 2)
+    denied('Alice', 'link', 'access', 'bob.tandem', '443')
+    page_port = listen(Page)
+    page_rows = run('Alice', 'domain', 'add', 'Page', bob, str(page_port), 'page').splitlines()
+    page_id = next(row.split('\t')[0] for row in page_rows if row.endswith('\tpage.tandem'))
+    page_sock, page_stream = connect('page.tandem', 80, echo=False)
+    page_sock.sendall(b'GET / HTTP/1.0\r\nHost: page.tandem\r\n\r\n')
+    assert b'Tandem HTTP fixture' in page_stream.read()
+    run('Alice', 'domain', 'remove', page_id)
     connect('web.tandem', 80, destination=ports[0])
     v6_port = listen_v6(Echo)
     remote_rows = run('Alice', 'domain', 'add', 'Remote', bob, f'http://[::1]:{v6_port}/', 'remote').splitlines()

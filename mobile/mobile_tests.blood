@@ -84,6 +84,14 @@ const TEST_PENDING_SEED_HEX: str = "44444444444444444444444444444444444444444444
 const TEST_SVR_URL: str = "https://auth.example.test/cgi-bin/tandem"
 const TEST_ACCOUNT: str = "alice"
 
+test "service aliases only accept HTTP targets" {
+    assert extract_url_port("http://localhost:3430/") == 3430
+    assert extract_url_port("3430") == 3430
+    for url in ["https://localhost:3430/", "HTTPS://example.org/", "443", "http://localhost:443"] {
+        assert extract_url_port(url) == 0
+    }
+}
+
 fn make_http_reply(status: u32, url: str, body: str) -> std.bytes.Bytes {
     let o = std.bytes.Bytes.new()
     vein.put_u32(mut o, status)

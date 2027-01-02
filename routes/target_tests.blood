@@ -2,7 +2,7 @@ namespace routes
 
 test "service URLs and numeric ports map to the selected machine" {
     assert address("3456") == .Some("http://127.0.0.1:3456")
-    for url in ["http://127.0.0.1:3456/magpie", "https://localhost", "https://office.test:9443/docs/", "http://[::1]:8000/app"] {
+    for url in ["http://127.0.0.1:3456/magpie", "http://office.test:9443/docs/", "http://[::1]:8000/app"] {
         assert address(url).is_some()
     }
     for url in ["", "0", "65536", "0001", "ftp://localhost", "http:///page", "http://a:0", "http://a:65536", "http://a:", "http://a\tb/test", "http://u:p@host/", "http://a/#test", "http://a/?secret=x", "https://a/%2e%2e/b", "http://a/a%2Fb", "http://127.1:80/"] {
@@ -19,13 +19,13 @@ test "literal prefixes are rewritten once under the base, with optional query fo
     assert t.resolve("/api/users?x=1") == .Some("http://127.0.0.1:3456/magpie/v1/users?x=1")
     assert t.resolve("/api") == .Some("http://127.0.0.1:3456/magpie/v1")
     assert t.resolve("/apiv2") == .Some("http://127.0.0.1:3456/magpie/apiv2")
-    t.url = "https://localhost/base/"
+    t.url = "http://localhost/base/"
     t.keep_query = false
     t.replace_path = "/"
-    assert t.resolve("/api/a?arg=1") == .Some("https://localhost/base/a")
+    assert t.resolve("/api/a?arg=1") == .Some("http://localhost/base/a")
     t.match_path = "/"
     t.replace_path = "/prefix"
-    assert t.resolve("/a") == .Some("https://localhost/base/prefix/a")
+    assert t.resolve("/a") == .Some("http://localhost/base/prefix/a")
     for request in ["//example.org/", "http://other/", "/../secret", "/%2e./secret", "/a%5cb", "/a#x", "/\r\n"] {
         assert t.resolve(request).is_none()
     }
@@ -36,8 +36,11 @@ test "service aliases resolve loopback and remote TCP hosts while rejecting path
     assert local.incoming == 80 && local.host == "127.0.0.1" && local.port == 3430 && local.loopback
     let .Some(remote_v4) = alias_target(Target { url: "http://198.51.100.10:3430/" }) else { assert false; return }
     assert remote_v4.incoming == 80 && remote_v4.host == "198.51.100.10" && remote_v4.port == 3430 && !remote_v4.loopback
-    let .Some(remote_tls) = alias_target(Target { url: "https://api.internal.test:8443/" }) else { assert false; return }
-    assert remote_tls.incoming == 443 && remote_tls.host == "api.internal.test" && remote_tls.port == 8443 && !remote_tls.loopback
+    for old in ["https://api.internal.test:8443/", "HTTPS://localhost", "443", "http://localhost:443/"] {
+        assert address(old).is_none()
+        let .Some(saved) = read_target(["id", "old", "peer", old.clone(), "old.tandem"]) else { assert false; return }
+        assert alias_target(saved).is_none() && saved.resolve("/").is_none()
+    }
     let .Some(remote_v6) = alias_target(Target { url: "http://[::1]:8080/" }) else { assert false; return }
     assert remote_v6.incoming == 80 && remote_v6.host == "::1" && remote_v6.port == 8080 && !remote_v6.loopback
     assert alias_ports(Target { url: "http://198.51.100.10:3430/" }) == .Some((80u16, 3430u16))

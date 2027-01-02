@@ -9,7 +9,7 @@ fn desktop_key(s: State, card: str) -> str {
 }
 
 fn service_key(s: State, r: RouteEntry) -> str {
-    "${s.auth.session.pin}\t${s.auth.session.issuer}\t${s.auth.session.account}\tweb\t${r.record_id}\t${r.card}\t${r.target_port}\t${r.https}"
+    "${s.auth.session.pin}\t${s.auth.session.issuer}\t${s.auth.session.account}\tweb\t${r.record_id}\t${r.card}\t${r.target_port}"
 }
 
 fn remember_action(mut s: State, mut c: vein.Cmds<Msg>, key: str) {
@@ -45,7 +45,7 @@ fn open_pending_service(mut s: State, mut c: vein.Cmds<Msg>) {
     if transport_valid(s, c.env.now_ms) {
         for r in s.routes {
             if r.kind != "alias" || service_key(s, r) != key { continue }
-            let url = if r.https { "https://${r.domain}" } else { "http://${r.domain}" }
+            let url = "http://${r.domain}"
             system.ask_swift(mut c, "tunnel.open_web", url, .ServiceOpened(key.clone(), s.tunnel_serial))
             return
         }

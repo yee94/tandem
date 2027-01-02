@@ -1,5 +1,20 @@
 namespace tandem_ui
 
+test "legacy HTTPS aliases can be edited but cannot be opened or copied" {
+    let s = AppState { nav: .Domains, account: .Some("studio"), pending: .None }
+    let id = "0123456789abcdef0123456789abcdef"
+    let .Ok(rows) = parse_domains("$id\tOld\t$SAMPLE_PEER_CARD\thttps://localhost:3456/\told.tandem") else { assert false; return }
+    s.domains.rows = move rows
+    update_domain(mut s, .Open(0))
+    assert s.pending is .None
+    update_domain(mut s, .Copy(0))
+    assert s.pending is .None
+    update_domain(mut s, .Edit(0))
+    assert s.modal is .DomainDrawer && !ready_to_save(s.domains)
+    s.domains.draft.url.set("3456")
+    assert ready_to_save(s.domains)
+}
+
 test "domain board searches individual fields and saves a canonical alias for the selected device" {
     let .Ok(peer) = parse_card(SAMPLE_PEER_CARD) else { assert false; return }
     let s = AppState { account: .Some("studio"), pending: .None, peers: [peer.clone()] }

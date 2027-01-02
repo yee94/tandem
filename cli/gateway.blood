@@ -26,7 +26,7 @@ priv fn lookup_device(config: DomainConfig, mine: str, cards: Vec<str>, domain: 
 }
 
 priv fn lookup_route(config: DomainConfig, mine: str, cards: Vec<str>, domain: str, port: u64) -> Option<ServiceRoute> {
-    if mine.is_empty() || port == 0 || port > 65535 || !domain.ends_with(".${config.zone}") { return .None }
+    if mine.is_empty() || port == 0 || port == 443 || port > 65535 || !domain.ends_with(".${config.zone}") { return .None }
     if lookup_device(config, mine, cards, domain) is .Some(card) { return .Some(ServiceRoute { card: card.clone(), port }) }
     for row in config.rows {
         let fields = row.split("\t")

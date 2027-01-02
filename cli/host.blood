@@ -14,8 +14,8 @@ priv fn bindings(config: DomainConfig, mine: str, cards: Vec<str>, workers: Vec<
             for worker in workers {
                 if worker.catalog && worker.card == cards[i-1] { ports = worker.ports.clone(); break }
             }
-        } else if lookup_route(config,mine,cards,entries[i],80).is_some() { ports="80" }
-        else { ports="443" }
+        } else { ports="80" }
+        ports = std.text.join(ports.split(",").filter { p => p != "443" }, ",")
         rows.push("$i:$ports")
     }
     let endpoints = std.text.join(rows,"\n")

@@ -97,6 +97,14 @@ static int receive(void) {
     return 0;
 }
 
+static void rejected(int dst) {
+    int before=calls;
+    dest=dst;
+    inject(2,NULL,0);
+    seq++;
+    assert(receive()==0 && (reply[33]&4) && calls==before && !td_tun_count(tun));
+}
+
 static int handshake(void) {
     int before=calls;
     seq=0xfffffff0;
@@ -180,13 +188,16 @@ int main(void) {
     snprintf(routes,sizeof(routes),"test.tandem\t198.18.1.1\tmac\t%d\tlan\tpeer\talias\r\n",port);
     lease=time(NULL)+60;
     td_tun_config(tun,"config",routes,lease);
+    rejected(443);
+    rejected(8080);
     dest=80;
     int fd=handshake();
     td_tun_config(tun,"config",routes,++lease);
     http(fd);
-    dest=port;
     const char *machine="mac.tandem\t198.18.1.1\tmac\t80\tlan\tpeer\tmachine";
     td_tun_config(tun,"config",machine,lease);
+    rejected(443);
+    dest=port;
     fd=handshake();
     inject(4,NULL,0);
     assert(!td_tun_count(tun));

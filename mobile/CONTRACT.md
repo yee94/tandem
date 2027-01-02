@@ -74,7 +74,7 @@ All three layers MUST implement the exact same deterministic virtual IP mapping 
 ## 3. Shared Bridge & App Group Protocol
 Shared settings keys (via Vein `system.set_shared` / App Group `UserDefaults(suiteName: "group.dev.yee94.tandem.mobile")` / Android SharedPreferences):
 - `tandem.zone`: root domain suffix, e.g. `"tandem"`
-- `tandem.routes`: newline-separated TSV records: `<domain>\t<virtual_ip>\t<device_host>\t<target_port>\t<path>\t<peer_card>\t<kind>[\t<target_host>]`. Machine routes preserve the requested TCP port. Alias routes select a configured loopback port or an allowlisted remote host:port on the target device. The native adapter forwards raw IPv4 TCP over authenticated `host-v1` streams.
+- `tandem.routes`: newline-separated TSV records: `<domain>\t<virtual_ip>\t<device_host>\t<target_port>\t<path>\t<peer_card>\t<kind>[\t<target_host>]`. Machine routes preserve the requested TCP port except 443, which is blocked. Aliases accept only port 80 and forward to the configured loopback port or an allowlisted remote host:port on the target device. HTTPS targets and target port 443 are disabled. The native adapter forwards raw IPv4 TCP over authenticated `host-v1` streams.
   - Machine routes use port `0`. The path field stays `unknown` until a connection has negotiated a path.
 - `tandem.account`: current account display / relay endpoint summary (no private keys in plain text)
 - `tandem.status`: `"stopped"` | `"starting"` | `"running"` | `"error:<msg>"`

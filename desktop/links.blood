@@ -59,7 +59,7 @@ priv fn update_link(mut s: AppState, move event: LinkMsg) {
         else if event is .OpenService(id) {
             if !s.domains.problem.is_empty() { return }
             for row in s.domains.rows {
-                if row.id == id && row.device.raw == card.raw {
+                if row.id == id && row.device.raw == card.raw && routes.address(row.target.url).is_some() {
                     s.pending = .OpenBrowser { url: service_url(row) }
                     s.modal = .None
                     return
@@ -217,7 +217,7 @@ priv fn draw_access_service(row: DomainRow, locale: i18n.Locale, t: shadcn.Theme
             v.text_box("domain","http://${row.name}",.Fill,.Hug,name)
         }
         if (try std.url.parse_view(row.target.url)) is .Ok(url) {
-            let port = url.port ?? (if url.scheme == "https" { 443u16 } else { 80u16 })
+            let port = url.port ?? 80u16
             shadcn.text(mut v,"port",":$port",t,12.0,ui.FACE_MONO,t.muted_foreground)
         }
         shadcn.text(mut v,"open",cat.common.open,t,13.0,ui.FACE_MEDIUM,t.primary)
@@ -233,7 +233,7 @@ priv fn draw_access_services(s: AppState, card: PairCard, t: shadcn.Theme, sc: S
     }
     let indices = Vec.new<u64>()
     for i in 0..s.domains.rows.len() {
-        if s.domains.rows[i].device.raw == card.raw { indices.push(i) }
+        if s.domains.rows[i].device.raw == card.raw && routes.address(s.domains.rows[i].target.url).is_some() { indices.push(i) }
     }
     let group = v.style(ui.Style { pad: ui.Insets.all(4.0), ..panel_style(sc, 14.0) })
     if !indices.is_empty() {

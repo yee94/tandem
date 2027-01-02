@@ -53,6 +53,7 @@ priv fn link_command(raw: Vec<str>) -> u8 needs { std.tasks.Tasks, Interfaces, S
     if catalog || presence || (args.len()==3 && args[1]=="host") { args.push("") }
     let count = args.len()
     if count < 4 || count > 5 { fail refused() }
+    if args[1] == "access" && args[3] == "443" { fail refused() }
     let screen = link_desktop_screen(direct_desktop, rdp, args[1], std.os.macos(), std.os.windows())
     let machine = catalog || presence || direct_desktop || args[1] == "host" || args[1] == "access" || args[1] == "socks"
     if screen != 0 {

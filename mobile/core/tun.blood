@@ -275,6 +275,7 @@ pub fn tun_free(handle: u64) needs { Sodium, Sys } {
 priv fn open_flow(mut t: TunState, slot: u64, key: Tuple, seq: u32, mss: u64) -> bool needs { Sodium, Sys } {
     if slot >= TUN_LIMIT || t.expires <= Sys.unix_sec() { return false }
     let .Some(r) = lookup_route(t.routes, key.server) else { return false }
+    if key.dst == 443 || r.port == 443 || (r.port != 0 && key.dst != 80) { return false }
     let target_port = if r.port != 0 { r.port } else { key.dst.to_i32() }
     let fd = Sys.dial_peer(t.config, std.bytes.of_str(r.card), std.bytes.of_str(r.host), target_port, t.expires)
     if fd < 0 { return false }
