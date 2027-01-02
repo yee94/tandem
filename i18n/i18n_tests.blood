@@ -69,7 +69,6 @@ priv fn collect_single_line_fields(move c: Catalog) -> Vec<str> {
         c.devices.access_assign_service, c.devices.access_open_service_a11y,
         c.devices.permission_guide_title, c.devices.permission_system_dns_title,
         c.devices.permission_system_dns_detail,
-        c.devices.admission_new_title, c.devices.admission_new_detail,
         c.devices.admission_request_title, c.devices.admission_request_hint,
         c.devices.admission_deny, c.devices.admission_approve,
         c.devices.admission_approved_title, c.devices.admission_denied_title,
@@ -376,7 +375,6 @@ test "all 5 catalogs are 100% complete, placeholder-consistent, layout-safe, and
         assert c.devices.desktop_connect_failed_title.contains("{host}")
         assert c.devices.access_services_count.contains("{count}")
         assert c.devices.access_open_service_a11y.contains("{service}") && c.devices.access_open_service_a11y.contains("{name}")
-        assert c.devices.admission_new_detail.contains("{host}")
         assert c.devices.admission_request_title.contains("{host}")
         assert c.devices.admission_request_hint.contains("{fp}")
 

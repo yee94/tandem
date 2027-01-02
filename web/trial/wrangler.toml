@@ -3,7 +3,11 @@ main = "worker.js"
 compatibility_date = "2026-05-01"
 workers_dev = false
 preview_urls = false
-routes = [{ pattern = "tandem.useyuri.top", custom_domain = true }]
+routes = [{ pattern = "trial-origin.useyuri.top", custom_domain = true }]
+
+[vars]
+PUBLIC_ORIGIN = "https://tandem.useyuri.top"
+TRUSTED_PROXY_IPS = "45.136.178.176,2604:a840:100:2a4::1"
 
 [assets]
 directory = "./public"

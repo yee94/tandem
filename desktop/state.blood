@@ -190,6 +190,7 @@ pub struct AppState {
     pub login_input: ui.TextField = ui.TextField {}
     pub peers: Vec<PairCard> = []
     pub requests: Vec<PairCard> = []
+    pub unread_requests: Vec<PairCard> = []
     pub awaiting: bool = false
     pub peers_error: Option<str> = .None
     pub domains: DomainBoard = DomainBoard {}
@@ -548,6 +549,7 @@ pub fn execute_refresh(mut s: AppState) needs { std.sys.Process, std.sys.Fs, std
             s.account = .None
             s.account_error = .Some(msg.clone())
             s.peers = []
+            set_requests(mut s, [])
             s.domains = DomainBoard {}
             s.peers_error = .Some(msg.clone())
             s.notice = .Some(Notice {
@@ -608,7 +610,7 @@ pub fn execute_refresh(mut s: AppState) needs { std.sys.Process, std.sys.Fs, std
     }
 
     if s.account.is_none() || previous != s.account {
-        s.requests = []
+        set_requests(mut s, [])
         s.agent_enabled = false
         s.domains = DomainBoard {}
         s.traffic = TrafficBoard {}
@@ -641,7 +643,8 @@ pub fn execute_cli_action(mut s: AppState, move action: PendingAction) needs { s
             let .Some(cli) = s.cli_path else { return }
             let args: Vec<str> = [if allow { "approve" } else { "reject" }, card.clone()]
             if run_cli_action(cli, cat.desktop_cli.action_admission, move args, 12000000000, s.locale).is_ok() {
-                s.requests = s.requests.filter { item => item.raw != card }
+                let remaining = s.requests.filter { item => item.raw != card }
+                set_requests(mut s, move remaining)
                 s.notice = .Some(Notice {
                     tone: .Ok
                     title: if allow { cat.devices.admission_approved_title } else { cat.devices.admission_denied_title }
@@ -722,6 +725,7 @@ pub fn execute_cli_action(mut s: AppState, move action: PendingAction) needs { s
                 .Err(err) => {
                     let msg = cli_error_message(err, s.locale)
                     s.account = .None
+                    set_requests(mut s, [])
                     s.account_error = .Some(msg.clone())
                     s.notice = .Some(Notice {
                         tone: .Danger
@@ -740,6 +744,7 @@ pub fn execute_cli_action(mut s: AppState, move action: PendingAction) needs { s
                     s.cli_path = .None
                     s.cli_error = .Some(msg.clone())
                     s.account = .None
+                    set_requests(mut s, [])
                     s.account_error = .Some(msg.clone())
                     s.notice = .Some(Notice { tone: .Danger, title: cat.auth.verify_failed_title, detail: msg })
                     return
@@ -761,6 +766,7 @@ pub fn execute_cli_action(mut s: AppState, move action: PendingAction) needs { s
                 .Err(err) => {
                     let msg = cli_error_message(err, s.locale)
                     s.account = .None
+                    set_requests(mut s, [])
                     s.account_error = .Some(msg.clone())
                     s.notice = .Some(Notice {
                         tone: .Warn

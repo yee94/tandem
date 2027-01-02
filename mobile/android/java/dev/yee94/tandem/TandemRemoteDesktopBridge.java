@@ -190,10 +190,14 @@ public final class TandemRemoteDesktopBridge {
     static TandemScreenSession current;
     private static Stage stage;
     static void disconnect(String reason) {
+        disconnect(reason, null);
+    }
+
+    static void disconnect(String reason, byte[] finalPacket) {
         TandemScreenSession session = current;
         if (session == null) return;
         current = null;
-        session.stop();
+        session.stop(finalPacket);
         if (reason != null) TandemAndroidBridge.emit("rd.event", session.owner + "\tstate\tclosed\t" + reason);
     }
 
@@ -219,7 +223,13 @@ public final class TandemRemoteDesktopBridge {
             return;
         }
         if (current == null || !current.owner.equals(owner)) return;
-        if (name.equals("rd.close")) { disconnect(null); return; }
+        if (name.equals("rd.close")) {
+            byte[] finalPacket = ("0".equals(args) || "1".equals(args))
+                ? new byte[]{27, (byte) ("1".equals(args) ? 1 : 0)}
+                : null;
+            disconnect(null, finalPacket);
+            return;
+        }
         if (name.equals("rd.clipboard")) { current.clipboard(args); return; }
         String command = name.equals("rd.input") ? args : name.substring(3) + "\t" + args;
         for (byte[] packet : encodeInput(command)) current.send(packet);

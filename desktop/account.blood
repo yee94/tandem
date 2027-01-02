@@ -50,7 +50,7 @@ priv fn admission_status(mut s: AppState, text: str) -> bool {
     s.account = .None
     s.account_error = if s.awaiting { .None } else { .Some(i18n.catalog(s.locale).auth.admission_rejected) }
     s.peers = []
-    s.requests = []
+    set_requests(mut s, [])
     s.agent_enabled = false
     s.login_input.set("")
     s.scan_due = false
@@ -80,8 +80,18 @@ priv fn read_inbox(mut s: AppState, text: str) {
             if parse_card(raw) is .Ok(card) && requests.len()<256 { requests.push(card.clone()) }
         } else { ready.push(line.clone()) }
     }
+    let devices = parse_directory(std.text.join(ready,"\n"))
+    if devices.is_some() { set_requests(mut s, move requests) }
+    finish_discovery(mut s, devices)
+}
+
+priv fn set_requests(mut s: AppState, move requests: Vec<PairCard>) {
+    let unread = requests.filter { card => !has_account_device(s.requests, card.raw) }
+    for card in s.unread_requests {
+        if has_account_device(requests, card.raw) { unread.push(card.clone()) }
+    }
+    s.unread_requests = move unread
     s.requests = move requests
-    finish_discovery(mut s,parse_directory(std.text.join(ready,"\n")))
 }
 
 priv fn finish_discovery(mut s: AppState, result: Option<Vec<PairCard>>) {

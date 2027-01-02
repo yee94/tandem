@@ -1,5 +1,23 @@
 namespace tandem_ui
 
+test "resolved admission clears its alert without clearing other pending requests" {
+    let s = AppState { pending: .None, account: .Some("studio") }
+    let other = "td1.${"b".repeat(64)}.other"
+    read_inbox(mut s, "pending $SAMPLE_PEER_CARD\npending $other\n")
+    assert s.requests.len() == 2 && s.unread_requests.len() == 2
+    read_inbox(mut s, "ready $SAMPLE_PEER_CARD\npending $other\n")
+    assert s.requests.len() == 1 && s.requests[0].raw == other
+    assert s.unread_requests.len() == 1 && s.unread_requests[0].raw == other
+    assert s.notice.is_none()
+    s.unread_requests = []
+    read_inbox(mut s, "ready $SAMPLE_PEER_CARD\npending $other\n")
+    assert s.requests.len() == 1 && s.unread_requests.is_empty()
+    read_inbox(mut s, "broken snapshot")
+    assert s.requests.len() == 1 && s.unread_requests.is_empty()
+    read_inbox(mut s, "ready $SAMPLE_PEER_CARD\n")
+    assert s.requests.is_empty() && s.unread_requests.is_empty()
+}
+
 test "pending requests are never actionable peers and awaiting login has no account" {
     let s = AppState { pending:.None,account:.Some("studio"),cli_path:.Some(SAMPLE_CLI_PATH) }
     read_inbox(mut s,"pending $SAMPLE_PEER_CARD\n")

@@ -95,7 +95,7 @@ priv fn fr_catalog() -> Catalog {
             login_full_line_required: "Veuillez coller les identifiants de connexion complets."
             admission_rejected: "Demande refusée. Vérifiez cet appareil puis reconnectez-vous."
             awaiting_title: "En attente d'approbation d'un appareil existant"
-            awaiting_hint: "Vérifiez l'empreinte et approuvez depuis la page Appareils d'un appareil connecté. La connexion se terminera automatiquement."
+            awaiting_hint: "Sur un autre appareil déjà connecté à Tandem, ouvrez Appareils, vérifiez l’empreinte ci-dessous et choisissez Autoriser. Cet appareil se connectera automatiquement."
             cancel_admission: "Annuler la demande"
         }
         devices: DeviceStrings {
@@ -164,8 +164,6 @@ priv fn fr_catalog() -> Catalog {
             permission_guide_title: "Configurer les autorisations"
             permission_system_dns_title: "DNS système"
             permission_system_dns_detail: "Accéder aux appareils par domaine (autorisation administrateur requise)"
-            admission_new_title: "Nouvel appareil demandant à rejoindre"
-            admission_new_detail: "Vérifiez l'empreinte de {host} sur la page Appareils."
             admission_request_title: "{host} demande à rejoindre"
             admission_request_hint: "Vérifier l'empreinte {fp} · Pourra accéder aux services locaux une fois autorisé"
             admission_deny: "Refuser"

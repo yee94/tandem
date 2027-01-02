@@ -76,12 +76,25 @@ fn disconnect_transport(mut s: State, mut c: vein.Cmds<Msg>) {
 }
 
 fn close_desktop(mut s: State, mut c: vein.Cmds<Msg>) {
+    close_desktop_ex(mut s, mut c, .None)
+}
+
+fn close_desktop_with_lock(mut s: State, mut c: vein.Cmds<Msg>, lock_remote: bool) {
+    close_desktop_ex(mut s, mut c, .Some(lock_remote))
+}
+
+priv fn close_desktop_ex(mut s: State, mut c: vein.Cmds<Msg>, lock_remote: Option<bool>) {
     if !s.rd.open { return }
     if c.env.platform == .Ios || c.env.platform == .Android {
         mobile.turn(mut c, .Any)
         mobile.status_bar(mut c, .Auto, false)
     }
-    system.ask_swift(mut c, "rd.close", s.rd.owner.clone(), .RdBridgeReplied)
+    let payload = match lock_remote {
+        .Some(true) => "${s.rd.owner}\t1"
+        .Some(false) => "${s.rd.owner}\t0"
+        .None => s.rd.owner.clone()
+    }
+    system.ask_swift(mut c, "rd.close", payload, .RdBridgeReplied)
     s.rd = RdSession {}
 }
 
@@ -115,6 +128,7 @@ fn handle_rd_host_event(mut s: State, text: str) {
     if f[1] == "state" && f[2] == "closed" {
         s.rd.phase = .Closed
         s.rd.keyboard_open = false
+        s.rd.close_prompt = false
         s.rd.video_active = false
         s.rd.error_code = tr(s.lang, "远程桌面已断开，请检查对端共享和录屏权限", "Disconnected. Check screen sharing and recording permission on the host.")
     } else if f[1] == "video" && f.len() == 5 {

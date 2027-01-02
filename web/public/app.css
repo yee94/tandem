@@ -54,8 +54,8 @@ aside .brand { padding-left:10px }
 #theme { margin-left:auto; font-size:20px; padding:2px 10px }
 nav { display:grid; gap:5px; margin-top:30px }
 nav button,#lock { text-align:left; display:flex; align-items:center; gap:12px }
-nav button:before,#lock:before { content:''; width:18px; height:18px; flex-shrink:0; background:currentColor; mask:url(/key-round.svg) center/contain no-repeat }
-#devicesTab:before { mask-image:url(/user-round-check.svg) }
+nav button:before,#lock:before { content:''; width:18px; height:18px; flex-shrink:0; background:currentColor; mask:url(./key-round.svg) center/contain no-repeat }
+#devicesTab:before { mask-image:url(./user-round-check.svg) }
 nav [aria-pressed=true] { color:var(--blue); background:var(--active) }
 .aside-actions { margin-top:auto; display:grid; gap:8px }
 .aside-actions .lang-select { width:100%; max-width:none; font-size:13px; padding:7px 10px; background:var(--panel); border:1px solid var(--line) }

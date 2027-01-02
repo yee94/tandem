@@ -41,6 +41,11 @@ typedef struct {
     const char *text_dialog_title;
     const char *text_dialog_send;
     const char *text_dialog_cancel;
+    const char *disconnect_title;
+    const char *disconnect_info;
+    const char *disconnect_lock;
+    const char *disconnect_only;
+    const char *disconnect_cancel;
 } TdWinStrings;
 
 static const TdWinStrings kTdWinStrings[5] = {
@@ -67,6 +72,11 @@ static const TdWinStrings kTdWinStrings[5] = {
         .text_dialog_title = "Send text to remote desktop",
         .text_dialog_send = "Send",
         .text_dialog_cancel = "Cancel",
+        .disconnect_title = "Disconnect Remote Desktop",
+        .disconnect_info = "Lock the remote screen when disconnecting?",
+        .disconnect_lock = "Lock & Disconnect",
+        .disconnect_only = "Disconnect Only",
+        .disconnect_cancel = "Cancel",
     },
     [TD_WLOC_ZH] = {
         .consent_title = "允许共享此电脑屏幕？",
@@ -90,6 +100,11 @@ static const TdWinStrings kTdWinStrings[5] = {
         .text_dialog_title = "发送文字到远端桌面",
         .text_dialog_send = "发送",
         .text_dialog_cancel = "取消",
+        .disconnect_title = "断开远程桌面",
+        .disconnect_info = "退出时是否锁定远端屏幕？",
+        .disconnect_lock = "锁屏并断开",
+        .disconnect_only = "仅断开",
+        .disconnect_cancel = "取消",
     },
     [TD_WLOC_JA] = {
         .consent_title = "画面共有を許可しますか？",
@@ -113,6 +128,11 @@ static const TdWinStrings kTdWinStrings[5] = {
         .text_dialog_title = "リモートデスクトップへテキスト送信",
         .text_dialog_send = "送信",
         .text_dialog_cancel = "キャンセル",
+        .disconnect_title = "リモートデスクトップを切断",
+        .disconnect_info = "終了時にリモート画面をロックしますか？",
+        .disconnect_lock = "ロックして切断",
+        .disconnect_only = "ロックせず切断",
+        .disconnect_cancel = "キャンセル",
     },
     [TD_WLOC_KO] = {
         .consent_title = "원격 화면 공유를 허용하시겠습니까?",
@@ -136,6 +156,11 @@ static const TdWinStrings kTdWinStrings[5] = {
         .text_dialog_title = "원격 데스크톱으로 텍스트 보내기",
         .text_dialog_send = "보내기",
         .text_dialog_cancel = "취소",
+        .disconnect_title = "원격 데스크톱 연결 끊기",
+        .disconnect_info = "종료할 때 원격 화면을 잠글까요?",
+        .disconnect_lock = "잠그고 끊기",
+        .disconnect_only = "잠그지 않고 끊기",
+        .disconnect_cancel = "취소",
     },
     [TD_WLOC_FR] = {
         .consent_title = "Autoriser le partage d'écran ?",
@@ -160,6 +185,11 @@ static const TdWinStrings kTdWinStrings[5] = {
         .text_dialog_title = "Envoyer du texte au bureau distant",
         .text_dialog_send = "Envoyer",
         .text_dialog_cancel = "Annuler",
+        .disconnect_title = "Déconnecter le bureau à distance",
+        .disconnect_info = "Verrouiller l'écran distant à la déconnexion ?",
+        .disconnect_lock = "Verrouiller et déconnecter",
+        .disconnect_only = "Déconnecter sans verrouiller",
+        .disconnect_cancel = "Annuler",
     },
 };
 

@@ -108,6 +108,12 @@ private func push(_ packet: Data) {
         _ = host.close(owner: "rd-1")
         precondition(readPacket() == Data([15]))
         Darwin.close(peer)
+        for lockChoice: UInt8 in [0, 1] {
+            open()
+            _ = host.close(owner: "rd-1\t\(lockChoice)")
+            precondition(readPacket() == Data([27, lockChoice]))
+            Darwin.close(peer)
+        }
         open()
         push(Data([1,255,216,0,0]))
         await expect("rd-1\tstate\tclosed\tdecode")

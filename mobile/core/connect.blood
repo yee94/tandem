@@ -54,6 +54,7 @@ pub struct WorkerState {
     pub offers_left: u64 = 0
     pub local_fin: bool = false
     pub remote_fin: bool = false
+    pub closing_until: i64 = 0
     pub cursor_supported: bool = false
     pub cursor_pending: bool = false
     pub extended: bool = false
@@ -707,6 +708,7 @@ priv fn deliver_frame(registry: u64, mut l: WorkerState, kind: u8, id: u32, data
         }
         return kind == transport.DATA && data.len > 0 && queue_app(registry, mut l, data)
     }
+    if l.local_fin { return true }
     let total = id.to_u64()
     if kind != transport.DATA || data.len == 0 || total > transport.SCREEN_MAX || l.screen_used + data.len > total || (l.screen_used > 0 && total != l.screen_size) {
         return false
@@ -801,6 +803,14 @@ priv fn read_from_app(registry: u64, mut l: WorkerState, mut input: [u8]) -> boo
             l.cursor_pending = true
             return true
         }
+        if input[0] == 27 && n == 2 && input[1] < 2 {
+            if !emit_frame(registry, mut l, transport.DATA, 2, input[0..2]) { return false }
+            l.output.clear()
+            l.output_offset = 0
+            l.local_fin = true
+            l.closing_until = Sys.monotonic_ms() + 1500
+            return true
+        }
         if input[0] >= 19 && !l.extended { return true }
         return emit_frame(registry, mut l, transport.DATA, n.to_u32(), input[0..n])
     }
@@ -839,6 +849,7 @@ priv fn pump_worker(registry: u64, mut l: WorkerState) needs { Sodium, Sys } {
             l.ingress_config.clear()
         }
         let queued = l.output.len() - l.output_offset
+        if l.closing_until > 0 && now >= l.closing_until { return }
         if now - last > 30000 || (l.port > 0 && !l.opened && now - beat > 8000) { return }
         if queued > 0 && now - l.drained > 5000 { return }
         if now - beat >= 10000 {
@@ -855,8 +866,8 @@ priv fn pump_worker(registry: u64, mut l: WorkerState) needs { Sodium, Sys } {
         let read_net = queued < 8 * WIRE
         fds[0] = if read_net { l.relay_fd } else { -1 }
         fds[1] = if read_net { l.direct_fd } else { -1 }
-        fds[2] = l.app_fd
-        events[2] = (if want_in { POLL_IN } else { 0 }) | (if queued > 0 { POLL_OUT } else { 0 })
+        fds[2] = if l.port == 0 && l.local_fin { -1 } else { l.app_fd }
+        events[2] = if l.port == 0 && l.local_fin { 0 } else { (if want_in { POLL_IN } else { 0 }) | (if queued > 0 { POLL_OUT } else { 0 }) }
         revents[0] = 0
         revents[1] = 0
         revents[2] = 0

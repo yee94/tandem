@@ -95,7 +95,7 @@ priv fn zh_catalog() -> Catalog {
             login_full_line_required: "请粘贴完整账号登录信息。"
             admission_rejected: "申请已被拒绝。请核对设备后重新登录。"
             awaiting_title: "等待已有设备允许"
-            awaiting_hint: "请在已登录设备的「设备」页核对指纹并允许，随后会自动登录。"
+            awaiting_hint: "在另一台已登录 Tandem 的设备上，打开「设备」页，核对下方指纹并点击「允许」。这台设备会自动登录。"
             cancel_admission: "取消申请"
         }
         devices: DeviceStrings {
@@ -164,8 +164,6 @@ priv fn zh_catalog() -> Catalog {
             permission_guide_title: "设置访问权限"
             permission_system_dns_title: "系统解析"
             permission_system_dns_detail: "通过域名访问设备（需管理员授权）"
-            admission_new_title: "新设备申请加入"
-            admission_new_detail: "请在设备页核对 {host} 的指纹。"
             admission_request_title: "{host} 请求加入"
             admission_request_hint: "核对指纹 {fp} · 允许后可访问本机服务"
             admission_deny: "拒绝"

@@ -4,16 +4,16 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Tandem · Relay Admin</title>
-  <link rel="icon" href="/tandem.svg">
-  <link rel="stylesheet" href="/app.css">
-  <script src="/i18n.js" defer></script>
-  <script src="/app.js" defer></script>
+  <link rel="icon" href="./tandem.svg">
+  <link rel="stylesheet" href="./app.css">
+  <script src="./i18n.js" defer></script>
+  <script src="./app.js" defer></script>
 </head>
 <body>
   <main id="gate">
     <form id="unlock" class="panel">
-      <div class="brand"><img src="/tandem.svg" alt="">Tandem<select id="gateLang" class="lang-select" data-i18n-aria-label="lang.label" aria-label="Language"></select></div>
-      <img class="art" src="/pair.svg" alt="">
+      <div class="brand"><img src="./tandem.svg" alt="">Tandem<select id="gateLang" class="lang-select" data-i18n-aria-label="lang.label" aria-label="Language"></select></div>
+      <img class="art" src="./pair.svg" alt="">
       <h1 data-i18n="gate.title">Manage Relay</h1>
       <p data-i18n="gate.subtitle">Reloading this tab keeps you signed in. The console closes automatically 30 minutes after startup; reloading does not extend it.</p>
       <label><span data-i18n="gate.codeLabel">Temporary admin code</span><input id="key" type="password" autocomplete="off" required maxlength="32" data-i18n-placeholder="gate.codePlaceholder" placeholder="Paste 32-character admin code"></label>
@@ -23,7 +23,7 @@
   </main>
   <div id="workspace" hidden>
     <aside>
-      <div class="brand"><img src="/tandem.svg" alt="">Tandem<button id="theme" data-i18n-aria-label="theme.toggle" data-i18n-title="theme.toggle" aria-label="Toggle theme" title="Toggle theme">◐</button></div>
+      <div class="brand"><img src="./tandem.svg" alt="">Tandem<button id="theme" data-i18n-aria-label="theme.toggle" data-i18n-title="theme.toggle" aria-label="Toggle theme" title="Toggle theme">◐</button></div>
       <nav><button id="serverTab" aria-pressed="true" data-i18n="nav.accounts">Accounts</button><button id="devicesTab" aria-pressed="false" data-i18n="nav.devices">Devices</button></nav>
       <div class="aside-actions">
         <select id="lang" class="lang-select" data-i18n-aria-label="lang.label" aria-label="Language"></select>
@@ -36,7 +36,7 @@
         <div class="tools"><input id="search" type="search" data-i18n-aria-label="devices.searchAria" data-i18n-placeholder="devices.searchPlaceholder" aria-label="Search devices" placeholder="Search devices, accounts, or public keys"><select id="accounts" data-i18n-aria-label="devices.filterAria" aria-label="Filter by account"></select></div>
         <p id="count"></p>
         <div id="rows" class="panel"></div>
-        <div id="empty" hidden><img src="/pair.svg" alt=""><h2 data-i18n="devices.emptyTitle">No devices yet</h2><p data-i18n="devices.emptyBody">The first device joins directly. Approve subsequent requests on an already signed-in device.</p></div>
+        <div id="empty" hidden><img src="./pair.svg" alt=""><h2 data-i18n="devices.emptyTitle">No devices yet</h2><p data-i18n="devices.emptyBody">The first device joins directly. Approve subsequent requests on an already signed-in device.</p></div>
       </section>
       <section id="server" hidden>
         <header><h1 data-i18n="accounts.title">Accounts</h1></header>
@@ -45,6 +45,7 @@
           <p data-i18n="accounts.createDesc">Each user only needs to be provisioned once. Paste the same login line on their devices to discover each other automatically.</p>
           <label><span data-i18n="accounts.nameLabel">Account name</span><input id="username" required maxlength="32" pattern="[a-z0-9]+(-+[a-z0-9]+)*" autocomplete="off" list="known" data-i18n-placeholder="accounts.namePlaceholder" placeholder="e.g. studio"></label>
           <label><span data-i18n="accounts.pinLabel">Server public key</span><code id="pin"></code></label>
+          <label><span data-i18n="accounts.addressLabel">Account server URL</span><input id="accountUrl" type="url" placeholder="https://relay.example.com/account" autocomplete="off"></label>
           <p class="keygen-note">
             <span data-i18n="accounts.keygenStep1">Run on a trusted computer:</span>
             <code data-i18n="accounts.keygenCmd">tandem account keygen &lt;account&gt; &lt;https-url&gt; &lt;server-public-key&gt;</code>
@@ -52,10 +53,15 @@
             <code data-i18n="accounts.publicCmd">tandem account public &lt; file</code>
             <span data-i18n="accounts.keygenStep3">Never enter your login info or private key here.</span>
           </p>
-          <label><span data-i18n="accounts.publicKeyLabel">Account public key</span><input id="publicKey" required maxlength="64" pattern="[a-f0-9]{64}" autocomplete="off" data-i18n-placeholder="accounts.publicKeyPlaceholder" placeholder="64-character account public key"></label>
+          <label><span data-i18n="accounts.publicKeyLabel">Account public key</span><input id="publicKey" maxlength="64" pattern="[a-f0-9]{64}" autocomplete="off" data-i18n-placeholder="accounts.publicKeyPlaceholder" placeholder="64-character account public key"></label>
           <p id="accountHint"></p>
           <button id="issue" class="primary" data-i18n="accounts.submitCreate">Create Account</button>
         </form>
+        <section id="loginResult" class="panel" hidden>
+          <label><span data-i18n="accounts.loginLabel">Login info</span><input id="loginLine" type="password" readonly autocomplete="off"></label>
+          <p data-i18n="accounts.saveLogin">Save this line now. It cannot be recovered after leaving this page.</p>
+          <button id="copyLogin" type="button" data-i18n="accounts.copyLogin">Copy Login Info</button>
+        </section>
         <div id="accountList" class="panel"></div>
       </section>
     </main>

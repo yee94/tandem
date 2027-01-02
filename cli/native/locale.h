@@ -55,6 +55,11 @@ typedef struct {
     const char *perm_accessibility_title;
     const char *perm_info;
     const char *stop_sharing_fmt;
+    const char *disconnect_title;
+    const char *disconnect_info;
+    const char *disconnect_lock;
+    const char *disconnect_only;
+    const char *disconnect_cancel;
 } TandemRdStrings;
 
 static const TandemRdStrings kTandemRdStrings[5] = {
@@ -98,6 +103,11 @@ static const TandemRdStrings kTandemRdStrings[5] = {
         .perm_accessibility_title = "Allow Tandem to use Accessibility",
         .perm_info = "After granting permission, reopen Tandem and share again.",
         .stop_sharing_fmt = "Stop Sharing · %@",
+        .disconnect_title = "Disconnect Remote Desktop",
+        .disconnect_info = "Lock the remote screen when disconnecting?",
+        .disconnect_lock = "Lock & Disconnect",
+        .disconnect_only = "Disconnect Only",
+        .disconnect_cancel = "Cancel",
     },
     [TD_LOCALE_ZH] = {
         .curtain_title = "远程控制中",
@@ -139,6 +149,11 @@ static const TandemRdStrings kTandemRdStrings[5] = {
         .perm_accessibility_title = "请允许 Tandem 使用辅助功能",
         .perm_info = "授权后请重新打开 Tandem，再次共享。",
         .stop_sharing_fmt = "停止共享 · %@",
+        .disconnect_title = "断开远程桌面",
+        .disconnect_info = "退出时是否锁定远端屏幕？",
+        .disconnect_lock = "锁屏并断开",
+        .disconnect_only = "仅断开",
+        .disconnect_cancel = "取消",
     },
     [TD_LOCALE_JA] = {
         .curtain_title = "リモート操作中",
@@ -180,6 +195,11 @@ static const TandemRdStrings kTandemRdStrings[5] = {
         .perm_accessibility_title = "Tandem にアクセシビリティを許可してください",
         .perm_info = "許可した後、Tandem を開き直してもう一度共有してください。",
         .stop_sharing_fmt = "共有を停止 · %@",
+        .disconnect_title = "リモートデスクトップを切断",
+        .disconnect_info = "終了時にリモート画面をロックしますか？",
+        .disconnect_lock = "ロックして切断",
+        .disconnect_only = "ロックせず切断",
+        .disconnect_cancel = "キャンセル",
     },
     [TD_LOCALE_KO] = {
         .curtain_title = "원격 제어 중",
@@ -221,6 +241,11 @@ static const TandemRdStrings kTandemRdStrings[5] = {
         .perm_accessibility_title = "Tandem의 손쉬운 사용을 허용해 주세요",
         .perm_info = "권한을 허용한 뒤 Tandem을 다시 열고 공유를 시작해 주세요.",
         .stop_sharing_fmt = "공유 중지 · %@",
+        .disconnect_title = "원격 데스크톱 연결 끊기",
+        .disconnect_info = "종료할 때 원격 화면을 잠글까요?",
+        .disconnect_lock = "잠그고 끊기",
+        .disconnect_only = "잠그지 않고 끊기",
+        .disconnect_cancel = "취소",
     },
     [TD_LOCALE_FR] = {
         .curtain_title = "Contrôle à distance actif",
@@ -262,6 +287,11 @@ static const TandemRdStrings kTandemRdStrings[5] = {
         .perm_accessibility_title = "Autorisez Tandem à utiliser l’Accessibilité",
         .perm_info = "Après avoir accordé l’autorisation, rouvrez Tandem et partagez à nouveau.",
         .stop_sharing_fmt = "Arrêter le partage · %@",
+        .disconnect_title = "Déconnecter le bureau à distance",
+        .disconnect_info = "Verrouiller l’écran distant à la déconnexion ?",
+        .disconnect_lock = "Verrouiller et déconnecter",
+        .disconnect_only = "Déconnecter sans verrouiller",
+        .disconnect_cancel = "Annuler",
     },
 };
 

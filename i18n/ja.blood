@@ -95,7 +95,7 @@ priv fn ja_catalog() -> Catalog {
             login_full_line_required: "アカウントの完全なログイン情報を貼り付けてください。"
             admission_rejected: "参加申請が拒否されました。デバイスを確認して再度サインインしてください。"
             awaiting_title: "既存デバイスからの許可を待機中"
-            awaiting_hint: "サインイン済みデバイスの「デバイス」ページで指紋を確認して許可すると、自動的にサインインされます。"
+            awaiting_hint: "Tandem にサインイン済みの別の端末で「デバイス」ページを開き、下の指紋を確認して「許可」を選んでください。この端末は自動でサインインします。"
             cancel_admission: "申請をキャンセル"
         }
         devices: DeviceStrings {
@@ -164,8 +164,6 @@ priv fn ja_catalog() -> Catalog {
             permission_guide_title: "アクセス権限を設定"
             permission_system_dns_title: "システムDNS"
             permission_system_dns_detail: "ドメイン名でデバイスへアクセス（管理者承認が必要）"
-            admission_new_title: "新しいデバイスが参加を申請中"
-            admission_new_detail: "デバイスページで {host} の指紋を確認してください。"
             admission_request_title: "{host} が参加を申請しています"
             admission_request_hint: "指紋 {fp} を確認 · 許可するとローカルサービスへアクセス可能になります"
             admission_deny: "拒否"

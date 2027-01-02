@@ -3,27 +3,37 @@
 #import <UserNotifications/UserNotifications.h>
 #import "../cli/native/window_switch.h"
 
+static NSString *const admissionNotification = @"tandem.admission";
+static NSUInteger admissionRevision;
+
 void tandem_notify_request(const uint8_t *bytes, size_t length) {
     @autoreleasepool {
         if (!NSBundle.mainBundle.bundleIdentifier || ![NSBundle.mainBundle.bundlePath hasSuffix:@".app"]) return;
+        UNUserNotificationCenter *center = UNUserNotificationCenter.currentNotificationCenter;
+        NSUInteger revision = ++admissionRevision;
+        [center removePendingNotificationRequestsWithIdentifiers:@[admissionNotification]];
+        [center removeDeliveredNotificationsWithIdentifiers:@[admissionNotification]];
+        if (!length) return;
         NSString *raw = [[NSString alloc] initWithBytes:bytes length:length encoding:NSUTF8StringEncoding];
         if (!raw) return;
         NSArray<NSString *> *parts = [raw componentsSeparatedByString:@"\t"];
         NSString *title = parts.count >= 2 ? parts[0] : @"New device requesting to join Tandem";
         NSString *body = parts.count >= 2 ? parts[1] : [NSString stringWithFormat:@"Open Devices to verify %@'s fingerprint and respond.", raw];
-        UNUserNotificationCenter *center = UNUserNotificationCenter.currentNotificationCenter;
         [center requestAuthorizationWithOptions:UNAuthorizationOptionAlert | UNAuthorizationOptionSound
                             completionHandler:^(BOOL granted, NSError *error) {
             if (!granted || error) return;
-            UNMutableNotificationContent *content = [UNMutableNotificationContent new];
-            content.title = title;
-            content.body = body;
-            content.sound = UNNotificationSound.defaultSound;
-            [center addNotificationRequest:[UNNotificationRequest requestWithIdentifier:@"tandem.admission" content:content trigger:nil]
-                     withCompletionHandler:nil];
+            dispatch_async(dispatch_get_main_queue(), ^{
+                if (revision != admissionRevision) return;
+                UNMutableNotificationContent *content = [UNMutableNotificationContent new];
+                content.title = title;
+                content.body = body;
+                content.sound = UNNotificationSound.defaultSound;
+                [center addNotificationRequest:[UNNotificationRequest requestWithIdentifier:admissionNotification content:content trigger:nil]
+                         withCompletionHandler:nil];
 #if !__has_feature(objc_arc)
-            [content release];
+                [content release];
 #endif
+            });
         }];
 #if !__has_feature(objc_arc)
         [raw release];
@@ -31,9 +41,17 @@ void tandem_notify_request(const uint8_t *bytes, size_t length) {
     }
 }
 
+void tandem_admission_badge(int32_t unread) {
+    NSApp.dockTile.badgeLabel = unread ? @"•" : nil;
+}
+
+int32_t tandem_window_focused(void) {
+    return NSApp.active && [NSApp.keyWindow.title isEqualToString:@"Tandem"];
+}
+
 static NSStatusItem *item;
 static BOOL clicked;
-static BOOL reopenRequested;
+static BOOL reopenRequested, admissionOpened;
 static BOOL windowHidden;
 static uint64_t lastUp;
 static uint64_t lastDown;
@@ -165,8 +183,12 @@ static void requestReopen(void) {
 didReceiveNotificationResponse:(UNNotificationResponse *)response
          withCompletionHandler:(void (^)(void))completionHandler {
     (void)center;
-    (void)response;
-    requestReopen();
+    if ([response.actionIdentifier isEqualToString:UNNotificationDefaultActionIdentifier]) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            admissionOpened = [response.notification.request.identifier isEqualToString:admissionNotification];
+            requestReopen();
+        });
+    }
     if (completionHandler) completionHandler();
 }
 @end
@@ -310,7 +332,8 @@ int32_t tandem_menu_clicked(void) {
 }
 
 int32_t tandem_window_reopened(void) {
-    BOOL value = reopenRequested;
+    int32_t value = admissionOpened ? 2 : reopenRequested;
+    admissionOpened = NO;
     reopenRequested = NO;
     return value;
 }

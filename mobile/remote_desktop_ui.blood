@@ -120,7 +120,7 @@ priv fn rd_controls(s: State, pal: Palette, mut v: vein.View<Msg>, extras: bool)
     rd_bar_btn(mut v, "rd-keyboard", .Keyboard, tr(s.lang, "键盘与快捷键", "Keyboard"), r.keyboard_open, !live, .RdToggleKeyboard)
     rd_bar_btn(mut v, "rd-rotate", .Rotate, tr(s.lang, "旋转画面", "Rotate"), false, false, .RdToggleRotate)
     if extras { rd_bar_btn(mut v, "rd-wake", .Wake, tr(s.lang, "唤醒并刷新画面", "Wake & refresh"), false, !live, .RdWakeRefresh) }
-    rd_bar_btn(mut v, "rd-close", .Close, tr(s.lang, "断开远程桌面", "Close"), false, false, .CloseRemoteDesktop)
+    rd_bar_btn(mut v, "rd-close", .Close, tr(s.lang, "断开远程桌面", "Close"), false, false, .RequestCloseRemoteDesktop)
 }
 
 priv fn rd_mode_chip(mut v: vein.View<Msg>, mode: RdMode, active: RdMode, lang: Lang, pal: Palette) {
@@ -456,6 +456,83 @@ pub fn remote_desktop_page(s: State, pal: Palette, mut v: vein.View<Msg>) {
             v.col("rd-kb-pin", vein.Style { w: .Fill }) { mut v =>
                 v.pin(vein.PIN_L | vein.PIN_R | vein.PIN_B, vein.Insets {})
                 rd_keyboard_accessory(r, pal, s.lang, mut v)
+            }
+        }
+
+        // 6. Disconnect confirmation sheet (choose whether to lock the remote screen)
+        if r.close_prompt && r.phase == .Live {
+            v.stack("rd-close-scrim", vein.Style {
+                w: .Fill
+                h: .Fill
+                pad: vein.all(24.0)
+                align: .Center
+                justify: .Center
+                bg: vein.argb(0xA805_070B, 0xA805_070B)
+            }) { mut v =>
+                v.on_press(.CancelCloseRemoteDesktop)
+                v.col("rd-close-card", vein.Style {
+                    w: .Fixed(std.f32.min(320.0, std.f32.max(260.0, e.w - 48.0)))
+                    pad: vein.all(20.0)
+                    gap: 12.0
+                    align: .Stretch
+                    bg: vein.argb(0xF516_1C26, 0xF516_1C26)
+                    border: vein.argb(0x36FF_FFFF, 0x36FF_FFFF)
+                    border_w: 0.75
+                    radius: 22.0
+                }) { mut v =>
+                    rd_glass_hud(mut v, s.liquid_glass)
+                    v.text(tr(s.lang, "断开远程桌面", "Disconnect Remote Desktop"), vein.Style {
+                        font: vein.font(17.0, 700)
+                        fg: vein.rgb(0xFFFFFF)
+                        align: .Center
+                    })
+                    v.text(tr(s.lang, "退出时是否锁定远端屏幕？", "Lock the remote screen when disconnecting?"), vein.Style {
+                        font: vein.font(13.5, 500)
+                        fg: vein.rgb(0xC3D0E2)
+                        align: .Center
+                    })
+                    v.col("rd-close-actions", vein.Style { w: .Fill, gap: 8.0, pad: vein.Insets { l: 0.0, t: 4.0, r: 0.0, b: 0.0 } }) { mut v =>
+                        v.row("rd-close-lock", vein.Style {
+                            w: .Fill
+                            h: .Fixed(44.0)
+                            align: .Center
+                            justify: .Center
+                            bg: pal.accent
+                            radius: 14.0
+                        }) { mut v =>
+                            v.on_press(.ConfirmCloseRemoteDesktop(true))
+                            v.states(vein.States { pressed: vein.Look { scale: 0.96, opacity: 0.85 }, fade: 0.1 })
+                            v.access(tr(s.lang, "锁屏并断开", "Lock & Disconnect"), vein.Access { role: .Button })
+                            v.text(tr(s.lang, "锁屏并断开", "Lock & Disconnect"), vein.Style { font: vein.font(14.5, 700), fg: pal.accent_fg })
+                        }
+                        v.row("rd-close-only", vein.Style {
+                            w: .Fill
+                            h: .Fixed(44.0)
+                            align: .Center
+                            justify: .Center
+                            bg: vein.rgb(0x272F3D)
+                            radius: 14.0
+                        }) { mut v =>
+                            v.on_press(.ConfirmCloseRemoteDesktop(false))
+                            v.states(vein.States { pressed: vein.Look { scale: 0.96, opacity: 0.85 }, fade: 0.1 })
+                            v.access(tr(s.lang, "仅断开", "Disconnect Only"), vein.Access { role: .Button })
+                            v.text(tr(s.lang, "仅断开", "Disconnect Only"), vein.Style { font: vein.font(14.5, 600), fg: vein.rgb(0xFFFFFF) })
+                        }
+                        v.row("rd-close-cancel", vein.Style {
+                            w: .Fill
+                            h: .Fixed(40.0)
+                            align: .Center
+                            justify: .Center
+                            bg: vein.CLEAR
+                            radius: 14.0
+                        }) { mut v =>
+                            v.on_press(.CancelCloseRemoteDesktop)
+                            v.states(vein.States { pressed: vein.Look { opacity: 0.65 }, fade: 0.1 })
+                            v.access(tr(s.lang, "取消", "Cancel"), vein.Access { role: .Button })
+                            v.text(tr(s.lang, "取消", "Cancel"), vein.Style { font: vein.font(14.0, 600), fg: vein.rgb(0x9BAAC0) })
+                        }
+                    }
+                }
             }
         }
     }

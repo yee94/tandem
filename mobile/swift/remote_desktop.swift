@@ -408,9 +408,17 @@ private final class RdConnection: @unchecked Sendable {
     }
 
     func close(owner: String) -> String {
-        guard let current, current.owner == owner else { return "ignored" }
+        let parts = owner.split(separator: "\t", maxSplits: 1, omittingEmptySubsequences: false)
+        let id = parts.isEmpty ? owner : String(parts[0])
+        guard let current, current.owner == id else { return "ignored" }
         self.current = nil
-        current.send(Data([15]), closing: true)
+        let packet: Data
+        if parts.count == 2 && (parts[1] == "0" || parts[1] == "1") {
+            packet = Data([27, parts[1] == "1" ? 1 : 0])
+        } else {
+            packet = Data([15])
+        }
+        current.send(packet, closing: true)
         latest = nil
         clearLayer()
         incoming = Data()

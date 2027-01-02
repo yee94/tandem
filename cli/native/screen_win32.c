@@ -51,6 +51,9 @@ static const GUID TD_GUID_WICPixelFormat32bppBGRA = {
 #define IDC_TD_FULLSCREEN      1006
 #define IDC_TD_DISCONNECT      1007
 #define IDC_TD_STOP_SHARE      1010
+#define IDC_TD_DISC_LOCK       1020
+#define IDC_TD_DISC_ONLY       1021
+#define IDC_TD_DISC_CANCEL     1022
 
 // ---- Byte helpers ----
 
@@ -154,6 +157,7 @@ static HFONT  g_ui_font = NULL;
 static HANDLE g_capture_thread = NULL;
 static HANDLE g_capture_wake = NULL;
 static volatile LONG g_capture_stop = 0;
+static volatile LONG g_host_lock_on_disconnect = 0;
 static volatile LONG g_force_key = 0;
 static volatile LONG g_config_dirty = 0;
 static uint32_t g_req_pw = 1920;
@@ -171,6 +175,8 @@ static uint8_t  g_held_vks[256];
 // Viewer state
 static HWND   g_viewer_hwnd = NULL;
 static HWND   g_canvas_hwnd = NULL;
+static HWND   g_disconnect_dlg = NULL;
+static double g_closing_until = 0.0;
 static HWND   g_btn_quality = NULL;
 static HWND   g_btn_zoom = NULL;
 static HWND   g_btn_refresh = NULL;
@@ -1555,6 +1561,161 @@ static void td_viewer_update_buttons(void) {
     if (g_btn_zoom) SetWindowTextW(g_btn_zoom, buf);
 }
 
+static void td_viewer_close_disconnect_dlg(int restore_focus) {
+    if (g_viewer_hwnd) EnableWindow(g_viewer_hwnd, TRUE);
+    if (g_disconnect_dlg) {
+        HWND dlg = g_disconnect_dlg;
+        g_disconnect_dlg = NULL;
+        DestroyWindow(dlg);
+    }
+    if (restore_focus && g_viewer_hwnd && IsWindowVisible(g_viewer_hwnd)) {
+        SetForegroundWindow(g_viewer_hwnd);
+        if (g_canvas_hwnd) SetFocus(g_canvas_hwnd);
+    }
+}
+
+static void td_viewer_finish_disconnect(int lock_remote) {
+    td_viewer_close_disconnect_dlg(0);
+    if (g_closing_until > 0.0 || InterlockedCompareExchange(&g_ended, 0, 0)) return;
+    if (g_pic_w == 0) {
+        InterlockedExchange(&g_ended, 1);
+        return;
+    }
+    g_closing_until = td_now_sec() + 1.5;
+    if (g_viewer_hwnd) ShowWindow(g_viewer_hwnd, SW_HIDE);
+    uint8_t msg[2] = { 27u, lock_remote ? 1u : 0u };
+    EnterCriticalSection(&g_cs);
+    td_queue_clear(&g_ctrl_q);
+    td_queue_push(&g_ctrl_q, msg, sizeof(msg));
+    LeaveCriticalSection(&g_cs);
+}
+
+static LRESULT CALLBACK td_disconnect_dlg_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    switch (msg) {
+        case WM_COMMAND:
+            switch (LOWORD(wp)) {
+                case IDC_TD_DISC_LOCK:
+                case IDOK:
+                    td_viewer_finish_disconnect(1);
+                    return 0;
+                case IDC_TD_DISC_ONLY:
+                    td_viewer_finish_disconnect(0);
+                    return 0;
+                case IDC_TD_DISC_CANCEL:
+                case IDCANCEL:
+                    td_viewer_close_disconnect_dlg(1);
+                    return 0;
+                default:
+                    break;
+            }
+            break;
+        case WM_CLOSE:
+            td_viewer_close_disconnect_dlg(1);
+            return 0;
+        case WM_DESTROY:
+            if (g_disconnect_dlg == hwnd) g_disconnect_dlg = NULL;
+            return 0;
+        default:
+            break;
+    }
+    return DefWindowProcW(hwnd, msg, wp, lp);
+}
+
+static void td_viewer_request_disconnect(void) {
+    if (g_closing_until > 0.0 || InterlockedCompareExchange(&g_ended, 0, 0)) return;
+    if (g_pic_w == 0 || !g_viewer_hwnd) {
+        InterlockedExchange(&g_ended, 1);
+        return;
+    }
+    if (g_disconnect_dlg) {
+        SetForegroundWindow(g_disconnect_dlg);
+        return;
+    }
+    td_viewer_release_input();
+    const TdWinStrings *s = g_strings ? g_strings : td_win_strings(TD_WLOC_EN);
+    HINSTANCE inst = GetModuleHandleW(NULL);
+
+    WCHAR title_w[128], info_w[256], lock_w[96], only_w[96], cancel_w[64];
+    td_utf8_to_wide(s->disconnect_title, title_w, 128);
+    td_utf8_to_wide(s->disconnect_info, info_w, 256);
+    td_utf8_to_wide(s->disconnect_lock, lock_w, 96);
+    td_utf8_to_wide(s->disconnect_only, only_w, 96);
+    td_utf8_to_wide(s->disconnect_cancel, cancel_w, 64);
+
+    int dlg_w = 460;
+    int dlg_h = 152;
+    RECT rc;
+    GetWindowRect(g_viewer_hwnd, &rc);
+    int x = rc.left + ((rc.right - rc.left) - dlg_w) / 2;
+    int y = rc.top + ((rc.bottom - rc.top) - dlg_h) / 2;
+
+    HWND dlg = CreateWindowExW(
+        WS_EX_DLGMODALFRAME,
+        L"TandemDisconnectDlgWnd",
+        title_w,
+        WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_VISIBLE,
+        x, y, dlg_w, dlg_h,
+        g_viewer_hwnd, NULL, inst, NULL
+    );
+    if (!dlg) {
+        td_viewer_finish_disconnect(1);
+        return;
+    }
+    g_disconnect_dlg = dlg;
+
+    RECT cli;
+    GetClientRect(dlg, &cli);
+    int cw = cli.right - cli.left;
+    int ch = cli.bottom - cli.top;
+
+    HWND lbl = CreateWindowExW(
+        0, L"STATIC", info_w,
+        WS_CHILD | WS_VISIBLE | SS_LEFT,
+        20, 22, cw - 40, 36,
+        dlg, NULL, inst, NULL
+    );
+    if (g_ui_font && lbl) SendMessageW(lbl, WM_SETFONT, (WPARAM)g_ui_font, TRUE);
+
+    int btn_h = 30;
+    int btn_y = ch - btn_h - 16;
+    int gap = 8;
+    int cancel_w_px = 84;
+    int only_w_px = 148;
+    int lock_w_px = 156;
+    int total_w = lock_w_px + only_w_px + cancel_w_px + gap * 2;
+    int bx = (cw - total_w) / 2;
+    if (bx < 12) bx = 12;
+
+    HWND b_lock = CreateWindowExW(
+        0, L"BUTTON", lock_w,
+        WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_DEFPUSHBUTTON,
+        bx, btn_y, lock_w_px, btn_h,
+        dlg, (HMENU)(INT_PTR)IDC_TD_DISC_LOCK, inst, NULL
+    );
+    HWND b_only = CreateWindowExW(
+        0, L"BUTTON", only_w,
+        WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
+        bx + lock_w_px + gap, btn_y, only_w_px, btn_h,
+        dlg, (HMENU)(INT_PTR)IDC_TD_DISC_ONLY, inst, NULL
+    );
+    HWND b_cancel = CreateWindowExW(
+        0, L"BUTTON", cancel_w,
+        WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
+        bx + lock_w_px + only_w_px + gap * 2, btn_y, cancel_w_px, btn_h,
+        dlg, (HMENU)(INT_PTR)IDC_TD_DISC_CANCEL, inst, NULL
+    );
+    if (g_ui_font) {
+        if (b_lock) SendMessageW(b_lock, WM_SETFONT, (WPARAM)g_ui_font, TRUE);
+        if (b_only) SendMessageW(b_only, WM_SETFONT, (WPARAM)g_ui_font, TRUE);
+        if (b_cancel) SendMessageW(b_cancel, WM_SETFONT, (WPARAM)g_ui_font, TRUE);
+    }
+
+    EnableWindow(g_viewer_hwnd, FALSE);
+    ShowWindow(dlg, SW_SHOW);
+    SetForegroundWindow(dlg);
+    if (b_lock) SetFocus(b_lock);
+}
+
 static LRESULT CALLBACK td_viewer_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
         case WM_ERASEBKGND: {
@@ -1580,13 +1741,13 @@ static LRESULT CALLBACK td_viewer_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
             return 0;
         case WM_ACTIVATE:
             if (LOWORD(wp) == WA_INACTIVE) {
-                td_viewer_release_input();
+                if (g_closing_until == 0.0) td_viewer_release_input();
             } else if (g_canvas_hwnd) {
                 SetFocus(g_canvas_hwnd);
             }
             return 0;
         case WM_CLOSE:
-            InterlockedExchange(&g_ended, 1);
+            td_viewer_request_disconnect();
             return 0;
         case WM_COMMAND: {
             switch (LOWORD(wp)) {
@@ -1639,12 +1800,12 @@ static LRESULT CALLBACK td_viewer_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
                     td_viewer_toggle_fullscreen();
                     break;
                 case IDC_TD_DISCONNECT:
-                    InterlockedExchange(&g_ended, 1);
+                    td_viewer_request_disconnect();
                     break;
                 default:
                     break;
             }
-            if (g_canvas_hwnd) SetFocus(g_canvas_hwnd);
+            if (!g_disconnect_dlg && g_closing_until == 0.0 && g_canvas_hwnd) SetFocus(g_canvas_hwnd);
             return 0;
         }
         case WM_KEYDOWN:
@@ -1684,6 +1845,11 @@ static void td_register_classes(void) {
 
     wc.lpfnWndProc = td_host_bar_proc;
     wc.lpszClassName = L"TandemHostBarWnd";
+    RegisterClassExW(&wc);
+
+    wc.lpfnWndProc = td_disconnect_dlg_proc;
+    wc.lpszClassName = L"TandemDisconnectDlgWnd";
+    wc.hbrBackground = (HBRUSH)(COLOR_BTNFACE + 1);
     RegisterClassExW(&wc);
 
     g_classes_registered = 1;
@@ -1840,6 +2006,8 @@ int32_t td_screen_open(uint32_t mode, const uint8_t *name, size_t len) {
     LeaveCriticalSection(&g_cs);
 
     InterlockedExchange(&g_ended, 0);
+    InterlockedExchange(&g_host_lock_on_disconnect, 0);
+    g_closing_until = 0.0;
     g_strings = td_win_strings(td_win_resolve_locale());
 
     size_t copy_len = len < sizeof(g_host_utf8) - 1u ? len : sizeof(g_host_utf8) - 1u;
@@ -1958,12 +2126,20 @@ int32_t td_screen_pump(void) {
             InterlockedExchange(&g_ended, 1);
             break;
         }
+        if (g_disconnect_dlg && IsDialogMessageW(g_disconnect_dlg, &msg)) continue;
         TranslateMessage(&msg);
         DispatchMessageW(&msg);
     }
     if (InterlockedCompareExchange(&g_ended, 0, 0)) return 0;
 
     if (g_role == 4u) {
+        if (g_closing_until > 0.0) {
+            if (td_now_sec() >= g_closing_until) {
+                InterlockedExchange(&g_ended, 1);
+                return 0;
+            }
+            return 1;
+        }
         td_viewer_update_status();
         if (g_resize_due > 0.0 && td_now_sec() >= g_resize_due) {
             td_viewer_send_size();
@@ -2024,6 +2200,7 @@ uint64_t td_screen_take(uint8_t *out, size_t cap) {
 
 int32_t td_screen_apply(const uint8_t *b, size_t n) {
     if (!b || n == 0 || g_role == 0u || InterlockedCompareExchange(&g_ended, 0, 0)) return 0;
+    if (g_role == 4u && g_closing_until > 0.0) return 1;
 
     if (b[0] == 21u) {
         td_receive_board(b, n);
@@ -2172,6 +2349,11 @@ int32_t td_screen_apply(const uint8_t *b, size_t n) {
             g_host_cursor_mode = b[1] ? 1 : 0;
             LeaveCriticalSection(&g_cs);
             break;
+        case 27:
+            if (n != 2u || b[1] >= 2u) return 0;
+            InterlockedExchange(&g_host_lock_on_disconnect, b[1] ? 1 : 0);
+            InterlockedExchange(&g_ended, 1);
+            break;
         default:
             return 0;
     }
@@ -2181,9 +2363,17 @@ int32_t td_screen_apply(const uint8_t *b, size_t n) {
 void td_screen_close(void) {
     InterlockedExchange(&g_ended, 1);
     InterlockedExchange(&g_capture_stop, 1);
+    g_closing_until = 0.0;
+    if (g_disconnect_dlg) {
+        DestroyWindow(g_disconnect_dlg);
+        g_disconnect_dlg = NULL;
+    }
     if (g_role >= 1u && g_role <= 3u) {
         td_release_all_host_input();
         SetThreadExecutionState(ES_CONTINUOUS);
+        if (InterlockedExchange(&g_host_lock_on_disconnect, 0)) {
+            LockWorkStation();
+        }
     }
     if (g_capture_wake) SetEvent(g_capture_wake);
     if (g_capture_thread) {

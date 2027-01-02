@@ -95,7 +95,7 @@ priv fn en_catalog() -> Catalog {
             login_full_line_required: "Please paste the full account login info."
             admission_rejected: "Request was denied. Verify this device and sign in again."
             awaiting_title: "Waiting for approval from an existing device"
-            awaiting_hint: "Verify the fingerprint and approve on the Devices page of a signed-in device. Sign-in will complete automatically."
+            awaiting_hint: "On another device signed in to Tandem, open Devices, verify the fingerprint below, and select Allow. This device will sign in automatically."
             cancel_admission: "Cancel Request"
         }
         devices: DeviceStrings {
@@ -164,8 +164,6 @@ priv fn en_catalog() -> Catalog {
             permission_guide_title: "Set Up Permissions"
             permission_system_dns_title: "System DNS"
             permission_system_dns_detail: "Access devices by domain name (requires administrator approval)"
-            admission_new_title: "New device requesting to join"
-            admission_new_detail: "Check the fingerprint of {host} on the Devices page."
             admission_request_title: "{host} wants to join"
             admission_request_hint: "Verify fingerprint {fp} · Can access local services once allowed"
             admission_deny: "Deny"

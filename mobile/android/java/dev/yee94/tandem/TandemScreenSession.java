@@ -58,11 +58,25 @@ final class TandemScreenSession {
     }
 
     void stop() {
+        stop(null);
+    }
+
+    void stop(byte[] finalPacket) {
+        if (stage != null) stage.jpeg.setImageDrawable(null);
+        if (finalPacket != null) {
+            writes.clear();
+            writes.offer(finalPacket);
+            stopped = true;
+            return;
+        }
         stopped = true;
         writer.interrupt();
+        closeSocket();
+    }
+
+    private void closeSocket() {
         try { Os.shutdown(socket.getFileDescriptor(), OsConstants.SHUT_RDWR); } catch (Exception ignored) {}
         try { socket.close(); } catch (IOException ignored) {}
-        if (stage != null) stage.jpeg.setImageDrawable(null);
     }
 
     private void fail(String reason) {
@@ -76,13 +90,18 @@ final class TandemScreenSession {
     private void writeLoop() {
         try {
             DataOutputStream out = new DataOutputStream(new BufferedOutputStream(new FileOutputStream(socket.getFileDescriptor())));
-            while (!stopped) {
-                byte[] packet = writes.take();
+            while (!stopped || !writes.isEmpty()) {
+                byte[] packet = stopped ? writes.poll() : writes.take();
+                if (packet == null) break;
                 out.writeInt(Integer.reverseBytes(packet.length));
                 out.write(packet);
                 out.flush();
+                if (stopped) break;
             }
         } catch (Exception e) { if (!stopped) fail("disconnected"); }
+        finally {
+            if (stopped) closeSocket();
+        }
     }
 
     static byte[] readPacket(DataInputStream in) throws IOException {

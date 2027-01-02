@@ -24,7 +24,9 @@ priv extern service WinIcon {
 
 priv extern service MenuBar {
     fn rename_sheet(spec: [u8], mut out: [u8]) -> i32 = "tandem_rename_sheet"
-    fn notify_request(host: [u8]) = "tandem_notify_request"
+    fn notify_request(spec: [u8]) = "tandem_notify_request"
+    fn admission_badge(unread: i32) = "tandem_admission_badge"
+    fn window_focused() -> i32 = "tandem_window_focused"
     fn widgets_begin(x: f32, y: f32, w: f32, h: f32, radius: f32) = "tandem_widgets_begin"
     fn widgets_end() = "tandem_widgets_end"
     fn widget(key: u64, spec: [u8], value: [u8], flags: i32, x: f32, y: f32, w: f32, h: f32, cx: f32, cy: f32, cw: f32, ch: f32) = "tandem_widget"
@@ -324,6 +326,9 @@ priv fn run_desktop() -> u8 needs { ui.WindowHost, std.sys.Process, std.sys.Fs, 
     let synced_locale = state.locale
     let menu_visible = state.menu_enabled
     let window_visible = state.window_visible
+    let dock_visible = window_visible
+    let dock_unread = false
+    let notified_request = ""
     let meter = MenuMeter {}
 
     // 启动前先同步拉取一次本机设备标识、账号状态与本地同账号清单，确保首帧即展示真实状态或明确错误。
@@ -340,6 +345,7 @@ priv fn run_desktop() -> u8 needs { ui.WindowHost, std.sys.Process, std.sys.Fs, 
     if std.os.macos() {
         sync_native_locale(state.locale)
         MenuBar.set_visible(if menu_visible { 1 } else { 0 })
+        MenuBar.notify_request("")
         if menu_visible { sample_menu(mut meter) }
     }
     apply_glass(mut r, state.theme)
@@ -515,13 +521,17 @@ priv fn run_desktop() -> u8 needs { ui.WindowHost, std.sys.Process, std.sys.Fs, 
             }
             if menu_visible { sample_menu(mut meter) }
             let menu_clicked = menu_visible && MenuBar.clicked() != 0
-            let reopened = MenuBar.reopened() != 0
-            if menu_clicked && state.account.is_some() {
+            let reopened = MenuBar.reopened()
+            if state.account.is_some() && (reopened == 2 || (reopened != 0 && !menu_clicked && !state.unread_requests.is_empty())) {
+                let cmds = ui.Cmds.new<Msg>()
+                reduce(mut state, .SelectNav { tab: .Devices }, mut cmds)
+                changed = true
+            } else if menu_clicked && state.account.is_some() {
                 open_remote_services(mut state)
                 execute_refresh(mut state)
                 changed = true
             }
-            if menu_clicked || reopened {
+            if menu_clicked || reopened != 0 {
                 if !state.window_visible {
                     state.window_visible = true
                     changed = true
@@ -533,14 +543,10 @@ priv fn run_desktop() -> u8 needs { ui.WindowHost, std.sys.Process, std.sys.Fs, 
                 window_visible = state.window_visible
                 if window_visible {
                     MenuBar.window_hidden(0)
-                    let _ = r.with_window(ui.app.MAIN) { mut w =>
-                        let _ = w.set_dock_icon_visible(true)
-                    }
                     changed = true
                 } else {
                     let _ = r.with_window(ui.app.MAIN) { mut w =>
                         w.set_visible(false)
-                        let _ = w.set_dock_icon_visible(false)
                     }
                     MenuBar.window_hidden(1)
                     r.wake_now()
@@ -548,27 +554,41 @@ priv fn run_desktop() -> u8 needs { ui.WindowHost, std.sys.Process, std.sys.Fs, 
             }
         }
         let scanning = state.scanning
-        let previous_requests = state.requests.clone()
+        let previous_unread = state.unread_requests.clone()
         scan = scan_devices(move scan, mut scan_buffer, mut state)
-        if scanning && !state.scanning {
-            let cat = i18n.catalog(state.locale)
-            for request in state.requests {
-                if !has_account_device(previous_requests, request.raw) {
-                    if std.os.macos() {
-                        let title = cat.menu.notify_admission_title
-                        let body = i18n.fmt1(cat.menu.notify_admission_body, "host", request.host)
-                        MenuBar.notify_request("$title\t$body")
-                    }
-                    state.notice = .Some(Notice {
-                        tone: .Warn
-                        title: cat.devices.admission_new_title
-                        detail: i18n.fmt1(cat.devices.admission_new_detail, "host", request.host)
-                    })
+        if state.window_visible && state.nav is .Devices && state.modal is .None && (!std.os.macos() || MenuBar.window_focused() != 0) {
+            state.unread_requests = []
+        }
+        if std.os.macos() {
+            if !notified_request.is_empty() && !has_account_device(state.unread_requests, notified_request) {
+                MenuBar.notify_request("")
+                notified_request = ""
+            }
+            if scanning && !state.scanning {
+                let cat = i18n.catalog(state.locale)
+                for request in state.unread_requests {
+                    if has_account_device(previous_unread, request.raw) { continue }
+                    let title = cat.menu.notify_admission_title
+                    let body = i18n.fmt1(cat.menu.notify_admission_body, "host", request.host)
+                    MenuBar.notify_request("$title\t$body")
+                    notified_request = request.raw.clone()
                     break
                 }
             }
-            if state.pending is .RefreshAll { r.wake_now() }
+            let unread = !state.unread_requests.is_empty()
+            let show_dock = state.window_visible || unread
+            if dock_visible != show_dock {
+                dock_visible = show_dock
+                let _ = r.with_window(ui.app.MAIN) { mut w =>
+                    let _ = w.set_dock_icon_visible(show_dock)
+                }
+            }
+            if dock_unread != unread {
+                dock_unread = unread
+                MenuBar.admission_badge(if unread { 1 } else { 0 })
+            }
         }
+        if scanning && !state.scanning && state.pending is .RefreshAll { r.wake_now() }
         probe = sync_presence(move probe, mut state, hosting.active && hosting.phase is .Ready, mut changed)
         let requested = state.agent_enabled
         agent = sync_agent(move agent, mut state)

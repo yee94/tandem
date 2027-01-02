@@ -45,12 +45,16 @@ export default {
     if (!apply && url.pathname !== '/account') return reject(404)
     if (request.method !== 'POST') return reject(405)
     if (url.protocol !== 'https:' && url.hostname !== '127.0.0.1') return reject(403)
-    if (apply && request.headers.get('Origin') !== url.origin) return reject(403)
+    const edgeClientIp = request.headers.get('CF-Connecting-IP') || 'local'
+    // Only the site's reverse proxy can supply a client IP or use the public site's origin.
+    const behindProxy = env.TRUSTED_PROXY_IPS?.split(',').includes(edgeClientIp)
+    const expectedOrigin = behindProxy ? env.PUBLIC_ORIGIN : url.origin
+    if (apply && request.headers.get('Origin') !== expectedOrigin) return reject(403)
     const size = Number(request.headers.get('Content-Length'))
     if (size > (apply ? 768 : 2097152)) return reject(413)
     if (!size || request.headers.has('Content-Encoding')) return reject(403)
     const limiter = apply ? env.SIGNUPS : env.REQUESTS
-    const key = request.headers.get('CF-Connecting-IP') || 'local'
+    const key = (behindProxy && request.headers.get('X-Tandem-Client-IP')) || edgeClientIp
     if (!(await limiter.limit({ key })).success) return reject(429)
     return env.DIRECTORY.getByName('tandem-v1').fetch(request)
   }

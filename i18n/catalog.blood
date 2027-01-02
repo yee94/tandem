@@ -169,8 +169,6 @@ pub struct DeviceStrings {
     pub permission_guide_title: str
     pub permission_system_dns_title: str
     pub permission_system_dns_detail: str
-    pub admission_new_title: str
-    pub admission_new_detail: str
     pub admission_request_title: str
     pub admission_request_hint: str
     pub admission_deny: str

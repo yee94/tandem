@@ -139,6 +139,46 @@ static void testDisconnect(void) {
         [host stop];
         assert(host.lockRequests==started);
     }
+    // Remote viewer disconnect choice (type 27): 0 skips lock, 1 locks as default.
+    for (uint8_t lockChoice=0; lockChoice<=1; lockChoice++) {
+        TestHost *host=[[TestHost alloc] initWithZoomed:NO virtualDisplayMode:0 preferH264:NO cursorMode:0 qualityPreset:0 logicalW:1280 logicalH:720 hiDPI:NO maxPixelW:1280 maxPixelH:720 readyCb:NULL frameCb:NULL videoCb:NULL endedCb:NULL userData:NULL];
+        [host beginStreamingWithH264:NO];
+        role = 1;
+        capture = (__bridge void *)host;
+        streaming = YES;
+        ended = false;
+        assert(!td_screen_apply((uint8_t[]){27}, 1));
+        assert(!td_screen_apply((uint8_t[]){27, 2}, 2));
+        assert(!ended);
+        assert(td_screen_apply((uint8_t[]){27, lockChoice}, 2) == 1);
+        assert(ended);
+        capture = NULL;
+        role = 0;
+        streaming = NO;
+        [host stop];
+        assert(host.lockRequests == lockChoice);
+    }
+}
+
+static void testViewerDisconnectChoice(void) {
+    uint8_t out[32];
+    for (int lockChoice=0; lockChoice<=1; lockChoice++) {
+        closingUntil = 0;
+        disconnectPromptOpen = NO;
+        ended = false;
+        enqueue((uint8_t[]){11, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0}, 12);
+        finishDisconnect(lockChoice != 0);
+        assert(closingUntil > 0 && !ended);
+        assert(td_screen_pump() == 1);
+        assert(td_screen_take(out, sizeof out) == 2 && out[0] == 27 && out[1] == (uint8_t)lockChoice);
+        assert(td_screen_take(out, sizeof out) == 0);
+        // In-flight frames arriving while closing are ignored cleanly.
+        assert(td_screen_apply((uint8_t[]){1, 0, 1}, 3) == 1);
+        closingUntil = CACurrentMediaTime() - 0.1;
+        assert(!td_screen_pump() && ended);
+        closingUntil = 0;
+        ended = false;
+    }
 }
 
 @implementation TandemRemoteDesktopSession (SyntheticFrames)
@@ -806,6 +846,7 @@ int main(void) {
         assert(!video.count && waitingKey);
         onVideo(NULL,key,sizeof key);
         assert(td_screen_take(out,sizeof out)==22 && out[5]==1 && out[6]==1);
+        testViewerDisconnectChoice();
         [window close];
         assert(!td_screen_pump());
         td_screen_close();

@@ -60,6 +60,9 @@ pub enum Msg {
     DismissToast
     // Remote Desktop (Yuri-aligned adaptive viewport, Trackpad + 3-mode interaction)
     OpenRemoteDesktop(str)
+    RequestCloseRemoteDesktop
+    CancelCloseRemoteDesktop
+    ConfirmCloseRemoteDesktop(bool)
     CloseRemoteDesktop
     RdRetry
     RdSetMode(RdMode)
@@ -1282,6 +1285,26 @@ pub fn on(mut s: State, move msg: Msg, mut c: vein.Cmds<Msg>) {
         }
         .DismissToast => s.toast = ""
         .OpenRemoteDesktop(card) => open_desktop(mut s, mut c, card)
+        .RequestCloseRemoteDesktop => {
+            if !s.rd.open { return }
+            if s.rd.phase == .Live {
+                s.rd.keyboard_open = false
+                s.rd.modifiers = 0
+                s.rd.close_prompt = true
+                dispatch_rd_inputs(mut s, [.Release], mut c)
+                system.haptic(mut c, .Selection)
+            } else {
+                close_desktop(mut s, mut c)
+            }
+        }
+        .CancelCloseRemoteDesktop => {
+            s.rd.close_prompt = false
+            system.haptic(mut c, .Light)
+        }
+        .ConfirmCloseRemoteDesktop(lock_remote) => {
+            s.rd.close_prompt = false
+            close_desktop_with_lock(mut s, mut c, lock_remote)
+        }
         .CloseRemoteDesktop => close_desktop(mut s, mut c)
         .RdRetry => {
             let card = s.rd.peer_card.clone()

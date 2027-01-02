@@ -5,6 +5,7 @@ test "clipboard replies never paste, chunks stay in bounds, wake and copy are ho
     assert screen_valid(false,[20,8,8,1,0,0,0]) && !screen_valid(false,[20,9,8,1,0,0,0])
     assert screen_valid(false,[22,1,0,0,0]) && !screen_valid(true,[22,1,0,0,0])
     assert screen_valid(false,[23,0]) && screen_valid(false,[23,1]) && !screen_valid(false,[23,2]) && !screen_valid(true,[23,1])
+    assert screen_valid(false,[27,0]) && screen_valid(false,[27,1]) && !screen_valid(false,[27,2]) && !screen_valid(false,[27]) && !screen_valid(false,[27,0,0]) && !screen_valid(true,[27,0])
     assert screen_valid(true,[21,0,0,1,0,0,0,1,0,0,0,0,0,0,0,65])
     assert !screen_valid(true,[21,0,8,1,0,0,0,1,0,0,0,0,0,0,0,65])
     assert screen_valid(false,[21,0,8,1,0,0,0,1,0,0,0,0,0,0,0,65])

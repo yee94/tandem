@@ -48,6 +48,7 @@ function lock(preserve = false) {
   activeDialogDevice = undefined
   clearTimeout(lockedAt)
   el('editor').close()
+  clearLoginResult()
   el('workspace').hidden = true
   el('gate').hidden = false
   issued.clear()
@@ -69,7 +70,7 @@ async function request(...fields) {
   const current = revision
   let response
   try {
-    response = await fetch('/admin', {
+    response = await fetch('./admin', {
       method: 'POST', headers: { 'X-Tandem-Key': key, 'X-Tandem-Lang': i18n.getLocale() }, body: fields.join('\t'),
       cache: 'no-store', redirect: 'error', signal: AbortSignal.timeout(10000)
     })
@@ -194,12 +195,17 @@ function page(server) {
 }
 
 async function unlock(value, deadline, server) {
-  if (!/^[0-9a-f]{32}$/.test(value)) throw Error(t('err.invalidCode'))
+  const codeLength = el('key').maxLength || 32
+  if (value.length !== codeLength || !/^[0-9a-f]+$/.test(value)) throw Error(t('err.invalidCode', { length: codeLength }))
   key = value
   expires = deadline
   clearTimeout(lockedAt)
   lockedAt = setTimeout(lock, expires - Date.now())
   el('pin').textContent = await request('init')
+  const origin = window.location
+  if (!el('accountUrl').value && origin?.protocol === 'https:') {
+    el('accountUrl').value = `${origin.origin}/account`
+  }
   await refresh()
   page(server)
   el('gate').hidden = true
@@ -254,22 +260,53 @@ el('change').onsubmit = task(el('confirm'), async () => {
 })
 function updateIssue() {
   const reset = issued.has(el('username').value.trim())
+  el('publicKey').required = reset
   el('issue').textContent = reset ? t('accounts.submitReset') : t('accounts.submitCreate')
   el('accountHint').textContent = reset ? t('accounts.hintReset') : t('accounts.hintCreate')
 }
+function clearLoginResult() {
+  el('loginLine').value = ''
+  el('loginResult').hidden = true
+}
 function clearLine() {
   el('publicKey').value = ''
+  clearLoginResult()
   updateIssue()
 }
+const hex = buffer => Array.from(new Uint8Array(buffer), byte => byte.toString(16).padStart(2, '0')).join('')
+async function generateLogin(name) {
+  let url
+  try { url = new URL(el('accountUrl').value.trim()) } catch { throw Error(t('err.accountUrl')) }
+  if (url.protocol !== 'https:' || url.username || url.password || url.search || url.hash) {
+    throw Error(t('err.accountUrl'))
+  }
+  const pin = el('pin').textContent
+  if (!/^[a-f0-9]{64}$/.test(pin)) throw Error(t('err.failed'))
+  const pair = await crypto.subtle.generateKey('Ed25519', true, ['sign', 'verify'])
+  const publicKey = hex(await crypto.subtle.exportKey('raw', pair.publicKey))
+  const { d } = await crypto.subtle.exportKey('jwk', pair.privateKey)
+  const seed = hex(Uint8Array.from(atob(d.replaceAll('-', '+').replaceAll('_', '/')), char => char.charCodeAt(0)))
+  return { publicKey, line: `${url.href} ${pin} ${name} ${seed}` }
+}
 el('username').oninput = clearLine
+el('copyLogin').onclick = () => copy(el('loginLine').value)
 el('connection').onsubmit = task(el('issue'), async () => {
   const publicKey = el('publicKey').value.trim()
   const name = el('username').value.trim()
   const reset = issued.has(name)
   if (reset && !window.confirm(t('accounts.confirmReset', { name }))) return
-  await request(reset ? 'rotate' : 'create', name, publicKey)
+  const current = revision
+  const generated = publicKey ? null : await generateLogin(name)
+  if (current !== revision) throw Error(t('err.locked'))
+  await request(reset ? 'rotate' : 'create', name, generated?.publicKey ?? publicKey)
   clearLine()
-  notifyKey('notice.accountRegistered')
+  if (generated) {
+    el('loginLine').value = generated.line
+    el('loginResult').hidden = false
+    el('copyLogin').focus()
+  } else {
+    notifyKey('notice.accountRegistered')
+  }
   issued.add(name)
   updateIssue()
   await refresh()

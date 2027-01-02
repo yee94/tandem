@@ -85,7 +85,7 @@ Windows CI 使用固定版本的官方 PowerShell 安装脚本，按 workspace �
 
 ## 账号约束
 
-公共试用节点位于 `web/trial/`。在该目录执行 `npm ci`、`node --test directory.test.js`，使用已授权的 Cloudflare 账号执行 `npx wrangler@4 deploy`。仅 `public/` 服务于公网，原自部署 Web 管理端单独运行。`POST /apply` 验证浏览器生成的账号公钥和签名，`POST /account` 兼容原客户端的加密协议。`GET /node` 返回服务器公钥，可在部署前后比对。
+公共试用节点位于 `web/trial/`。在该目录执行 `npm ci`、`node --test directory.test.js`，使用已授权的 Cloudflare 账号执行 `npx wrangler@4 deploy`。`tandem.useyuri.top` 的 HTTPS 代理将试用页面、静态资源及 `/apply`、`/account`、`/node` 转发到 `trial-origin.useyuri.top`，同域名的 SDK 目录和中继由 VPS 提供。代理覆盖 `X-Tandem-Client-IP` 为实际访客 IP，Worker 只接受来自 `TRUSTED_PROXY_IPS` 的转发信息。更换代理主机时同步更新该配置。`POST /apply` 验证浏览器生成的账号公钥和签名，`POST /account` 兼容客户端的加密协议。`GET /node` 返回服务器公钥，可在部署前后比对。
 
 `Directory` 的 `tandem-v1` 实例以 SQLite 持久保存节点身份、账号公钥、设备。升级时保留该实例、绑定和迁移历史。删除实例将使已有登录信息失效。按 IP 在各边缘节点限流，申请每分钟 5 次，设备请求每分钟 180 次。
 

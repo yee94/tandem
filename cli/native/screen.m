@@ -29,6 +29,9 @@ static CGSize picture;
 static double resizeDue, jpegSent;
 static uint8_t quality;
 static BOOL folded, zoomed;
+static BOOL disconnectPromptOpen;
+static double closingUntil;
+static id<NSApplicationDelegate> appDelegate;
 static NSView *capsule;
 static NSButton *health, *clipboardButton, *wakeButton;
 static double sampleStart, lastFrame;
@@ -171,16 +174,25 @@ static const struct { uint8_t mask; NSUInteger side, pair; } modifierKeys[] = {
     BOOL hasClick, hasCaret;
 }
 @property(nonatomic,strong) TDMarkedText *input;
+- (void)releaseInput;
 - (void)key:(NSEvent *)event down:(BOOL)down;
 - (void)anchorComposition;
 - (NSRect)compositionRect;
 - (void)positionComposition;
 @end
+static void requestDisconnect(void);
 #import "screen_ime.m"
 - (BOOL)acceptsFirstResponder { return YES; }
 - (BOOL)acceptsFirstMouse:(NSEvent *)event { return YES; }
 - (BOOL)mouseDownCanMoveWindow { return NO; }
-- (void)windowWillClose:(NSNotification *)n { ended = true; }
+- (BOOL)windowShouldClose:(NSWindow *)sender {
+    if (closingUntil > 0 || ended || !picture.width) return YES;
+    requestDisconnect();
+    return NO;
+}
+- (void)windowWillClose:(NSNotification *)n {
+    if (!closingUntil) ended = true;
+}
 - (void)releaseInput {
     [self.input cancelComposition];
     hasCaret=hasClick=NO;
@@ -188,7 +200,10 @@ static const struct { uint8_t mask; NSUInteger side, pair; } modifierKeys[] = {
     memset(keys,0,sizeof keys);
     enqueue((uint8_t[]){15},1);
 }
-- (void)windowDidResignKey:(NSNotification *)n { [self releaseInput]; }
+- (void)windowDidResignKey:(NSNotification *)n {
+    if (closingUntil > 0 || ended) return;
+    [self releaseInput];
+}
 - (void)windowDidBecomeKey:(NSNotification *)n {
     if (window.firstResponder!=self.input) [window makeFirstResponder:self.input];
 }
@@ -234,7 +249,7 @@ static const struct { uint8_t mask; NSUInteger side, pair; } modifierKeys[] = {
 - (void)keyDown:(NSEvent *)e { [self.input keyDown:e]; }
 - (void)keyUp:(NSEvent *)e { [self key:e down:NO]; }
 - (void)point:(NSEvent *)e action:(uint8_t)action {
-    if (!picture.width || !picture.height) return;
+    if (disconnectPromptOpen || closingUntil > 0 || !picture.width || !picture.height) return;
     NSRect r = AVMakeRectWithAspectRatioInsideRect(picture,self.bounds);
     NSPoint p = [self convertPoint:e.locationInWindow fromView:nil];
     if (!r.size.width || !r.size.height) return;
@@ -353,13 +368,59 @@ static const struct { uint8_t mask; NSUInteger side, pair; } modifierKeys[] = {
             [msg appendData:data]; enqueue(msg.bytes,msg.length);
             break;
         }
-        case 5: ended = true; break;
+        case 5: requestDisconnect(); break;
         case 6: [window miniaturize:nil]; break;
         case 7: enqueue((uint8_t[]){extended ? 19 : 17},1); break;
     }
-    [window makeFirstResponder:self.input];
+    if (!disconnectPromptOpen && !closingUntil) [window makeFirstResponder:self.input];
 }
 @end
+
+static void finishDisconnect(BOOL lockRemote) {
+    if (closingUntil > 0 || ended) return;
+    if (!picture.width) {
+        ended = true;
+        return;
+    }
+    closingUntil = CACurrentMediaTime() + 1.5;
+    [surface setSurfaceActive:NO];
+    [window orderOut:nil];
+    @synchronized (queue) {
+        [queue removeAllObjects];
+        uint8_t msg[2] = {27, lockRemote ? 1 : 0};
+        [queue addObject:[NSData dataWithBytes:msg length:sizeof msg]];
+    }
+}
+
+static void requestDisconnect(void) {
+    if (closingUntil > 0 || ended) return;
+    if (!picture.width) {
+        ended = true;
+        return;
+    }
+    if (disconnectPromptOpen) return;
+    disconnectPromptOpen = YES;
+    [(TDCanvas *)window.contentView releaseInput];
+    const TandemRdStrings *s = td_strings();
+    NSAlert *alert = [NSAlert new];
+    alert.alertStyle = NSAlertStyleInformational;
+    alert.messageText = td_ns(s->disconnect_title);
+    alert.informativeText = td_ns(s->disconnect_info);
+    [alert addButtonWithTitle:td_ns(s->disconnect_lock)];
+    [alert addButtonWithTitle:td_ns(s->disconnect_only)];
+    NSButton *cancelBtn = [alert addButtonWithTitle:td_ns(s->disconnect_cancel)];
+    cancelBtn.keyEquivalent = @"\033";
+    [alert beginSheetModalForWindow:window completionHandler:^(NSModalResponse resp) {
+        disconnectPromptOpen = NO;
+        if (resp == NSAlertFirstButtonReturn) {
+            finishDisconnect(YES);
+        } else if (resp == NSAlertSecondButtonReturn) {
+            finishDisconnect(NO);
+        } else if (!ended && !closingUntil) {
+            [window makeFirstResponder:((TDCanvas *)window.contentView).input];
+        }
+    }];
+}
 
 @interface TDGrip : NSView
 @end
@@ -470,17 +531,35 @@ static void viewer(NSString *host) {
 + (void)stop:(id)sender { ended = true; }
 @end
 
+@interface TDAppDelegate : NSObject <NSApplicationDelegate>
+@end
+@implementation TDAppDelegate
+- (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication *)sender {
+    if (role == 4 && picture.width && !closingUntil && !ended) {
+        requestDisconnect();
+        return NSTerminateCancel;
+    }
+    return NSTerminateNow;
+}
+@end
+
 int32_t td_screen_open(uint32_t mode, const uint8_t *name, size_t len) {
     @autoreleasepool {
         if (![NSThread isMainThread] || mode<1 || mode>4 || role) return 0;
         [NSApplication sharedApplication];
         // Only the viewer needs its own Dock and Command-Tab entry.
         [NSApp setActivationPolicy:mode == 4 ? NSApplicationActivationPolicyRegular : NSApplicationActivationPolicyAccessory];
+        if (mode == 4) {
+            appDelegate = [TDAppDelegate new];
+            NSApp.delegate = appDelegate;
+        }
         [NSApp finishLaunching];
         NSString *host = [[NSString alloc] initWithBytes:name length:len encoding:NSUTF8StringEncoding];
         queue = [NSMutableArray array];
         video = [NSMutableArray array];
         jpegDirtyEnabled = NO;
+        disconnectPromptOpen = NO;
+        closingUntil = 0;
         board = NSPasteboard.generalPasteboard;
         role = mode;
         strings = tandem_rd_strings(tandem_rd_resolve_locale());
@@ -559,6 +638,7 @@ static void updateStatus(void) {
 // Only the focused canvas routes input to the remote desktop.
 static BOOL dispatchCanvasKey(NSEvent *e) {
     if (role!=4 || e.window!=window) return NO;
+    if (disconnectPromptOpen || closingUntil > 0) return NO;
     if (tdCycleWindow(e, YES)) return YES;
     if (!picture.width) return NO;
     TDCanvas *canvas=(TDCanvas *)window.contentView;
@@ -580,6 +660,13 @@ int32_t td_screen_pump(void) {
         }
         [NSApp updateWindows];
         if (ended) return screenFailure;
+        if (closingUntil > 0) {
+            if (CACurrentMediaTime() >= closingUntil) {
+                ended = true;
+                return screenFailure;
+            }
+            return 1;
+        }
         if (role==4) updateStatus(); else {
             pollCopy();
             if (streaming && capture) [(__bridge TandemRemoteDesktopSession *)capture sampleCaret:&hostCaret];
@@ -630,6 +717,7 @@ uint64_t td_screen_take(uint8_t *out,size_t cap) {
 int32_t td_screen_apply(const uint8_t *b,size_t n) {
     @autoreleasepool {
         if (!n || ended) return 0;
+        if (role == 4 && closingUntil > 0) return 1;
         if (b[0]==21) {
             if (role==4 || streaming) receiveBoard(b,n);
             return 1;
@@ -682,7 +770,7 @@ int32_t td_screen_apply(const uint8_t *b,size_t n) {
             return 1;
         }
         if (!capture) return 0;
-        if (!streaming && b[0]!=15 && b[0]!=17 && b[0]!=19) return 1;
+        if (!streaming && b[0]!=15 && b[0]!=17 && b[0]!=19 && b[0]!=27) return 1;
         double x = n == 12 ? OSReadLittleInt32(b,4)/65535.0 : 0;
         double y = n == 12 ? OSReadLittleInt32(b,8)/65535.0 : 0;
         switch (b[0]) {
@@ -707,6 +795,11 @@ int32_t td_screen_apply(const uint8_t *b,size_t n) {
                 tandem_rd_session_inject_key_event(capture,1,b[1],b[2],0); break;
             case 22: sendBoard(OSReadLittleInt32(b,1),0); break;
             case 23: tandem_rd_session_set_cursor_mode(capture,b[1]); break;
+            case 27:
+                if (n != 2 || b[1] >= 2) return 0;
+                tandem_rd_session_set_lock_on_disconnect(capture, b[1]);
+                ended = true;
+                break;
             default: return 0;
         }
         return 1;
@@ -716,6 +809,10 @@ int32_t td_screen_apply(const uint8_t *b,size_t n) {
 void td_screen_close(void) {
     @autoreleasepool {
         ended = true;
+        disconnectPromptOpen = NO;
+        closingUntil = 0;
+        if (NSApp.delegate == appDelegate) NSApp.delegate = nil;
+        appDelegate = nil;
         if (capture) { tandem_rd_session_stop(capture); capture = NULL; }
         if (displayLock >= 0) { close(displayLock); displayLock = -1; }
         if (sharing) [NSStatusBar.systemStatusBar removeStatusItem:sharing];

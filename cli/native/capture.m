@@ -705,6 +705,7 @@ API_AVAILABLE(macos(12.3))
     BOOL _stopped;
     BOOL _endedNotified;
     BOOL _streaming;
+    BOOL _lockOnDisconnect;
     BOOL _useH264;
     BOOL _preferH264;
     uint8_t _virtualDisplayMode; // 0=none, 1=curtain, 2=blackout, 3=extend
@@ -858,6 +859,7 @@ API_AVAILABLE(macos(12.3))
 - (void)injectKeyEventDown:(BOOL)down keyCode:(uint16_t)keyCode modifiers:(uint8_t)modifiers repeat:(BOOL)repeat;
 - (void)injectUnicodeText:(const uint16_t *)utf16 len:(size_t)len;
 - (void)injectRelease;
+- (void)setLockOnDisconnect:(BOOL)lock;
 - (void)stop;
 - (void)handleEncodedSampleBuffer:(CMSampleBufferRef)sampleBuffer tag:(uintptr_t)tag wasDropped:(BOOL)wasDropped;
 
@@ -923,6 +925,7 @@ static void tandem_rd_vt_output_cb(
     _maxPixelH = maxPixelH;
     _zoomQualityHint = 0.80;
     _scaleFactor = 1.0;
+    _lockOnDisconnect = YES;
 
     _stateLock = [[NSLock alloc] init];
     _callbackLock = [[NSLock alloc] init];
@@ -3914,6 +3917,12 @@ static BOOL screenIsLocked(void) {
     NSLog(@"Tandem: could not confirm screen lock after remote desktop disconnect");
 }
 
+- (void)setLockOnDisconnect:(BOOL)lock {
+    [_stateLock lock];
+    _lockOnDisconnect = lock;
+    [_stateLock unlock];
+}
+
 - (void)stop {
     SCStream *stream = nil;
     dispatch_source_t timer = nil;
@@ -3923,7 +3932,7 @@ static BOOL screenIsLocked(void) {
     [_stateLock lock];
     _stopped = YES;
     _endedNotified = YES;
-    BOOL lockHost = _streaming;
+    BOOL lockHost = _streaming && _lockOnDisconnect;
     _streaming = NO;
     _lastSentJpeg = nil;
     if (_latestBuffer) {
@@ -4644,6 +4653,16 @@ void tandem_rd_session_inject_release(void *handle) {
         if (@available(macOS 12.3, *)) {
             TandemRemoteDesktopSession *session = (__bridge TandemRemoteDesktopSession *)handle;
             [session injectRelease];
+        }
+    }
+}
+
+void tandem_rd_session_set_lock_on_disconnect(void *handle, uint8_t lock) {
+    if (!handle) return;
+    @autoreleasepool {
+        if (@available(macOS 12.3, *)) {
+            TandemRemoteDesktopSession *session = (__bridge TandemRemoteDesktopSession *)handle;
+            [session setLockOnDisconnect:(lock != 0)];
         }
     }
 }

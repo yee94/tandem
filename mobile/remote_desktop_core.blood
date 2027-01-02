@@ -1129,6 +1129,7 @@ pub struct RdSession {
     pub bar_folded: bool = false
     pub bar_place: RdBarPlace = RdBarPlace { edge: .Bottom, along: 1.0 }
     pub keyboard_open: bool = false
+    pub close_prompt: bool = false
     pub modifiers: u8 = 0
     pub text_draft: str = ""
 

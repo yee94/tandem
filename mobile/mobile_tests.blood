@@ -918,6 +918,9 @@ test "remote desktop follows native rotation before the first frame and maps tou
         t.wait(48)
         assert t.state().rd.viewport.width == 800 && t.state().rd.gesture.view_h == env.h
         t.tap("rd-close")
+        assert t.state().rd.open && t.state().rd.close_prompt && t.shows("rd-close-card")
+        t.tap("rd-close-lock")
+        assert !t.state().rd.open
     }
 }
 
@@ -969,6 +972,12 @@ test "vein.Probe end-to-end Remote Desktop workflow across iPhone, Android, and 
     t.wait(48)
     assert t.state().rd.viewport.width == 800 && t.state().rd.viewport.height == 1280
     t.tap("rd-close")
+    assert t.state().rd.open && t.state().rd.close_prompt && t.shows("rd-close-card")
+    t.tap("rd-close-cancel")
+    assert t.state().rd.open && !t.state().rd.close_prompt
+    t.tap("rd-close")
+    assert t.state().rd.close_prompt
+    t.tap("rd-close-only")
     assert !t.state().rd.open && t.shows("devices-card")
     pick_tab(mut t, 0)
     assert t.text("recent-action").contains("macbook")
