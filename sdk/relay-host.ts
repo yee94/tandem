@@ -68,4 +68,14 @@ async function main() {
     await net.close();
   }
 }
-if (import.meta.main) await main();
+if (import.meta.main) {
+  try {
+    await main();
+  } catch (error) {
+    // URL and network errors may include the original input or host.
+    const message = error instanceof Error ? error.message : '';
+    const safe = /^(Missing TANDEM_[A-Z_]+|Expected HTTPS directory|Enroll this relay before serving|Awaiting member approval)$/.test(message);
+    console.error(safe ? message : 'Relay operation failed');
+    process.exitCode = 1;
+  }
+}

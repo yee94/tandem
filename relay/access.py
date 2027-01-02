@@ -276,6 +276,7 @@ with contextlib.ExitStack() as stack:
     run('Bob', 'logout')
     assert not run('Alice', 'discover') and not run('Bob', 'settings')
     run('Bob', 'login', data=line)
+    run('Alice', 'traffic', 'on')
     assert run('Alice', 'discover') == 'ready ' + bob
     assert run('Alice', 'discover') == 'ready ' + bob
     disc_rows = [r.split() for r in run('Alice', 'traffic').splitlines() if r.split()[1] == 'discover']
@@ -405,11 +406,12 @@ with contextlib.ExitStack() as stack:
     until = time.monotonic() + 5
     while True:
         traffic = run('Alice', 'traffic')
-        if all(f'bob.tandem:{port}' in traffic.split() for port in ports):
+        if ' transfer ' in traffic:
             break
         assert time.monotonic() < until, traffic
         time.sleep(.2)
-    assert f'http://127.0.0.1:{account}' in traffic.split() and '/account' not in traffic
+    assert all(len(row.split()) == 7 for row in traffic.splitlines()), traffic
+    run('Alice', 'traffic', 'off')
     if env.get('TANDEM_WEB_TEST'):
         if not system_test:
             url = f'http://bob.tandem:{listen(Page)}/'

@@ -18,6 +18,10 @@ priv extern service WinLocale {
     fn default_name(@ptr mut buf: [u16], capacity: i32) -> i32 = "GetUserDefaultLocaleName"
 }
 
+priv extern service WinIcon {
+    fn install() -> i32 = "tandem_window_icon"
+}
+
 priv extern service MenuBar {
     fn rename_sheet(spec: [u8], mut out: [u8]) -> i32 = "tandem_rename_sheet"
     fn notify_request(host: [u8]) = "tandem_notify_request"
@@ -283,7 +287,7 @@ priv fn offer_permission_guide(mut s: AppState, seen: bool) -> bool {
     true
 }
 
-priv fn run_desktop() -> u8 needs { ui.WindowHost, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Env, WinShell, WinLocale, MenuBar, DesktopPermissions } {
+priv fn run_desktop() -> u8 needs { ui.WindowHost, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Env, WinShell, WinLocale, WinIcon, MenuBar, DesktopPermissions } {
     let r = ui.app.Runner.open<ui.app.Main, Msg>()
     defer r.close()
 
@@ -322,6 +326,7 @@ priv fn run_desktop() -> u8 needs { ui.WindowHost, std.sys.Process, std.sys.Fs, 
     declare_window(state, mut r.sh)
     r.reconcile_windows()
     if !r.is_open(ui.app.MAIN) { return 2u8 }
+    if std.os.windows() { let _ = WinIcon.install() }
     if std.os.macos() {
         sync_native_locale(state.locale)
         MenuBar.set_visible(if menu_visible { 1 } else { 0 })
@@ -567,12 +572,17 @@ priv fn run_desktop() -> u8 needs { ui.WindowHost, std.sys.Process, std.sys.Fs, 
 
 pub fn main() -> u8 {
     provide { ui.WindowHost } {
-        provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live, WinShell, WinLocale, MenuBar, DesktopPermissions } {
+        provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live, WinShell, WinLocale, WinIcon, MenuBar, DesktopPermissions } {
             if std.os.windows() && std.os.args() == ["--check-package"] {
                 let .Ok(path) = resolve_sibling_cli(.En) else { return 3 }
                 if cli_identity(path, .En).is_err() { return 4 }
                 let dir = std.path.join_in(.Windows, std.path.parent_in(.Windows, path) ?? "", "svg")
                 if raster(dir, "tandem", false).is_none() { return 5 }
+                let r = ui.app.Runner.open<ui.app.Main, Msg>()
+                defer r.close()
+                declare_window(AppState.initial(), mut r.sh)
+                r.reconcile_windows()
+                if !r.is_open(ui.app.MAIN) || WinIcon.install() == 0 { return 6 }
                 return 0
             }
             run_desktop()

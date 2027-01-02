@@ -80,36 +80,41 @@ test "$(client a status "$b")" = ready
 test "$(client a discover)" = "ready $b"
 docker run -d --name "$name-bridge" --network host -v "$volume:/data" "$image" tandem server bridge 127.0.0.1:38741 >/dev/null
 dd if=/dev/urandom of="$tmp/input" bs=65536 count=65 2>/dev/null
+client a traffic on
+client b traffic on
 for route in direct relay; do
     target=127.0.0.1:38743
     if [ "$route" = direct ]; then target="$target,127.0.0.1:38742"; fi
     client b receive "$a" 127.0.0.1:38742 127.0.0.1:38741 >"$tmp/output" 2>"$tmp/log" &
     pid=$!
-    ready "$tmp/log" 'listening direct+relay'
+    ready "$tmp/log" 'ready'
     client a send "$b" "$target" 127.0.0.1:38741 <"$tmp/input"
     wait "$pid"
     cmp "$tmp/input" "$tmp/output"
-    grep "route=$route bytes=4259840 " "$tmp/log"
+    test "$(cat "$tmp/log")" = ready
+    client b traffic | grep "transfer $route 0 4259840 "
     client a traffic | grep "transfer $route 4259840 0 "
     client b share "$a" 127.0.0.1:38742 "$port" 127.0.0.1:38741 2>"$tmp/share" &
     sharing=$!
-    ready "$tmp/share" 'listening direct+relay'
+    ready "$tmp/share" 'ready'
     client a connect "$b" "$target" "38744:$port" 127.0.0.1:38741 2>"$tmp/connect" &
     connecting=$!
-    ready "$tmp/connect" 'listening 127.0.0.1:38744'
+    ready "$tmp/connect" 'ready'
     test "$(docker exec "$name-a" curl -qs --max-time 10 --http1.0 -o /dev/null -w '%{http_code}' -d probe http://127.0.0.1:38744/account)" = 403
     wait "$connecting"
     wait "$sharing"
-    grep "route=$route bytes=" "$tmp/share"
-    grep "route=$route bytes=" "$tmp/connect"
+    test "$(cat "$tmp/share")" = ready
+    test "$(cat "$tmp/connect")" = ready
+    client a traffic | grep ' transfer ' | head -1 | grep "transfer $route "
+    client b traffic | grep ' transfer ' | head -1 | grep "transfer $route "
 done
 # A direct TCP connection succeeds, but the two signed service ports differ.
 client b share "$a" 127.0.0.1:38742 "$port" 127.0.0.1:38741 2>"$tmp/deny-share" &
 sharing=$!
-ready "$tmp/deny-share" 'listening direct+relay'
+ready "$tmp/deny-share" 'ready'
 client a connect "$b" 127.0.0.1:38742 38744:1 127.0.0.1:38741 2>"$tmp/deny-connect" &
 connecting=$!
-ready "$tmp/deny-connect" 'listening 127.0.0.1:38744'
+ready "$tmp/deny-connect" 'ready'
 if docker exec "$name-a" curl -qs --max-time 10 http://127.0.0.1:38744/account; then exit 1; fi
 if wait "$connecting"; then exit 1; fi
 if wait "$sharing"; then exit 1; fi

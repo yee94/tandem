@@ -3,9 +3,9 @@ Package {
     entry: "tandem_ui.main"
     caps: [.Fs, .Process, .Env, .Clock]
     ffi: Ffi {
-        symbols: ["ShellExecuteW", "GetUserDefaultLocaleName", "tandem_system_dark", "tandem_system_locale", "tandem_menu_enabled", "tandem_menu_set", "tandem_menu_clicked", "tandem_menu_rate", "tandem_menu_locale", "tandem_window_reopened", "tandem_window_hidden", "tandem_window_show", "tandem_desktop_permissions", "tandem_rd_request_permission", "tandem_controls_open", "tandem_controls_sync", "tandem_controls_event", "tandem_controls_locale", "tandem_widgets_begin", "tandem_widgets_end", "tandem_widget", "tandem_widget_event", "tandem_widget_text", "tandem_notify_request", "tandem_rename_sheet"]
+        symbols: ["tandem_window_icon", "ShellExecuteW", "GetUserDefaultLocaleName", "tandem_system_dark", "tandem_system_locale", "tandem_menu_enabled", "tandem_menu_set", "tandem_menu_clicked", "tandem_menu_rate", "tandem_menu_locale", "tandem_window_reopened", "tandem_window_hidden", "tandem_window_show", "tandem_desktop_permissions", "tandem_rd_request_permission", "tandem_controls_open", "tandem_controls_sync", "tandem_controls_event", "tandem_controls_locale", "tandem_widgets_begin", "tandem_widgets_end", "tandem_widget", "tandem_widget_event", "tandem_widget_text", "tandem_notify_request", "tandem_rename_sheet"]
         macos: Link { c_sources: ["menu.m", "permissions.m", "controls.m"], frameworks: ["ApplicationServices", "UserNotifications", "QuartzCore"] }
-        windows: Link { libs: ["shell32", "kernel32"], ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"] }
+        windows: Link { c_sources: ["window_icon.c"], libs: ["shell32", "kernel32", "user32"], ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"] }
     }
     deps: [
         Dep { name: "i18n", caps: [] }

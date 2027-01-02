@@ -4,13 +4,12 @@ test "queued traffic retains the previous route and drains on shutdown" {
     provide { std.sys.Host } {
         let queue = std.sync.Channel.new<LinkSample>(1)
         defer std.sync.Channel.release(move queue)
-        let server = endpoint("192.0.2.1:8082")?
-        let link = Link { tx: [], rx: [], started: 100, measure: Transfer { route: "lan", remote: "10.0.0.2:4000" } }
+        let link = Link { tx: [], rx: [], started: 100, measure: Transfer { route: "lan" } }
         count_service(mut link, 3430, 100, 240)
-        flush_link(mut link, queue, server, 1000100)
+        flush_link(mut link, queue, 1000100)
         assert link.services.is_empty() && link.measure.route == "relay"
         count_service(mut link, 3430, 1, 2)
-        flush_link(mut link, queue, server, 2000100)
+        flush_link(mut link, queue, 2000100)
         queue.close()
         let .Ok(batch) = queue.try_recv() else { assert false; return }
         assert batch.micros == 1000 && batch.samples.len() == 1
@@ -47,19 +46,15 @@ test "a delayed LAN offer gets a chance before the first stream falls back" {
     assert path_ready(link, session, 10_000_000)
 }
 
-test "one device link reports each service separately and retains its actual route endpoint" {
-    let peer = "td1.${std.enc.hex_str(Vec.filled<u8>(32, 1))}.Mac"
-    let s = PeerSession { root: "", mine: "", peer, pin: "", account: "", sending: true, service: "host-v1", zone: "studio.test" }
-    let link = Link { tx: [], rx: [], measure: Transfer { route: "lan", remote: endpoint("192.168.1.3:50123")?.text() } }
+test "diagnostics retain byte counts without endpoint, port or device tags" {
+    let link = Link { tx: [], rx: [], measure: Transfer { route: "lan" } }
     count_service(mut link, 3000, 120, 0)
     count_service(mut link, 443, 20, 40)
     count_service(mut link, 3000, 0, 50)
-    let rows = stream_rows(s, link.services, 1000000000, 900)
+    let rows = stream_rows(link.services, 1000000000, 900)
     assert rows.len() == 2
-    assert rows[0] == "1 transfer lan 120 50 900 ok mac.studio.test:3000 192.168.1.3:50123 @010101010101"
-    assert rows[1] == "1 transfer lan 20 40 900 ok mac.studio.test:443 192.168.1.3:50123 @010101010101"
-    s.sending = false
-    assert stream_rows(s, link.services, 1000000000, 900)[0].contains("mac.studio.test:local:3000")
+    assert rows[0] == "1 transfer lan 120 50 900 ok"
+    assert rows[1] == "1 transfer lan 20 40 900 ok"
     assert !traffic_address("https://example.org/secret") && !traffic_address("example.org\nforged")
     assert traffic_address("[fd42::1]:3000") && traffic_address("http://127.0.0.1:8080")
 }
@@ -83,18 +78,20 @@ test "traffic is bounded, metadata only, and consent checks are not relay sessio
         let lock = lock_store(root)?
         defer { std.sys.Fs.close(move lock) ?? () }
         let sample = transfer_metrics("452|141|192.0.2.1|0|end")
-        sample.address = "https://example.org"
+        record_transfer(root, "discover:private-account", 1000000000, sample, 10, true)?
+        let session = PeerSession { root: root.clone(), mine: "", peer: "", pin: "", account: "", sending: true }
+        save_stream(session, [sample.clone()], 1000000000, 10)?
+        assert !std.sys.Fs.exists("$root/traffic")?
+        record_transfer(root, "approve:private-account", 1000000000, sample, 10, true)?
+        assert traffic_rows(root)?[0] == "1 pair unknown 0 0 0 ok"
+        std.sys.write_text("$root/traffic", "1 status direct 452 141 10 failed https://example.org 192.0.2.1 @030303030303")?
+        assert traffic_rows(root)?[0] == "1 status direct 452 141 10 failed"
+        std.sys.write_text("$root/traffic-diagnostics", "1")?
         for i in 0..130u64 { record_transfer(root, "relay:private-account", 1800000000000000000, sample, i, i != 129)? }
         let rows = traffic_rows(root)?
         assert rows.len() == 128
-        assert rows[0] == "1800000000 status direct 452 141 129 failed https://example.org 192.0.2.1"
-        assert rows[127] == "1800000000 status direct 452 141 2 ok https://example.org 192.0.2.1"
-        let mine = "td1.${std.enc.hex_str(Vec.filled<u8>(32, 2))}.Mac"
-        let peer = "td1.${std.enc.hex_str(Vec.filled<u8>(32, 3))}.Studio"
-        assert traffic_machine(mine, "domain-snapshot") == "020202020202"
-        sample.machine = traffic_machine(mine, peer)
-        record_transfer(root, "relay:private-account", 1800000000000000000, sample, 10, false)?
-        assert traffic_rows(root)?[0] == "1800000000 status direct 452 141 10 failed https://example.org 192.0.2.1 @030303030303"
+        assert rows[0] == "1800000000 status direct 452 141 129 failed"
+        assert rows[127] == "1800000000 status direct 452 141 2 ok"
         let link = Link { tx: [], rx: [] }
         link.direct = .Some(endpoint("192.0.2.1:8082")?)
         assert link_route(link) == "udp"
@@ -110,6 +107,7 @@ test "traffic is bounded, metadata only, and consent checks are not relay sessio
         assert traffic_rows(root)?[0] == "1800000000 transfer ipv6 5 0 600 ok"
         assert secure_file(std.sys.Fs.stat("$root/traffic")?)
         logout(root)?
+        assert !traffic_diagnostics(root)
         assert traffic_rows(root)?.is_empty()
     }
 }

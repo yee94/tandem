@@ -69,7 +69,7 @@ int32_t tandem_controls_open(uint64_t host) {
     if (!window.contentView || !dir || ![NSBundle.mainBundle.bundleIdentifier isEqual:@"dev.yee94.tandem"]) return 0;
     NSString *path = [dir stringByAppendingPathComponent:@"TandemControls.framework/TandemControls"];
     void *lib = dlopen(path.fileSystemRepresentation, RTLD_LOCAL | RTLD_NOW);
-    if (!lib) { NSLog(@"TandemControls: %s", dlerror()); return 0; }
+    if (!lib) { NSLog(@"TandemControls: library unavailable"); return 0; }
     NSView *(*make)(void) = dlsym(lib, "VeinMakeView");
     void (*listen)(void (^)(NSString *, NSString *)) = dlsym(lib, "VeinSetTold");
     tell = dlsym(lib, "VeinTell");

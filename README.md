@@ -119,7 +119,7 @@ Tandem
 | 系统解析（`主机名.tandem`）与本机 SOCKS5 / 端口映射 | macOS / Linux（glibc）/ Windows 可用 |
 | [设备间传输（TDP2）](SELF_HOSTING.md#设备间传输)：IPv4 / IPv6 / 可选 UDP / 中继 / 64 流复用 | 实验性（macOS / Linux / Windows） |
 | 远程桌面（Mac 间自动隐私遮罩，Windows 调用系统 RDP） | 实验性（Windows 未做真机验收） |
-| 流量日志（本机时区，区分四条路径与失败，无正文） | 已上线 |
+| 本机安全事件与可选的流量诊断 | 已上线 |
 | macOS 菜单栏速率与服务快捷入口、自动更新（系统 `curl`） | 已上线 |
 | AI 操作 RPC（`~/.tandem/agent.sock` + 内置 Skill） | 已上线（macOS / Linux） |
 | Docker `tandem-relay` & 按需开启 `tandem-web` | 已上线 |
@@ -187,6 +187,8 @@ build/tandem status "$OTHER_CARD"
 build/tandem traffic
 build/tandem traffic clear
 ```
+
+默认只记录登录、设备授权、远程桌面权限检查及失败等事件的时间、类型和结果。排查连接问题时，可用 `tandem traffic on` 开启本机诊断，额外记录连接方式、收发字节数和耗时。用 `tandem traffic off` 或退出账号关闭诊断。两种模式合计最多保留最近 128 条，不记录地址、端口、设备标识或通信正文。
 
 ---
 

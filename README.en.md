@@ -119,7 +119,7 @@ Regular account requests are capped at **1 KiB**, device revocations at **128 Ki
 | System resolution (`hostname.tandem`) & local SOCKS5 / port mapping | Available on macOS / Linux (glibc) / Windows |
 | [Device transport (TDP2)](SELF_HOSTING.md#设备间传输): IPv4 / IPv6 / optional UDP / relay / 64 streams | Experimental (macOS / Linux / Windows) |
 | Remote desktop (auto privacy curtain between Macs; RDP on Windows) | Experimental (Windows untested on real hardware) |
-| Traffic log (local timezone, 4 route filters & failures, no payloads) | Live |
+| Local security events and optional traffic diagnostics | Live |
 | macOS menu bar rates, service shortcuts & auto-updater (system `curl`) | Live |
 | AI Control RPC (`~/.tandem/agent.sock` + built-in Skill) | Live (macOS / Linux) |
 | Docker `tandem-relay` & on-demand `tandem-web` | Live |
@@ -187,6 +187,8 @@ build/tandem status "$OTHER_CARD"
 build/tandem traffic
 build/tandem traffic clear
 ```
+
+By default, the local log retains the time, type and outcome of events such as sign-ins, device approvals, desktop permission checks and failures. `tandem traffic on` adds route type, byte counts and duration for troubleshooting. Run `tandem traffic off` or sign out to disable diagnostics. The log holds up to 128 events in total and excludes addresses, ports, device identifiers and message contents.
 
 ---
 

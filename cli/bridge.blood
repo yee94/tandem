@@ -119,10 +119,10 @@ priv fn bridge(addr: str) -> u8 needs { Windows, std.sys.Env, std.sys.Fs, std.sy
     let .Some(root) = std.sys.Env.var("TANDEM_SERVER_DIR") else { fail refused() }
     let listener = std.sys.Net.listen(endpoint(addr)?, std.sys.ListenOptions { backlog: 16 })?
     defer std.sys.Net.close_quiet(move listener)
-    std.sys.Stdio.eprintln("bridge listening")
+    std.sys.Stdio.eprintln("ready")
     loop {
         let first = std.sys.Net.accept_nonblocking(listener)?
         defer std.sys.Net.close_quiet(move first)
-        if (try bridge_pair(root, listener, first)).is_err() { std.sys.Stdio.eprintln("bridge session rejected or interrupted") }
+        if (try bridge_pair(root, listener, first)).is_err() { std.sys.Stdio.eprintln("session rejected or interrupted") }
     }
 }

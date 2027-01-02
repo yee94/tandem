@@ -119,7 +119,7 @@ static void onJPEGRect(void *ctx, uint16_t x, uint16_t y, uint16_t w, uint16_t h
     }
 }
 static void onEnd(void *ctx, const char *code) {
-    NSLog(@"Tandem: desktop session ended (%s)",code);
+    NSLog(@"Tandem: session ended");
     ended = true;
 }
 static void onReady(void *ctx, uint32_t w, uint32_t h, uint32_t lw, uint32_t lh, double scale, uint8_t codec, uint8_t virt) {

@@ -188,6 +188,7 @@ with contextlib.ExitStack() as stack:
     login = ('http://127.0.0.1:38080/account ' + line.split(' ', 1)[1] + '\n').encode()
     for device in ['alice', 'bob']:
         cli(device, 'login', data=login)
+        cli(device, 'traffic', 'on')
     a, b = cli('alice', 'identity'), cli('bob', 'identity')
     cli('alice', 'approve', b)
     assert cli('bob', 'whoami') == 'lab'

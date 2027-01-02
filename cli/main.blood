@@ -118,7 +118,7 @@ priv fn run(args: Vec<str>, lab: bool) -> u8 needs { Windows, std.sys.Fs, std.sy
     if op == "login" {
         if args.len() != 1 { return error(t.login_full_cert_required) }
     } else if op == "traffic" {
-        if args.len() != 1 && !(args.len() == 2 && card == "clear") { return error(t.traffic_usage) }
+        if args.len() != 1 && !(args.len() == 2 && (card == "clear" || card == "on" || card == "off")) { return error(t.traffic_usage) }
     } else if op != "domain" && ((simple && args.len() != 1) || (!simple && (args.len() != 2 || !valid_card(card)))) { return error(t.invalid_args_or_card) }
     let account = (op == "login" && args.len() == 1) || op == "revoke" || unlock
     let line = if account { (std.sys.Stdio.read_all_bytes(512)?.to_str() ?? "").trim().split(" ") } else { Vec.new<str>() }
@@ -137,6 +137,11 @@ priv fn run(args: Vec<str>, lab: bool) -> u8 needs { Windows, std.sys.Fs, std.sy
             return 0
         }
         if !std.sys.Fs.exists("$root/login")? { return error(t.login_required) }
+        if card == "on" { std.sys.write_text("$root/traffic-diagnostics", "1")?; return 0 }
+        if card == "off" {
+            if traffic_diagnostics(root) { std.sys.Fs.remove("$root/traffic-diagnostics")? }
+            return 0
+        }
         for row in traffic_rows(root)? { let _ = print_line(row)? }
         return 0
     }

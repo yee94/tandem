@@ -1592,7 +1592,7 @@ static CGEventRef tandem_rd_local_exit_event_tap_cb(
             }
         }
         if (!didMirror) {
-            NSLog(@"Tandem: mirror setup failed for virtual display %u",vid);
+            NSLog(@"Tandem: display setup failed");
             return NO;
         }
         usleep(280000);

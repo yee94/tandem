@@ -21,7 +21,8 @@ http {
     default_type  application/octet-stream;
     server_tokens off;
 
-    access_log /dev/stdout;
+    log_format summary '$time_iso8601 $status $request_time';
+    access_log /dev/stdout summary;
 
     # Non-root read-only rootfs temp paths (backed by tmpfs)
     client_body_temp_path /tmp/nginx-client-body;

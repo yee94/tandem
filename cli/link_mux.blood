@@ -157,7 +157,7 @@ priv fn count_service(mut l: Link, port: u16, up: u64, down: u64) {
             return
         }
     }
-    l.services.push(Transfer { port, up, down, route: l.measure.route.clone(), remote: l.measure.remote.clone() })
+    l.services.push(Transfer { port, up, down, route: l.measure.route.clone() })
 }
 
 priv struct LinkSample { samples: Vec<Transfer>, at: i64, micros: u64 }
@@ -184,7 +184,7 @@ priv fn maintain_link(s: PeerSession, sk: [u8], queue: std.sync.Channel<LinkSamp
     }
 }
 
-priv fn flush_link(mut l: Link, queue: std.sync.Channel<LinkSample>, server: std.sys.SocketAddr, now: u64) needs { std.sys.Clock } {
+priv fn flush_link(mut l: Link, queue: std.sync.Channel<LinkSample>, now: u64) needs { std.sys.Clock } {
     if l.measure.up != 0 || l.measure.down != 0 { l.services.push(l.measure.clone()) }
     if !l.services.is_empty() {
         let batch = LinkSample { samples: std.mem.replace(mut l.services, []), at: std.sys.Clock.wall().ns, micros: (now-l.started)/1000 }
@@ -192,8 +192,7 @@ priv fn flush_link(mut l: Link, queue: std.sync.Channel<LinkSample>, server: std
         let _ = queue.try_send(move batch)
     }
     l.started = now
-    let remote = if l.lan_active { l.lan_remote.clone() } else { (l.direct ?? server).text() }
-    l.measure = Transfer { route: link_route(l), remote }
+    l.measure = Transfer { route: link_route(l) }
 }
 
 priv fn link_route(l: Link) -> str {
@@ -271,8 +270,7 @@ priv fn pump_link(fd: std.os.Fd, server: std.sys.SocketAddr, listener: std.os.Fd
     let lan_record = RecordReader {}
     defer screen_close(s.screen)
     l.started = start
-    l.measure.remote = server.text()
-    defer flush_link(mut l, queue, server, std.perf.now_ns())
+    defer flush_link(mut l, queue, std.perf.now_ns())
     loop {
         let now = std.perf.now_ns()
         let checked = verified.load(.Acquire)
@@ -330,7 +328,7 @@ priv fn pump_link(fd: std.os.Fd, server: std.sys.SocketAddr, listener: std.os.Fd
             control(mut l,fd,transport.ADDRESSES,addresses)?
         }
         if !l.lan_active && udp is .Some(sock) && now >= l.tick+1000000000 { probes(mut l, sock, now)? }
-        if l.measure.route != link_route(l) || now >= l.started+1000000000 || l.services.len() >= 128 { flush_link(mut l, queue, server, now) }
+        if l.measure.route != link_route(l) || now >= l.started+1000000000 || l.services.len() >= 128 { flush_link(mut l, queue, now) }
         if !ready && path_ready(l, s, now - start) {
             ready = true
             if !l.lan_active && l.direct.is_none() { std.sys.Stdio.write_out("relay\n")? }

@@ -1670,6 +1670,9 @@ static void td_register_classes(void) {
     wc.cbSize = sizeof(wc);
     wc.hInstance = inst;
     wc.hCursor = LoadCursorW(NULL, MAKEINTRESOURCEW(32512));
+    wc.hIcon = LoadIconW(inst, MAKEINTRESOURCEW(1));
+    wc.hIconSm = (HICON)LoadImageW(inst, MAKEINTRESOURCEW(1), IMAGE_ICON,
+        GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), LR_SHARED);
 
     wc.lpfnWndProc = td_viewer_proc;
     wc.lpszClassName = L"TandemViewerWnd";

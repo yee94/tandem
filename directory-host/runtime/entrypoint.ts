@@ -20,10 +20,10 @@ function validatePublicDirectoryUrl(raw: string): URL {
   try {
     u = new URL(raw);
   } catch {
-    fail(`TANDEM_PUBLIC_DIRECTORY_URL is not a valid URL: ${raw}`);
+    fail("TANDEM_PUBLIC_DIRECTORY_URL is not a valid URL");
   }
   if (u.protocol !== "https:") {
-    fail(`plaintext HTTP is forbidden for TANDEM_PUBLIC_DIRECTORY_URL (must use https://, got ${u.protocol})`);
+    fail("TANDEM_PUBLIC_DIRECTORY_URL requires HTTPS");
   }
   if (u.username || u.password) {
     fail("TANDEM_PUBLIC_DIRECTORY_URL must not contain credentials");
@@ -39,10 +39,10 @@ function validatePublicRelayUrl(raw: string): URL {
   try {
     u = new URL(raw);
   } catch {
-    fail(`TANDEM_PUBLIC_RELAY_URL is not a valid URL: ${raw}`);
+    fail("TANDEM_PUBLIC_RELAY_URL is not a valid URL");
   }
   if (u.protocol !== "wss:") {
-    fail(`plaintext WS is forbidden for TANDEM_PUBLIC_RELAY_URL (must use wss://, got ${u.protocol})`);
+    fail("TANDEM_PUBLIC_RELAY_URL requires WSS");
   }
   if (u.username || u.password) {
     fail("TANDEM_PUBLIC_RELAY_URL must not contain credentials");
@@ -85,13 +85,13 @@ async function main(): Promise<void> {
   const nativeLibPath = (process.env.TANDEM_SDK_LIB_PATH || join(sdkRoot, "build", "libtandem_sdk.so")).trim();
 
   if (!Number.isInteger(internalPort) || internalPort < 1 || internalPort > 65535) {
-    fail(`invalid TANDEM_INTERNAL_PORT: ${process.env.TANDEM_INTERNAL_PORT}`);
+    fail("invalid TANDEM_INTERNAL_PORT");
   }
   if (!existsSync(serverModulePath)) {
-    fail(`missing SDK server module at ${serverModulePath}`);
+    fail("missing SDK server module");
   }
   if (!existsSync(nativeLibPath)) {
-    fail(`missing native SDK library at ${nativeLibPath}`);
+    fail("missing native SDK library");
   }
 
   mkdirSync(dataDir, { recursive: true, mode: 0o700 });
@@ -133,16 +133,7 @@ async function main(): Promise<void> {
   const profilePath = join(publicDir, "profile.json");
   atomicWriteFile(profilePath, JSON.stringify(publicProfile, null, 2) + "\n", 0o644);
 
-  console.log(
-    JSON.stringify({
-      event: "directory_host_ready",
-      internalBind: `${internalHost}:${server.port}`,
-      directoryUrl: publicProfile.directoryUrl,
-      relayUrl: publicProfile.relayUrl,
-      issuerId: publicProfile.issuerId,
-      profilePath,
-    }),
-  );
+  console.log(JSON.stringify({ event: "directory_host_ready" }));
 
   let shuttingDown = false;
   const shutdown = async (signal: string) => {
@@ -151,8 +142,8 @@ async function main(): Promise<void> {
     console.log(JSON.stringify({ event: "directory_host_shutdown", signal }));
     try {
       await server.close();
-    } catch (err) {
-      console.error("directory-host: error during shutdown:", err);
+    } catch {
+      console.error("directory-host: error during shutdown");
     }
     try {
       unlinkSync(lockMetaPath);
@@ -166,7 +157,7 @@ async function main(): Promise<void> {
   process.on("SIGINT", () => void shutdown("SIGINT"));
 }
 
-main().catch((err) => {
-  console.error("directory-host: unhandled startup error:", err);
+main().catch(() => {
+  console.error("directory-host: unhandled startup error");
   process.exit(1);
 });

@@ -89,11 +89,6 @@ priv fn query_inner(root: str, server: AccountServer, mine: str, sk: [u8], op: s
     let sample = Transfer {}
     let start = std.perf.now_ns()
     let response = try post(server.url, encrypted, mut sample)
-    sample.machine = traffic_machine(mine, peer)
-    if valid_url(server.url) {
-        let parts = server.url.split("/")
-        sample.address = "${parts[0]}//${parts[2]}"
-    }
     let elapsed = (std.perf.now_ns() - start) / 1000
     errdefer {
         if record_error {
@@ -139,7 +134,7 @@ priv fn authorize(root: str, mine: str, sk: [u8], op: str, peer: str) -> str nee
 }
 
 priv fn logout(root: str) needs { std.sys.Fs } fails { std.sys.IoError } {
-    for name in ["peers", "domains", "domain-key", "domain-cache", "directory-cache", "device-names", "traffic", "login", "waiting"] {
+    for name in ["peers", "domains", "domain-key", "domain-cache", "directory-cache", "device-names", "traffic", "traffic-diagnostics", "login", "waiting"] {
         let path = "$root/$name"
         if std.sys.Fs.exists(path)? { std.sys.Fs.remove(path)? }
     }
