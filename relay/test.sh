@@ -152,8 +152,8 @@ printf '%s\n' "$new" | client a login >/dev/null
 printf '%s\n' "$new" | client b login >/dev/null
 client a approve "$b" >/dev/null
 test "$(client b whoami)" = studio
-if printf '%s\n' "$line" | client a revoke "$b" >/dev/null 2>&1; then exit 1; fi
-printf '%s\n' "$new" | client a revoke "$b" >/dev/null
+if printf '%s\n' "$line" | client b login >/dev/null 2>&1; then exit 1; fi
+client a revoke "$b" </dev/null >/dev/null
 test -z "$(client a discover)"
 if printf '%s\n' "$new" | client b login >/dev/null 2>&1; then exit 1; fi
 if client b login "$url" "$pin" >/dev/null 2>&1; then exit 1; fi
